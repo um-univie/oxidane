@@ -33,6 +33,7 @@ use crate::bitset::BitSet;
 use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::graph_algorithms::monomorphism::Monomorphism;
 use crate::molecule::bond::BondOrder;
+use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::traits::*;
 use nohash_hasher::IntMap;
@@ -221,7 +222,7 @@ pub struct RingInfo {
     /// All ring sizes for each atom
     pub atom_ring_sizes: IntMap<usize, FxHashSet<usize>>,
     /// Bonds that are part of a ring, stored as ordered (min, max) atom pairs
-    pub cyclic_bonds: FxHashSet<(usize, usize)>,
+    pub cyclic_bonds: BondSet,
     /// Atoms that lie on a ring. Exact for any ring size, unlike
     /// [`RingInfo::atom_ring_count`], which is derived from enumerating simple
     /// cycles and so stops at `MAX_RING_SIZE`.
@@ -234,7 +235,7 @@ pub struct AromaticityInfo {
     /// Whether each atom is aromatic
     pub is_aromatic: IntMap<usize, bool>,
     /// Whether each bond is aromatic
-    pub aromatic_bonds: FxHashSet<(usize, usize)>,
+    pub aromatic_bonds: BondSet,
 }
 
 /// What the matcher needs to know about a molecule before it looks at a
@@ -313,7 +314,7 @@ fn compute_ring_info(molecule: &MolecularGraph) -> RingInfo {
 /// used when the molecule is processed normally.
 fn compute_aromaticity_info(molecule: &MolecularGraph) -> AromaticityInfo {
     let mut is_aromatic = IntMap::default();
-    let mut aromatic_bonds = FxHashSet::default();
+    let mut aromatic_bonds = BondSet::new();
 
     // Read the molecule as it stands rather than perceiving again.
     //

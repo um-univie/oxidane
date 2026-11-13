@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::molecule::base::CoreInternals;
     use crate::molecule::bond::Bonds;
     use crate::molecule::bond::{BondOrder, BondTarget};
     use crate::molecule::chirality::{ChiralClass, ChiralClassifier};

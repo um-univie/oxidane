@@ -219,3 +219,112 @@ impl Bond {
         }
     }
 }
+
+/// A set of atom pairs: the ring bonds, the conjugated or aromatic bonds of
+/// a molecule.
+///
+/// Each pair is kept as it was inserted, `(a, b)` distinct from `(b, a)`;
+/// the sets this crate builds hold both directions of every bond, so either
+/// lookup works.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct BondSet {
+    pairs: rustc_hash::FxHashSet<(usize, usize)>,
+}
+
+impl BondSet {
+    /// An empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty set with room for `capacity` pairs.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            pairs: rustc_hash::FxHashSet::with_capacity_and_hasher(capacity, Default::default()),
+        }
+    }
+
+    /// Adds a pair; `true` if it was not there already.
+    pub fn insert(&mut self, pair: (usize, usize)) -> bool {
+        self.pairs.insert(pair)
+    }
+
+    /// Whether the pair is in the set.
+    pub fn contains(&self, pair: &(usize, usize)) -> bool {
+        self.pairs.contains(pair)
+    }
+
+    /// Removes a pair; `true` if it was there.
+    pub fn remove(&mut self, pair: &(usize, usize)) -> bool {
+        self.pairs.remove(pair)
+    }
+
+    /// The number of pairs.
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Whether it holds no pair.
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// Removes every pair, keeping the room.
+    pub fn clear(&mut self) {
+        self.pairs.clear();
+    }
+
+    /// Keeps the pairs `keep` says yes to.
+    pub fn retain(&mut self, keep: impl FnMut(&(usize, usize)) -> bool) {
+        self.pairs.retain(keep);
+    }
+
+    /// The pairs in both sets, in no particular order.
+    pub fn intersection<'a>(
+        &'a self,
+        other: &'a BondSet,
+    ) -> impl Iterator<Item = &'a (usize, usize)> + 'a {
+        self.pairs.intersection(&other.pairs)
+    }
+
+    /// The pairs, in no particular order.
+    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, (usize, usize)> {
+        self.pairs.iter()
+    }
+}
+
+impl Extend<(usize, usize)> for BondSet {
+    fn extend<I: IntoIterator<Item = (usize, usize)>>(&mut self, pairs: I) {
+        self.pairs.extend(pairs);
+    }
+}
+
+impl<'a> Extend<&'a (usize, usize)> for BondSet {
+    fn extend<I: IntoIterator<Item = &'a (usize, usize)>>(&mut self, pairs: I) {
+        self.pairs.extend(pairs.into_iter().copied());
+    }
+}
+
+impl FromIterator<(usize, usize)> for BondSet {
+    fn from_iter<I: IntoIterator<Item = (usize, usize)>>(pairs: I) -> Self {
+        Self {
+            pairs: pairs.into_iter().collect(),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a BondSet {
+    type Item = &'a (usize, usize);
+    type IntoIter = std::collections::hash_set::Iter<'a, (usize, usize)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.pairs.iter()
+    }
+}
+
+impl IntoIterator for BondSet {
+    type Item = (usize, usize);
+    type IntoIter = std::collections::hash_set::IntoIter<(usize, usize)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.pairs.into_iter()
+    }
+}

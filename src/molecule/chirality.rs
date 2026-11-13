@@ -1,3 +1,4 @@
+use crate::molecule::base::CoreInternals;
 use crate::{
     molecule::{
         bond::{BondOrder, BondTarget},

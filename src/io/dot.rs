@@ -1,5 +1,6 @@
 use crate::io::ToSMILES;
 use crate::molecule::Molecule;
+use crate::molecule::graph::GraphInternals;
 use petgraph::dot::Dot;
 use std::io::Write;
 

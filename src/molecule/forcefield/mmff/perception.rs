@@ -17,10 +17,10 @@
 
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
+use crate::molecule::bond::BondSet;
 use crate::molecule::featurize::{Hybridization, hybridization};
 use crate::molecule::pi_system::kekulize;
 use crate::molecule::topology::smallest_rings;
-use rustc_hash::FxHashSet;
 
 /// A neighbouring atom and the bond order MMFF reads on the way to it --
 /// Kekule everywhere except in a ring MMFF has decided is aromatic, whose
@@ -57,7 +57,7 @@ impl Perception {
     pub(super) fn new<M: MoleculeCore + ?Sized>(molecule: &M) -> Self {
         let count = molecule.len();
 
-        let mut aromatic_bonds = FxHashSet::default();
+        let mut aromatic_bonds = BondSet::new();
         for atom in 0..count {
             for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
                 if atom < bond.target() && bond.bond_order() == BondOrder::Aromatic {

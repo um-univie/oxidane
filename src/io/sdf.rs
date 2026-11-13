@@ -3,6 +3,7 @@ use crate::molecule::aromaticity::{
     AromaticityModel, MoleculeAromaticity, default_aromaticity_model,
 };
 use crate::molecule::base::MoleculeCore;
+use crate::molecule::bond::BondSet;
 use crate::molecule::bond::Bonds;
 use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
@@ -88,7 +89,7 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
     // whose torsion across the double bond is -179.7 degrees, which is as trans
     // as a geometry gets, and still marks the bond 3. Reading the coordinates
     // there reports a configuration the file went out of its way to withhold.
-    let undefined: FxHashSet<(usize, usize)> = wedges
+    let undefined: BondSet = wedges
         .iter()
         .filter(|&&(_, _, stereo)| stereo == 3 || stereo == 4)
         .map(|&(a, b, _)| (a.min(b), a.max(b)))
@@ -137,7 +138,7 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
 /// coordinates rather than in a marker: the substituents are drawn on the sides
 /// of the double bond that they are on, which is why such a file cannot be
 /// relaid out freely.
-fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &FxHashSet<(usize, usize)>) {
+fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
     let mut classes = molecule.chiral_classes().map(<[_]>::to_vec).unwrap_or_default();
     if classes.len() != molecule.len() {
         return;
@@ -175,7 +176,7 @@ fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &FxHashSet<(usi
 ///
 /// The flat path never assigns those in the first place; this is for the 3D
 /// path, where the general perception has already read the coordinates.
-fn clear_undefined_cis_trans(molecule: &mut Molecule3D, undefined: &FxHashSet<(usize, usize)>) {
+fn clear_undefined_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
     if undefined.is_empty() {
         return;
     }

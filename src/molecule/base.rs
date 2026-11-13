@@ -1,4 +1,5 @@
 use crate::bitset::BitSet;
+use crate::molecule::bond::BondSet;
 use crate::molecule::bond::Bonds;
 use crate::{
     atom::Atom,
@@ -97,10 +98,6 @@ pub trait MoleculeCore {
         }
     }
 
-    fn can_increase_bond(atom_index: usize, neighbor_index: usize, degrees: &[i8]) -> bool {
-        degrees[atom_index] < 0 && degrees[neighbor_index] < 0
-    }
-
     fn get_atomic_symbol(&self, atom_index: usize) -> Option<&str> {
         self.atomic_numbers().get(atom_index)?.atomic_symbol()
     }
@@ -117,13 +114,6 @@ pub trait MoleculeCore {
         self.radical_states()
             .iter()
             .any(|&radical_state| radical_state > 0)
-    }
-
-    /// Difference between expected and actual valency for an atom, or `None` if the element has no expected valency.
-    fn valency_delta(&self, atom_index: usize) -> Option<i8> {
-        let expected_valency = self.expected_valency(atom_index)?;
-        let actual_valency = self.actual_valency(atom_index);
-        Some(expected_valency - actual_valency)
     }
 
     /// Checks if an atom has a plausible valency based on its element type, charge, and bonding.
@@ -194,10 +184,6 @@ pub trait MoleculeCore {
         }
     }
 
-    fn cmp_atom_charges(&self, atom_index1: usize, atom_index2: usize) -> std::cmp::Ordering {
-        self.get_atom_charge(atom_index1)
-            .cmp(&self.get_atom_charge(atom_index2))
-    }
     /// Compares the electronegativities of two atoms based on the Pauling Scale, for detailed Values see the chemistry_consts crate
     ///
     /// # Arguments
@@ -276,68 +262,6 @@ pub trait MoleculeCore {
 
     fn expected_valency(&self, atom_index: usize) -> Option<i8> {
         self.atomic_numbers()[atom_index].valencies()?.next()
-    }
-
-    /// Whether `atom_index` is one of an aromatic ring's atoms.
-    ///
-    /// `is_atom_aromatic` asks whether it still has an aromatic bond, and that
-    /// misses the atom whose ring bonds *all* carry directional marks -- it has
-    /// none left to be recognised by, so its neighbours' bonds were counted as
-    /// single, they gained a hydrogen each, and the ring stopped kekulizing.
-    /// Two directional bonds on one atom mean it sits in a ring of them; one
-    /// directional bond and no aromatic bond is an ordinary substituent and
-    /// stays single.
-    fn sits_in_an_aromatic_ring(&self, atom_index: usize) -> bool {
-        if self.is_atom_aromatic(atom_index) {
-            return true;
-        }
-        // Two marks and an aromatic neighbour along one of them. Both halves
-        // are needed: two marks alone is also what a carbon between two
-        // stereogenic double bonds looks like, and calling that aromatic gives
-        // it a valence it does not have -- 56 perfectly ordinary dienes stopped
-        // parsing when the count alone was the test.
-        let mut marks = 0usize;
-        let mut an_aromatic_neighbour = false;
-        for bond in self.atom_bonds()[atom_index].iter() {
-            if bond.bond_order() == BondOrder::Up || bond.bond_order() == BondOrder::Down {
-                marks += 1;
-                an_aromatic_neighbour |= self.is_atom_aromatic(bond.target());
-            }
-        }
-        // And the atom has to be one an aromatic ring could hold: at most three
-        // connections, because a fourth leaves no room for the π system.
-        // Without that, a phosphorus carrying two marked phenyls --
-        // `N=P(/c1ccccc1)(\c2ccccc2)C` -- was read as sitting in an aromatic
-        // ring, its two bonds priced at three half-units each, and it came back
-        // a hydrogen heavier than it went in. Those bonds join it to two
-        // *separate* rings; they are not ring bonds of one.
-        marks >= 2 && self.atom_bonds()[atom_index].len() <= 3 && an_aromatic_neighbour
-    }
-
-    /// Whether any of `atom_index`'s bonds is one [`MoleculeCore::actual_valency`]
-    /// prices above a single bond -- three half-units rather than two.
-    ///
-    /// That is the question "is this atom's valence settled?", and it has to be
-    /// asked exactly the way the pricing asks it. An aromatic bond is the
-    /// obvious case. The other is a directional mark between two atoms of an
-    /// aromatic ring, which the pricing also charges three half-units for: a
-    /// quinoid thiophene written `=c1/s/c(cc1)=` leaves its sulfur no aromatic
-    /// bond of its own, both ring bonds having been marked to place the
-    /// exocyclic geometry. Priced as a ring atom it measures three; asked for
-    /// aromatic bonds it answers none, and the gap between the two readings
-    /// became a hydrogen the molecule has no room for.
-    fn has_an_unsettled_bond(&self, atom_index: usize) -> bool {
-        self.get_atom_bonds(atom_index)
-            .unwrap_or_default()
-            .iter()
-            .any(|bond| match bond.bond_order() {
-                BondOrder::Aromatic => true,
-                BondOrder::Up | BondOrder::Down => {
-                    self.sits_in_an_aromatic_ring(atom_index)
-                        && self.sits_in_an_aromatic_ring(bond.target())
-                }
-                _ => false,
-            })
     }
 
     /// Actual valency of an atom. Fractional aromatic valencies round down.
@@ -554,129 +478,6 @@ pub trait MoleculeCore {
             .map(|bonds| bonds.as_mut_slice())
     }
 
-    /// Whether SMILES represents this atom in its neighbour's bracket H count.
-    /// Only a terminal, unlabelled, neutral, nonradical hydrogen on a non-H atom
-    /// may fold. The traversal, H counts and stereo ordering share this rule.
-    fn hydrogen_folds_into_neighbour(&self, atom: usize) -> bool {
-        self.atomic_numbers()[atom] == 1
-            && self.get_isotope(atom).is_none()
-            && self.charges().get(atom).copied().unwrap_or(0) == 0
-            && self.radical_states().get(atom).copied().unwrap_or(0) == 0
-            && self.atom_bonds()[atom].len() == 1
-            && self.atom_bonds()[atom][0].bond_order() == BondOrder::Single
-            && self.atomic_numbers()[self.atom_bonds()[atom][0].target()] != 1
-    }
-
-    /// Builds a SMILES traversal tree, recording non-tree edges as closures.
-    ///
-    /// A depth-first walk visiting each atom's neighbours in index order. It
-    /// keeps its own stack of open atoms rather than recursing, so a chain of
-    /// any length is walked without running off the thread's stack.
-    fn build_smiles_tree(
-        &self,
-        start_index: usize,
-        bond_type: BondOrder,
-        parent_index: Option<usize>,
-        visited: &mut Vec<bool>,
-        ring_closures: &mut Vec<(usize, usize, BondOrder)>,
-        traversal_order: &mut Vec<usize>,
-    ) -> Node {
-        /// An atom whose neighbours are still being walked.
-        struct Open {
-            node: Node,
-            bonds: Bonds,
-            next: usize,
-        }
-        let open = |index: usize,
-                    bond_type: BondOrder,
-                    parent: Option<usize>,
-                    visited: &mut Vec<bool>,
-                    traversal_order: &mut Vec<usize>| {
-            visited[index] = true;
-            traversal_order.push(index);
-            let mut bonds = self.atom_bonds()[index];
-            bonds.sort_by_key(|bond| bond.target());
-            Open {
-                node: Node::new(parent, index, bond_type),
-                bonds,
-                next: 0,
-            }
-        };
-        let mut stack = vec![open(
-            start_index,
-            bond_type,
-            parent_index,
-            visited,
-            traversal_order,
-        )];
-        loop {
-            let top = stack
-                .last_mut()
-                .expect("the root stays open until it returns");
-            let Some(&neighbor) = top.bonds.get(top.next) else {
-                let done = stack.pop().expect("just looked at it").node;
-                match stack.last_mut() {
-                    Some(parent) => parent.node.add_child(done),
-                    None => return done,
-                }
-                continue;
-            };
-            top.next += 1;
-            let current = top.node.index();
-            if Some(neighbor.target()) == top.node.parent() {
-                continue;
-            }
-
-            // The tree, bracket counts and stereo ordering must use the same
-            // folding rule: every other hydrogen is emitted exactly once.
-            if self.hydrogen_folds_into_neighbour(neighbor.target()) {
-                continue;
-            }
-
-            if visited[neighbor.target()] {
-                if neighbor.target() < current {
-                    continue;
-                }
-                ring_closures.push((current, neighbor.target(), neighbor.bond_order()));
-            } else {
-                let child = open(
-                    neighbor.target(),
-                    neighbor.bond_order(),
-                    Some(current),
-                    visited,
-                    traversal_order,
-                );
-                stack.push(child);
-            }
-        }
-    }
-
-    fn number_of_pi_electrons(&self, atom_index: usize) -> usize {
-        let mut number_of_pi_electrons = 0;
-        // Default to 0 if no bonds are found
-        let Some(bonds) = self.get_atom_bonds(atom_index) else {
-            return 0;
-        };
-        for bond in bonds {
-            if bond.bond_order() == BondOrder::Double || bond.bond_order() == BondOrder::Aromatic {
-                number_of_pi_electrons += 1;
-            } else if bond.bond_order() == BondOrder::Triple {
-                number_of_pi_electrons += 2;
-            }
-        }
-        match self.get_atom_charge(atom_index) {
-            2.. => number_of_pi_electrons += 1,
-            ..=-2 => number_of_pi_electrons -= 1,
-            _ => {}
-        }
-        match self.atomic_numbers()[atom_index] {
-            7 => number_of_pi_electrons += 2,
-            8 => number_of_pi_electrons += 2,
-            _ => {}
-        }
-        number_of_pi_electrons
-    }
-
     /// Checks if the molecule has any stereochemistry
     ///
     /// # Returns
@@ -739,28 +540,6 @@ pub trait MoleculeCore {
         }
 
         path
-    }
-
-    /// Depth-first from `start`, appending atoms to `path` as they are first
-    /// reached. Keeps its own stack of (atom, next bond) so a long chain does
-    /// not run off the thread's stack.
-    fn visit_atom_for_path(&self, start: usize, visited: &mut [bool], path: &mut Vec<usize>) {
-        visited[start] = true;
-        path.push(start);
-        let mut stack = vec![(start, 0)];
-        while let Some((atom, next)) = stack.last_mut() {
-            let Some(bond) = self.atom_bonds()[*atom].get(*next) else {
-                stack.pop();
-                continue;
-            };
-            *next += 1;
-            let target = bond.target();
-            if !visited[target] {
-                visited[target] = true;
-                path.push(target);
-                stack.push((target, 0));
-            }
-        }
     }
 
     fn is_atom_chiral(&self, atom_index: usize) -> bool {
@@ -826,80 +605,6 @@ pub trait MoleculeCore {
     fn add_bond(&mut self, source: usize, target: usize, bond_order: BondOrder) {
         self.atom_bonds_mut()[source].push(BondTarget::new(target, bond_order));
         self.atom_bonds_mut()[target].push(BondTarget::new(source, bond_order));
-    }
-
-    /// Adds hydrogens to the molecule based on the atom's degree which is defined as as the sum of the valency delta (expected - actual) and the absolute value of the charge and the radical state
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use oxidane::prelude::*;
-    /// let mut molecule = MolecularGraph::from_smiles_single("C").unwrap();
-    /// molecule.add_hydrogens();
-    /// assert_eq!(molecule.number_of_bonded_element(0, 1), 4);
-    /// ```
-    /// Rewrites a neutral hypervalent nitrogen's double bond to a terminal
-    /// chalcogen as the charge-separated pair it stands for.
-    ///
-    /// `c1ccn(=O)cc1` and `CN(C)=O` both put four bonds on a neutral nitrogen,
-    /// which nitrogen does not have. What is meant is the N-oxide,
-    /// `[n+]([O-])`, and until it is written that way the ring cannot be
-    /// kekulized at all -- pyridine N-oxide's five carbons have nothing to
-    /// pair the odd one with, because the nitrogen is offering no p orbital.
-    ///
-    /// The transform is the one RDKit's normaliser applies, and it is not a
-    /// guess: a neutral tetravalent nitrogen has no other reading.
-    ///
-    /// ```
-    /// use oxidane::prelude::*;
-    ///
-    /// // Written as a hypervalent nitrogen, read as the N-oxide.
-    /// let oxide = MolecularGraph::from_smiles_single("c1ccn(=O)cc1").unwrap();
-    /// assert_eq!(oxide.formal_charge(), 0);
-    /// assert_eq!(oxide.molecular_formula().to_string(), "C5H5N1O1");
-    /// ```
-    fn charge_separate_hypervalent_nitrogen(&mut self) {
-        let mut changes: Vec<(usize, usize)> = Vec::new();
-        for atom in 0..self.len() {
-            if self.get_atomic_number(atom) != 7 || self.get_atom_charge(atom) != 0 {
-                continue;
-            }
-            let Some(bonds) = self.get_atom_bonds(atom) else {
-                continue;
-            };
-            if self.actual_valency(atom) <= 3 {
-                continue;
-            }
-            // Only a *terminal* chalcogen: a double bond to anything that
-            // carries further bonds is part of a larger system, and moving its
-            // electrons would be a claim about that system rather than about
-            // this nitrogen.
-            let partner = bonds.iter().find(|bond| {
-                bond.bond_order() == BondOrder::Double
-                    && matches!(self.get_atomic_number(bond.target()), 8 | 16)
-                    && self.get_atom_charge(bond.target()) == 0
-                    && self
-                        .get_atom_bonds(bond.target())
-                        .is_some_and(|other| other.len() == 1)
-            });
-            if let Some(bond) = partner {
-                changes.push((atom, bond.target()));
-            }
-        }
-
-        for (nitrogen, chalcogen) in changes {
-            for (first, second) in [(nitrogen, chalcogen), (chalcogen, nitrogen)] {
-                if let Some(bonds) = self.get_atom_bonds_mut(first) {
-                    for bond in bonds.iter_mut() {
-                        if bond.target() == second {
-                            bond.bond_order = BondOrder::Single;
-                        }
-                    }
-                }
-            }
-            self.set_atom_charge(nitrogen, 1);
-            self.set_atom_charge(chalcogen, -1);
-        }
     }
 
     fn add_hydrogens(&mut self) {
@@ -1076,77 +781,6 @@ pub trait MoleculeCore {
             .unwrap_or(BondOrder::Single)
     }
 
-    fn check_for_metal_center(&self, system: &BitSet) -> bool {
-        system.iter().any(|atom_idx| {
-            let atomic_number = self.atomic_numbers()[atom_idx];
-            // Transition metals: 21-30, 39-48, 57-80, 89-112
-            matches!(atomic_number,
-                21..=30 | 39..=48 | 57..=80 | 89..=112
-            )
-        })
-    }
-
-    fn number_of_bond_order(&self, atom_idx: usize, bond_order: BondOrder) -> usize {
-        self.atom_bonds()[atom_idx]
-            .iter()
-            .filter(|bond| bond.bond_order() == bond_order)
-            .count()
-    }
-
-    /// Gets the union of atoms in a set of cycles
-    ///
-    /// # Arguments
-    /// * `cycles` - Vector of cycles to get the union of
-    ///
-    /// # Returns
-    /// A BitSet representing all atoms present in any of the cycles
-    fn get_system_atoms(&self, cycles: &[Vec<usize>]) -> BitSet {
-        let mut system_atoms = BitSet::new();
-        for cycle in cycles {
-            for &atom_idx in cycle {
-                system_atoms.insert(atom_idx);
-            }
-        }
-        system_atoms
-    }
-
-    fn is_electronegative(&self, atom_idx: usize) -> bool {
-        let atomic_number = self.atomic_numbers()[atom_idx];
-        matches!(atomic_number, 7 | 8 | 9 | 17 | 35 | 53) // N, O, F, Cl, Br, I
-    }
-
-    fn is_amine_nitrogen(&self, atom_idx: usize) -> bool {
-        let double_bonds = self.has_double_bonds(atom_idx);
-        let hydrogen_count = self.number_of_bonded_element(atom_idx, 1);
-        // Amine nitrogen has at least one hydrogen
-        !double_bonds || hydrogen_count > 0
-    }
-
-    fn has_double_bonds(&self, atom_idx: usize) -> bool {
-        self.atom_bonds()[atom_idx]
-            .iter()
-            .any(|bond| bond.bond_order() == BondOrder::Double)
-    }
-
-    fn add_aromatic_bonds(&mut self) {
-        for atom_idx in 0..self.len() {
-            let is_atom_aromatic = self.is_atom_aromatic(atom_idx);
-            if !is_atom_aromatic {
-                continue;
-            }
-
-            let bonds = self.get_atom_bonds(atom_idx).unwrap_or_default().to_vec();
-
-            for neighbor_idx in bonds {
-                let is_neighbor_aromatic = self.is_atom_aromatic(neighbor_idx.target());
-                if !is_neighbor_aromatic || neighbor_idx.bond_order() == BondOrder::Aromatic {
-                    continue;
-                }
-                self.change_bond_order(atom_idx, neighbor_idx.target(), BondOrder::Aromatic);
-            }
-        }
-    }
-
     fn get_all_bonds(&self) -> Vec<Bond> {
         let mut bonds = Vec::new();
         for atom_index in 0..self.len() {
@@ -1182,13 +816,340 @@ pub trait MoleculeCore {
         bonds
     }
 
+    /// The atoms and bonds that lie on a ring.
+    ///
+    /// A bond is on a ring exactly when it is not a *bridge* — when removing
+    /// it would not disconnect its two ends — and an atom is on a ring when it
+    /// carries such a bond. That equivalence is what makes this exact for
+    /// fused and bridged systems, where enumerating cycles is not: the
+    /// previous implementation collected a depth-first cycle basis and only
+    /// recognised a cycle when the back edge pointed at an atom still on the
+    /// current path, so naphthalene lost its two fusion carbons and
+    /// bicyclo[2.2.2]octane was reported as having no ring atoms at all.
+    ///
+    /// This is Tarjan's bridge-finding, iterative so that a large fused
+    /// system cannot overflow the stack, and keyed on *edges* rather than
+    /// parent atoms so that a doubled bond between the same pair of atoms is
+    /// still recognised as a ring.
+    fn find_cyclic_bonds_and_atoms(&self) -> (BitSet, BondSet) {
+        let mut cyclic_atoms = BitSet::new();
+        let mut cyclic_bonds = BondSet::new();
+        self.find_cyclic_bonds_and_atoms_into(&mut cyclic_atoms, &mut cyclic_bonds);
+        (cyclic_atoms, cyclic_bonds)
+    }
+
+    /// Which atoms lie on a cycle, without working out which bonds do.
+    ///
+    /// The bond set costs a hash insert per ring bond and a caller that only
+    /// wants to know whether an atom is in a ring -- the atom invariant of a
+    /// circular fingerprint, for one -- pays it for nothing.
+    fn cyclic_atoms(&self) -> BitSet {
+        let mut cyclic_atoms = BitSet::with_capacity(self.len());
+        self.walk_cyclic_bonds(|first, second| {
+            cyclic_atoms.insert(first);
+            cyclic_atoms.insert(second);
+        });
+        cyclic_atoms
+    }
+}
+
+/// The helpers behind [`MoleculeCore`], kept out of the public API.
+pub(crate) trait CoreInternals: MoleculeCore {
+    fn can_increase_bond(atom_index: usize, neighbor_index: usize, degrees: &[i8]) -> bool {
+        degrees[atom_index] < 0 && degrees[neighbor_index] < 0
+    }
+
+    /// Whether `atom_index` is one of an aromatic ring's atoms.
+    ///
+    /// `is_atom_aromatic` asks whether it still has an aromatic bond, and that
+    /// misses the atom whose ring bonds *all* carry directional marks -- it has
+    /// none left to be recognised by, so its neighbours' bonds were counted as
+    /// single, they gained a hydrogen each, and the ring stopped kekulizing.
+    /// Two directional bonds on one atom mean it sits in a ring of them; one
+    /// directional bond and no aromatic bond is an ordinary substituent and
+    /// stays single.
+    fn sits_in_an_aromatic_ring(&self, atom_index: usize) -> bool {
+        if self.is_atom_aromatic(atom_index) {
+            return true;
+        }
+        // Two marks and an aromatic neighbour along one of them. Both halves
+        // are needed: two marks alone is also what a carbon between two
+        // stereogenic double bonds looks like, and calling that aromatic gives
+        // it a valence it does not have -- 56 perfectly ordinary dienes stopped
+        // parsing when the count alone was the test.
+        let mut marks = 0usize;
+        let mut an_aromatic_neighbour = false;
+        for bond in self.atom_bonds()[atom_index].iter() {
+            if bond.bond_order() == BondOrder::Up || bond.bond_order() == BondOrder::Down {
+                marks += 1;
+                an_aromatic_neighbour |= self.is_atom_aromatic(bond.target());
+            }
+        }
+        // And the atom has to be one an aromatic ring could hold: at most three
+        // connections, because a fourth leaves no room for the π system.
+        // Without that, a phosphorus carrying two marked phenyls --
+        // `N=P(/c1ccccc1)(\c2ccccc2)C` -- was read as sitting in an aromatic
+        // ring, its two bonds priced at three half-units each, and it came back
+        // a hydrogen heavier than it went in. Those bonds join it to two
+        // *separate* rings; they are not ring bonds of one.
+        marks >= 2 && self.atom_bonds()[atom_index].len() <= 3 && an_aromatic_neighbour
+    }
+
+    /// Whether any of `atom_index`'s bonds is one [`MoleculeCore::actual_valency`]
+    /// prices above a single bond -- three half-units rather than two.
+    ///
+    /// That is the question "is this atom's valence settled?", and it has to be
+    /// asked exactly the way the pricing asks it. An aromatic bond is the
+    /// obvious case. The other is a directional mark between two atoms of an
+    /// aromatic ring, which the pricing also charges three half-units for: a
+    /// quinoid thiophene written `=c1/s/c(cc1)=` leaves its sulfur no aromatic
+    /// bond of its own, both ring bonds having been marked to place the
+    /// exocyclic geometry. Priced as a ring atom it measures three; asked for
+    /// aromatic bonds it answers none, and the gap between the two readings
+    /// became a hydrogen the molecule has no room for.
+    fn has_an_unsettled_bond(&self, atom_index: usize) -> bool {
+        self.get_atom_bonds(atom_index)
+            .unwrap_or_default()
+            .iter()
+            .any(|bond| match bond.bond_order() {
+                BondOrder::Aromatic => true,
+                BondOrder::Up | BondOrder::Down => {
+                    self.sits_in_an_aromatic_ring(atom_index)
+                        && self.sits_in_an_aromatic_ring(bond.target())
+                }
+                _ => false,
+            })
+    }
+
+    /// Whether SMILES represents this atom in its neighbour's bracket H count.
+    /// Only a terminal, unlabelled, neutral, nonradical hydrogen on a non-H atom
+    /// may fold. The traversal, H counts and stereo ordering share this rule.
+    fn hydrogen_folds_into_neighbour(&self, atom: usize) -> bool {
+        self.atomic_numbers()[atom] == 1
+            && self.get_isotope(atom).is_none()
+            && self.charges().get(atom).copied().unwrap_or(0) == 0
+            && self.radical_states().get(atom).copied().unwrap_or(0) == 0
+            && self.atom_bonds()[atom].len() == 1
+            && self.atom_bonds()[atom][0].bond_order() == BondOrder::Single
+            && self.atomic_numbers()[self.atom_bonds()[atom][0].target()] != 1
+    }
+
+    /// Builds a SMILES traversal tree, recording non-tree edges as closures.
+    ///
+    /// A depth-first walk visiting each atom's neighbours in index order. It
+    /// keeps its own stack of open atoms rather than recursing, so a chain of
+    /// any length is walked without running off the thread's stack.
+    fn build_smiles_tree(
+        &self,
+        start_index: usize,
+        bond_type: BondOrder,
+        parent_index: Option<usize>,
+        visited: &mut Vec<bool>,
+        ring_closures: &mut Vec<(usize, usize, BondOrder)>,
+        traversal_order: &mut Vec<usize>,
+    ) -> Node {
+        /// An atom whose neighbours are still being walked.
+        struct Open {
+            node: Node,
+            bonds: Bonds,
+            next: usize,
+        }
+        let open = |index: usize,
+                    bond_type: BondOrder,
+                    parent: Option<usize>,
+                    visited: &mut Vec<bool>,
+                    traversal_order: &mut Vec<usize>| {
+            visited[index] = true;
+            traversal_order.push(index);
+            let mut bonds = self.atom_bonds()[index];
+            bonds.sort_by_key(|bond| bond.target());
+            Open {
+                node: Node::new(parent, index, bond_type),
+                bonds,
+                next: 0,
+            }
+        };
+        let mut stack = vec![open(
+            start_index,
+            bond_type,
+            parent_index,
+            visited,
+            traversal_order,
+        )];
+        loop {
+            let top = stack
+                .last_mut()
+                .expect("the root stays open until it returns");
+            let Some(&neighbor) = top.bonds.get(top.next) else {
+                let done = stack.pop().expect("just looked at it").node;
+                match stack.last_mut() {
+                    Some(parent) => parent.node.add_child(done),
+                    None => return done,
+                }
+                continue;
+            };
+            top.next += 1;
+            let current = top.node.index();
+            if Some(neighbor.target()) == top.node.parent() {
+                continue;
+            }
+
+            // The tree, bracket counts and stereo ordering must use the same
+            // folding rule: every other hydrogen is emitted exactly once.
+            if self.hydrogen_folds_into_neighbour(neighbor.target()) {
+                continue;
+            }
+
+            if visited[neighbor.target()] {
+                if neighbor.target() < current {
+                    continue;
+                }
+                ring_closures.push((current, neighbor.target(), neighbor.bond_order()));
+            } else {
+                let child = open(
+                    neighbor.target(),
+                    neighbor.bond_order(),
+                    Some(current),
+                    visited,
+                    traversal_order,
+                );
+                stack.push(child);
+            }
+        }
+    }
+
+    /// Depth-first from `start`, appending atoms to `path` as they are first
+    /// reached. Keeps its own stack of (atom, next bond) so a long chain does
+    /// not run off the thread's stack.
+    fn visit_atom_for_path(&self, start: usize, visited: &mut [bool], path: &mut Vec<usize>) {
+        visited[start] = true;
+        path.push(start);
+        let mut stack = vec![(start, 0)];
+        while let Some((atom, next)) = stack.last_mut() {
+            let Some(bond) = self.atom_bonds()[*atom].get(*next) else {
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            let target = bond.target();
+            if !visited[target] {
+                visited[target] = true;
+                path.push(target);
+                stack.push((target, 0));
+            }
+        }
+    }
+
+    /// Adds hydrogens to the molecule based on the atom's degree which is defined as as the sum of the valency delta (expected - actual) and the absolute value of the charge and the radical state
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// use oxidane::prelude::*;
+    /// let mut molecule = MolecularGraph::from_smiles_single("C").unwrap();
+    /// molecule.add_hydrogens();
+    /// assert_eq!(molecule.number_of_bonded_element(0, 1), 4);
+    /// ```
+    /// Rewrites a neutral hypervalent nitrogen's double bond to a terminal
+    /// chalcogen as the charge-separated pair it stands for.
+    ///
+    /// `c1ccn(=O)cc1` and `CN(C)=O` both put four bonds on a neutral nitrogen,
+    /// which nitrogen does not have. What is meant is the N-oxide,
+    /// `[n+]([O-])`, and until it is written that way the ring cannot be
+    /// kekulized at all -- pyridine N-oxide's five carbons have nothing to
+    /// pair the odd one with, because the nitrogen is offering no p orbital.
+    ///
+    /// The transform is the one RDKit's normaliser applies, and it is not a
+    /// guess: a neutral tetravalent nitrogen has no other reading.
+    ///
+    /// ```text
+    /// use oxidane::prelude::*;
+    ///
+    /// // Written as a hypervalent nitrogen, read as the N-oxide.
+    /// let oxide = MolecularGraph::from_smiles_single("c1ccn(=O)cc1").unwrap();
+    /// assert_eq!(oxide.formal_charge(), 0);
+    /// assert_eq!(oxide.molecular_formula().to_string(), "C5H5NO");
+    /// ```
+    fn charge_separate_hypervalent_nitrogen(&mut self) {
+        let mut changes: Vec<(usize, usize)> = Vec::new();
+        for atom in 0..self.len() {
+            if self.get_atomic_number(atom) != 7 || self.get_atom_charge(atom) != 0 {
+                continue;
+            }
+            let Some(bonds) = self.get_atom_bonds(atom) else {
+                continue;
+            };
+            if self.actual_valency(atom) <= 3 {
+                continue;
+            }
+            // Only a *terminal* chalcogen: a double bond to anything that
+            // carries further bonds is part of a larger system, and moving its
+            // electrons would be a claim about that system rather than about
+            // this nitrogen.
+            let partner = bonds.iter().find(|bond| {
+                bond.bond_order() == BondOrder::Double
+                    && matches!(self.get_atomic_number(bond.target()), 8 | 16)
+                    && self.get_atom_charge(bond.target()) == 0
+                    && self
+                        .get_atom_bonds(bond.target())
+                        .is_some_and(|other| other.len() == 1)
+            });
+            if let Some(bond) = partner {
+                changes.push((atom, bond.target()));
+            }
+        }
+
+        for (nitrogen, chalcogen) in changes {
+            for (first, second) in [(nitrogen, chalcogen), (chalcogen, nitrogen)] {
+                if let Some(bonds) = self.get_atom_bonds_mut(first) {
+                    for bond in bonds.iter_mut() {
+                        if bond.target() == second {
+                            bond.bond_order = BondOrder::Single;
+                        }
+                    }
+                }
+            }
+            self.set_atom_charge(nitrogen, 1);
+            self.set_atom_charge(chalcogen, -1);
+        }
+    }
+
+    fn check_for_metal_center(&self, system: &BitSet) -> bool {
+        system.iter().any(|atom_idx| {
+            let atomic_number = self.atomic_numbers()[atom_idx];
+            // Transition metals: 21-30, 39-48, 57-80, 89-112
+            matches!(atomic_number,
+                21..=30 | 39..=48 | 57..=80 | 89..=112
+            )
+        })
+    }
+
+    fn add_aromatic_bonds(&mut self) {
+        for atom_idx in 0..self.len() {
+            let is_atom_aromatic = self.is_atom_aromatic(atom_idx);
+            if !is_atom_aromatic {
+                continue;
+            }
+
+            let bonds = self.get_atom_bonds(atom_idx).unwrap_or_default().to_vec();
+
+            for neighbor_idx in bonds {
+                let is_neighbor_aromatic = self.is_atom_aromatic(neighbor_idx.target());
+                if !is_neighbor_aromatic || neighbor_idx.bond_order() == BondOrder::Aromatic {
+                    continue;
+                }
+                self.change_bond_order(atom_idx, neighbor_idx.target(), BondOrder::Aromatic);
+            }
+        }
+    }
+
     /// Computes the fundamental cycles of the molecule using a spanning tree approach.
     ///
     /// # Returns
     /// A vector of cycles, where each cycle is represented as a BitSet.
     ///
     /// # Example
-    /// ```
+    /// ```text
     /// use oxidane::prelude::*;
     /// let molecule = MolecularGraph::from_smiles("C1CC1").unwrap();
     /// let molecule = molecule.first().unwrap();
@@ -1292,40 +1253,6 @@ pub trait MoleculeCore {
         fundamental_cycles
     }
 
-    /// Converts a fundamental cycle BitSet to a Vec of atom indices
-    ///
-    /// # Arguments
-    /// * `cycle` - BitSet representing a cycle
-    ///
-    /// # Returns
-    /// A `Vec<usize>` containing the atom indices in order
-    fn fundamental_cycle_to_vec(&self, cycle: &BitSet) -> Vec<usize> {
-        let mut atoms = cycle.iter().collect::<Vec<_>>();
-
-        // Sort atoms based on connectivity to ensure proper order
-        let mut ordered = Vec::with_capacity(atoms.len());
-        ordered.push(atoms.remove(0));
-
-        while !atoms.is_empty() {
-            let current = *ordered.last().unwrap();
-            let next_idx = atoms.iter().position(|&atom| {
-                self.atom_bonds()[current]
-                    .iter()
-                    .any(|bond| bond.target() == atom)
-            });
-
-            if let Some(idx) = next_idx {
-                ordered.push(atoms.remove(idx));
-            } else {
-                // If no connected atom found, add the first remaining atom
-                // This handles disconnected components
-                ordered.push(atoms.remove(0));
-            }
-        }
-
-        ordered
-    }
-
     /// Enumerates possible cycles by combining fundamental cycles that share at least two atoms.
     ///
     /// This is a simplified approach that combines cycles when they share at least two atoms
@@ -1336,7 +1263,7 @@ pub trait MoleculeCore {
     /// A vector of BitSets, where each BitSet represents a unique cycle.
     ///
     /// # Example
-    /// ```
+    /// ```text
     /// use oxidane::prelude::*;
     /// let molecule = MolecularGraph::from_smiles("c1ccc2ccccc2c1").unwrap(); // naphthalene
     /// let molecule = molecule.first().unwrap();
@@ -1377,93 +1304,13 @@ pub trait MoleculeCore {
         cycles_vec.into_iter().collect()
     }
 
-    /// Validates if a set of atoms forms a valid cycle by checking connectivity
-    /// and ensuring each atom has exactly two connections within the cycle.
-    fn is_valid_cycle(&self, cycle: &BitSet) -> bool {
-        if cycle.len() < 3 {
-            return false;
-        }
-
-        // Check if all atoms in the cycle have exactly two connections within the cycle
-        let mut visited = BitSet::new();
-        let mut stack = Vec::new();
-
-        // Start with any atom in the cycle
-        if let Some(start) = cycle.iter().next() {
-            stack.push(start);
-            visited.insert(start);
-
-            while let Some(current) = stack.pop() {
-                let mut connections_in_cycle = 0;
-
-                // Check all bonds of the current atom
-                for bond in &self.atom_bonds()[current] {
-                    let target = bond.target();
-                    if cycle.contains(target) {
-                        connections_in_cycle += 1;
-                        if !visited.contains(target) {
-                            visited.insert(target);
-                            stack.push(target);
-                        }
-                    }
-                }
-
-                // Each atom in a valid cycle must have exactly two connections within the cycle
-                if connections_in_cycle != 2 {
-                    return false;
-                }
-            }
-
-            // All atoms must be visited and form a single connected component
-            visited.len() == cycle.len()
-        } else {
-            false
-        }
-    }
-
-    /// The atoms and bonds that lie on a ring.
-    ///
-    /// A bond is on a ring exactly when it is not a *bridge* — when removing
-    /// it would not disconnect its two ends — and an atom is on a ring when it
-    /// carries such a bond. That equivalence is what makes this exact for
-    /// fused and bridged systems, where enumerating cycles is not: the
-    /// previous implementation collected a depth-first cycle basis and only
-    /// recognised a cycle when the back edge pointed at an atom still on the
-    /// current path, so naphthalene lost its two fusion carbons and
-    /// bicyclo[2.2.2]octane was reported as having no ring atoms at all.
-    ///
-    /// This is Tarjan's bridge-finding, iterative so that a large fused
-    /// system cannot overflow the stack, and keyed on *edges* rather than
-    /// parent atoms so that a doubled bond between the same pair of atoms is
-    /// still recognised as a ring.
-    fn find_cyclic_bonds_and_atoms(&self) -> (BitSet, FxHashSet<(usize, usize)>) {
-        let mut cyclic_atoms = BitSet::new();
-        let mut cyclic_bonds = FxHashSet::default();
-        self.find_cyclic_bonds_and_atoms_into(&mut cyclic_atoms, &mut cyclic_bonds);
-        (cyclic_atoms, cyclic_bonds)
-    }
-
-    /// Which atoms lie on a cycle, without working out which bonds do.
-    ///
-    /// The bond set costs a hash insert per ring bond and a caller that only
-    /// wants to know whether an atom is in a ring -- the atom invariant of a
-    /// circular fingerprint, for one -- pays it for nothing.
-    fn cyclic_atoms(&self) -> BitSet {
-        let mut cyclic_atoms = BitSet::with_capacity(self.len());
-        self.walk_cyclic_bonds(|first, second| {
-            cyclic_atoms.insert(first);
-            cyclic_atoms.insert(second);
-        });
-        cyclic_atoms
-    }
-
     /// [`MoleculeCore::find_cyclic_bonds_and_atoms`] writing into buffers the
     /// caller owns, so a caller that does this for molecule after molecule can
     /// keep the allocations instead of making a fresh pair each time.
     fn find_cyclic_bonds_and_atoms_into(
         &self,
         cyclic_atoms: &mut BitSet,
-        cyclic_bonds: &mut FxHashSet<(usize, usize)>,
+        cyclic_bonds: &mut BondSet,
     ) {
         cyclic_atoms.clear();
         cyclic_bonds.clear();
@@ -1618,48 +1465,9 @@ pub trait MoleculeCore {
             }
         }
     }
-
-    fn determine_ring_systems(
-        &self,
-        atoms_in_rings: &BitSet,
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) -> (Vec<Option<usize>>, usize) {
-        let mut counter = 0;
-        let mut ring_assignments = vec![None; self.len()];
-
-        for atom_index in 0..self.len() {
-            if atoms_in_rings.contains(atom_index) && ring_assignments[atom_index].is_none() {
-                ring_assignments[atom_index] = Some(counter);
-                self.traverse_ringsystem(
-                    atom_index,
-                    &mut ring_assignments,
-                    &mut counter,
-                    bonds_in_ring,
-                );
-                counter += 1;
-            }
-        }
-        (ring_assignments, counter)
-    }
-
-    fn traverse_ringsystem(
-        &self,
-        atom_index: usize,
-        ring_assignments: &mut [Option<usize>],
-        counter: &mut usize,
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) {
-        let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-        for bond in bonds {
-            if bonds_in_ring.contains(&(atom_index, bond.target()))
-                && ring_assignments[atom_index].is_none()
-            {
-                ring_assignments[bond.target()] = Some(*counter);
-                self.traverse_ringsystem(atom_index, ring_assignments, counter, bonds_in_ring);
-            }
-        }
-    }
 }
+
+impl<M: MoleculeCore + ?Sized> CoreInternals for M {}
 
 // Converts a cycle (represented as a Vec<usize>) to a BitSet for efficient comparison
 ///

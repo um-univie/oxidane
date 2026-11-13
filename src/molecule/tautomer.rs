@@ -96,6 +96,7 @@
 //! tested, but they are validated by measurement, not by the argument above.
 
 use crate::graph_algorithms::mol_canonization::{Canonizer, reorder_molecule, with_canonizer};
+use crate::molecule::bond::BondSet;
 use crate::molecule::bond::{BondOrder, BondTarget};
 use crate::molecule::chirality::ChiralClass;
 use crate::prelude::*;
@@ -1263,7 +1264,7 @@ fn close_over_rings<M: Molecule + ?Sized>(
         return groups;
     }
     let touches_an_unowned_ring_bond = |group: &TautomericGroup| {
-        let owned: FxHashSet<(usize, usize)> = group.bonds.iter().copied().collect();
+        let owned: BondSet = group.bonds.iter().copied().collect();
         if !group.bonds.iter().any(|bond| cyclic.contains(bond)) {
             return false;
         }
@@ -1325,7 +1326,7 @@ fn close_over_rings<M: Molecule + ?Sized>(
             .filter(|bond| reachable_cycles.contains(bond))
             .map(|&(first, _)| components.find(first))
             .collect();
-        let mut owned: FxHashSet<(usize, usize)> = group.bonds.iter().copied().collect();
+        let mut owned: BondSet = group.bonds.iter().copied().collect();
         let mut atoms = members;
         for (first, second) in reachable_cycles {
             if touched.contains(&components.find(first)) {
@@ -1754,7 +1755,7 @@ fn erase<M: Molecule + Clone + ToSMILES>(
     groups.used_valences = kept;
     groups.free_protons = free_protons;
     let shift = |atom: usize| atom - mobile.partition_point(|&hydrogen| hydrogen < atom);
-    let moved: FxHashSet<(usize, usize)> = moved
+    let moved: BondSet = moved
         .into_iter()
         .map(|(first, second)| {
             (
@@ -1814,7 +1815,7 @@ fn erase<M: Molecule + Clone + ToSMILES>(
 fn settle_geometries<M: Molecule + Clone + ToSMILES>(
     skeleton: &mut M,
     groups: &mut TautomericGroups,
-    moved: &FxHashSet<(usize, usize)>,
+    moved: &BondSet,
 ) {
     // Asked of the fully erased skeleton, before any of the answers are
     // applied: what a group can do with one of its bonds is a property of the
@@ -1915,7 +1916,7 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
             group.bonds.retain(|&edge| edge != bond);
         }
     }
-    let fixed: FxHashSet<(usize, usize)> = fixed.into_iter().map(|(bond, _)| bond).collect();
+    let fixed: BondSet = fixed.into_iter().map(|(bond, _)| bond).collect();
 
     // Which atoms may go on asserting a geometry. A bond no group owns was
     // never erased and keeps its order whatever the shift does, so it counts
@@ -1928,7 +1929,7 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
     };
     // A cumulene centre ends two double bonds and carries one class, and which
     // of them it is about is not a question this needs to answer.
-    let cumulene_free = |molecule: &M, fixed: &FxHashSet<(usize, usize)>, atom: usize| {
+    let cumulene_free = |molecule: &M, fixed: &BondSet, atom: usize| {
         molecule
             .get_atom_bonds(atom)
             .unwrap_or_default()
@@ -2765,7 +2766,7 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
     // `S(#[O+])([O-])` -- a candidate that lost on its charges, and took with
     // it the only reading of an aminopyridine beside it as the amine.
     let (cyclic_atoms, cyclic) = canonical.find_cyclic_bonds_and_atoms();
-    let closable: FxHashSet<(usize, usize)> = groups
+    let closable: BondSet = groups
         .groups()
         .iter()
         .flat_map(|group| group.bonds.iter().copied())
@@ -2775,7 +2776,7 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
                 && !is_hub_bond(&canonical, bond.0, bond.1)
         })
         .collect();
-    let nothing = FxHashSet::default();
+    let nothing = BondSet::new();
 
     // Each candidate is a full lexicographic pass, and a lexicographic pass is
     // one matching per edge -- so the cost is cubic in the group and every
@@ -2804,7 +2805,7 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
             .into_iter()
             .filter(|ring| ring.len() == 6)
             .collect();
-        let bonds: FxHashSet<(usize, usize)> = rings
+        let bonds: BondSet = rings
             .iter()
             .flat_map(|ring| {
                 (0..6).map(|index| {
@@ -2822,7 +2823,7 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
             .flatten()
             .copied()
             .collect();
-        let closable_carbocycles: FxHashSet<(usize, usize)> = closable
+        let closable_carbocycles: BondSet = closable
             .iter()
             .filter(|bond| carbocyclic.contains(&bond.0) || carbocyclic.contains(&bond.1))
             .copied()
@@ -3397,8 +3398,8 @@ enum Closure {
 /// The six-membered rings of a component's skeleton, for the candidates that
 /// read them.
 struct SixRings {
-    bonds: FxHashSet<(usize, usize)>,
-    closable_carbocycles: FxHashSet<(usize, usize)>,
+    bonds: BondSet,
+    closable_carbocycles: BondSet,
     mixed: bool,
 }
 
@@ -3554,8 +3555,8 @@ fn solve_group<M: Molecule + Clone + ToSMILES>(
     group: &TautomericGroup,
     instance: &mut GroupInstance,
     ordering: BondOrdering,
-    cyclic: &FxHashSet<(usize, usize)>,
-    closed: &FxHashSet<(usize, usize)>,
+    cyclic: &BondSet,
+    closed: &BondSet,
     used: &[Option<i64>],
     spread: bool,
 ) -> Option<()> {
@@ -3893,7 +3894,7 @@ fn build_instance<M: Molecule + Clone + ToSMILES>(
     // `c_u`: what the atom's valence has left over once its σ bonds and the
     // hydrogens that were never mobile are taken off. Bonds inside the group
     // are single in the skeleton, so σ is just the degree.
-    let owned: FxHashSet<(usize, usize)> = group.bonds.iter().copied().collect();
+    let owned: BondSet = group.bonds.iter().copied().collect();
     // How many valence levels each atom may climb, beyond its lowest.
     let mut ladder_levels = vec![0usize; atom_count];
     for (slot, &atom) in group.atoms.iter().enumerate() {
@@ -4446,8 +4447,8 @@ fn plan_from<M: Molecule + ?Sized>(
     instance: &mut GroupInstance,
     molecule: &M,
     ordering: BondOrdering,
-    cyclic: &FxHashSet<(usize, usize)>,
-    closed: &FxHashSet<(usize, usize)>,
+    cyclic: &BondSet,
+    closed: &BondSet,
     spread_pools_first: bool,
 ) -> Assignment {
     // Decide the bonds in canonical order, heteroatom bonds first; the charges

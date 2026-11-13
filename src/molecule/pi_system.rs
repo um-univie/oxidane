@@ -34,7 +34,7 @@
 
 use crate::molecule::base::{MoleculeCore, effective_valency};
 use crate::molecule::bond::BondOrder;
-use rustc_hash::FxHashSet;
+use crate::molecule::bond::BondSet;
 
 /// How many π bonds an atom must form.
 ///
@@ -117,8 +117,8 @@ pub fn is_pi_capable<M: MoleculeCore + ?Sized>(molecule: &M, atom: usize, demand
 /// module documentation for the pair of molecules that separates the two.
 pub fn conjugated_ring_bonds<M: MoleculeCore + ?Sized>(
     molecule: &M,
-    cyclic_bonds: &FxHashSet<(usize, usize)>,
-) -> FxHashSet<(usize, usize)> {
+    cyclic_bonds: &BondSet,
+) -> BondSet {
     let atom_count = molecule.atomic_numbers().len();
     let demands = pi_demands(molecule);
     let capable: Vec<bool> = (0..atom_count)
@@ -134,9 +134,9 @@ pub fn conjugated_ring_bonds<M: MoleculeCore + ?Sized>(
 /// answer is computed once and handed here rather than worked out twice.
 pub fn conjugated_ring_bonds_with<M: MoleculeCore + ?Sized>(
     molecule: &M,
-    cyclic_bonds: &FxHashSet<(usize, usize)>,
+    cyclic_bonds: &BondSet,
     capable: &[bool],
-) -> FxHashSet<(usize, usize)> {
+) -> BondSet {
     let atom_count = molecule.atomic_numbers().len();
 
     // Degree within the cyclic-bond graph, counting only π-capable ends.
@@ -196,7 +196,7 @@ pub fn conjugated_ring_bonds_with<M: MoleculeCore + ?Sized>(
 /// thousand, and only when it fails is the matching worth running.
 pub fn aromatic_set_is_satisfied<M: MoleculeCore + ?Sized>(
     molecule: &M,
-    aromatic: &FxHashSet<(usize, usize)>,
+    aromatic: &BondSet,
 ) -> bool {
     let atom_count = molecule.atomic_numbers().len();
     let mut seen = vec![false; atom_count];
@@ -283,10 +283,7 @@ impl Kekulization {
 /// structure at all: `O=c1ccccc1` is five carbons wanting a double bond each,
 /// and one of them must go without. Which one is decided by the order the atoms
 /// happen to be numbered in, so such a component must not be acted on.
-pub fn kekulize<M: MoleculeCore + ?Sized>(
-    molecule: &M,
-    aromatic: &FxHashSet<(usize, usize)>,
-) -> Kekulization {
+pub fn kekulize<M: MoleculeCore + ?Sized>(molecule: &M, aromatic: &BondSet) -> Kekulization {
     let atom_count = molecule.atomic_numbers().len();
     if aromatic.is_empty() {
         return Kekulization {

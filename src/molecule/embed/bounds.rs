@@ -24,10 +24,10 @@ const TRIPLE_BOND_RADIUS_SCALE: f64 = 0.78;
 const QUADRUPLE_BOND_RADIUS_SCALE: f64 = 0.70;
 
 use super::EmbedError;
+use crate::bitset::BitSet;
 use crate::molecule::forcefield::lanes::{self, LANES, Lanes};
 use crate::molecule::minimize::Coordinate;
 use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
-use crate::bitset::BitSet;
 use chemistry_consts::ElementProperties;
 use super::matrix::SquareMatrix;
 use rustc_hash::FxHashSet;
@@ -1584,6 +1584,7 @@ pub(crate) fn smooth_bounds(bounds: &mut SquareMatrix<f64>) -> Result<(), EmbedE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::molecule::base::CoreInternals;
     use crate::molecule::molecular_graph::MolecularGraph;
 
     fn mol(smiles: &str) -> MolecularGraph {

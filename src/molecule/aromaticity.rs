@@ -1,9 +1,10 @@
 use crate::bitset::BitSet;
+use crate::molecule::base::CoreInternals;
+use crate::molecule::bond::BondSet;
 use crate::{
     molecule::base::MoleculeCore, molecule::bond::BondOrder, molecule::chirality::ChiralClass,
     molecule::graph::MoleculeGraph, molecule::utils::order_tuple,
 };
-use rustc_hash::FxHashSet;
 use std::cell::Cell;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -172,10 +173,10 @@ pub struct AromaticityScratch {
     /// rings are and used again when the π-capable bonds are taken.
     pub(crate) pi_capable: Vec<bool>,
     pub(crate) atoms_in_rings_placeholder: BitSet,
-    pub(crate) bonds_in_rings_placeholder: FxHashSet<(usize, usize)>,
+    pub(crate) bonds_in_rings_placeholder: BondSet,
     pub(crate) aromaticity_flags: Vec<AromaticityFlag>,
     pub(crate) aromatic_atoms: Vec<bool>,
-    pub(crate) aromatic_bonds: FxHashSet<(usize, usize)>,
+    pub(crate) aromatic_bonds: BondSet,
     pub(crate) visited: Vec<u8>,
 }
 
@@ -342,1009 +343,6 @@ fn spend_a_long_path_step() -> bool {
 }
 
 pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
-    // This could fail but the way we use it, it won't
-    fn lookup_model(index: usize, aromaticity_model: &[AromaticityFlag]) -> AromaticityFlag {
-        aromaticity_model[index]
-    }
-
-    fn handle_aromatic_atom(
-        &self,
-        atom_index: usize,
-        aromaticity_model: &[AromaticityFlag],
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) -> AromaticityFlag {
-        let atomic_number = self.get_atomic_number(atom_index);
-        let index = match atomic_number {
-            5 =>
-            // Boron
-            {
-                self.handle_boron_aromaticity(atom_index)
-            }
-            6 =>
-            // Carbon
-            {
-                self.handle_carbon_aromaticity(atom_index, bonds_in_ring)
-            }
-            7 =>
-            // Nitrogen
-            {
-                self.handle_nitrogen_aromaticity(atom_index, bonds_in_ring)
-            }
-            8 =>
-            // Oxygen
-            {
-                self.handle_oxygen_aromaticity(atom_index)
-            }
-            15 =>
-            // Phosphorus
-            {
-                self.handle_phosphorus_aromaticity(atom_index, bonds_in_ring)
-            }
-            16 =>
-            // Sulfur
-            {
-                self.handle_sulfur_aromaticity(atom_index, bonds_in_ring)
-            }
-            33 =>
-            // Arsenic
-            {
-                self.handle_arsenic_aromaticity(atom_index)
-            }
-            34 =>
-            // Selenium
-            {
-                self.handle_selenium_aromaticity(atom_index, bonds_in_ring)
-            }
-            // Tellurium
-            52 => self.handle_tellurium_aromaticity(atom_index),
-            _ => 0,
-        };
-        Self::lookup_model(index as usize, aromaticity_model)
-    }
-
-    fn handle_boron_aromaticity(&self, atom_index: usize) -> u8 {
-        let lookup_index = 0;
-        let formal_charge = self.get_atom_charge(atom_index);
-
-        let valency = self.actual_valency(atom_index);
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    if bond_count == 3 {
-                        return 1;
-                    }
-                    if bond_count == 2 {
-                        return 2;
-                    }
-                }
-                if valency == 3 && bond_count == 3 {
-                    return 1;
-                }
-                if valency == 3 && bond_count == 2 {
-                    return 2;
-                }
-            }
-            -1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 3 {
-                    return 2;
-                }
-
-                if valency == 4 && bond_count == 3 {
-                    return 2;
-                }
-            }
-            _ => (),
-        }
-        lookup_index
-    }
-
-    fn handle_carbon_aromaticity(
-        &self,
-        atom_index: usize,
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) -> u8 {
-        let mut lookup_index = 0;
-        let formal_charge = self.get_atom_charge(atom_index);
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let mut number_of_double_bonds = 0;
-                let mut number_of_aromatic_bonds = 0;
-                let mut is_exocyclic_double_bond = false;
-                let mut is_any_non_carbon_neighbor = false;
-
-                for bond in bonds.iter() {
-                    let neighbor_atom_index = bond.target();
-                    if bond.bond_order() == BondOrder::Double {
-                        number_of_double_bonds += 1;
-
-                        let atom_order = order_tuple(atom_index, neighbor_atom_index);
-                        if !bonds_in_ring.contains(&atom_order) {
-                            is_exocyclic_double_bond = true;
-                            let neighbor_atomic_number =
-                                self.get_atomic_number(neighbor_atom_index);
-                            is_any_non_carbon_neighbor |= neighbor_atomic_number != 6;
-                        }
-                    }
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                let mut temp_lookup_index = 3;
-
-                if number_of_aromatic_bonds > 1 {
-                    temp_lookup_index = 4;
-                }
-                if is_exocyclic_double_bond {
-                    temp_lookup_index = 4;
-                }
-                lookup_index = 5;
-                if !is_any_non_carbon_neighbor {
-                    lookup_index = temp_lookup_index
-                }
-
-                if number_of_double_bonds == 1 {
-                    return lookup_index;
-                } else {
-                    if number_of_aromatic_bonds > 1 {
-                        return 3;
-                    }
-                    return 0;
-                }
-            }
-            -1 => {
-                let valence = self.actual_valency(atom_index);
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    if number_of_single_bonds == 1 {
-                        return 7;
-                    }
-                    return 6;
-                }
-
-                if valence == 3 {
-                    let bond_count = self.get_atom_bonds(atom_index).unwrap_or_default().len();
-
-                    lookup_index = match bond_count {
-                        2 => 6,
-                        3 => 7,
-                        _ => 0,
-                    };
-                }
-            }
-            1 => {
-                let valence = self.actual_valency(atom_index);
-
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    if number_of_single_bonds == 1 {
-                        return 9;
-                    }
-                    return 8;
-                }
-                if valence == 3 {
-                    let bond_count = self.get_atom_bonds(atom_index).unwrap_or_default().len();
-                    lookup_index = match bond_count {
-                        2 => 8,
-                        3 => 9,
-                        _ => 0,
-                    };
-                }
-            }
-            _ => (),
-        }
-
-        lookup_index
-    }
-
-    fn handle_nitrogen_aromaticity(
-        &self,
-        atom_index: usize,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-    ) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let mut lookup_index = 0;
-        let valency = self.actual_valency(atom_index);
-        match formal_charge {
-            0 => {
-                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-                let bond_count = bonds.len();
-
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    if number_of_single_bonds == 1 {
-                        return 11;
-                    }
-                    return 10;
-                }
-
-                if valency == 3 {
-                    lookup_index = match bond_count {
-                        2 => 10,
-                        3 => 11,
-                        _ => 0,
-                    };
-                }
-
-                // N-Oxide stuff
-                if valency == 5 && bond_count == 3 {
-                    for bond in bonds {
-                        let neighbor_index = bond.target();
-                        let atom_order = order_tuple(atom_index, neighbor_index);
-                        let bond_in_ring = bonds_in_rings.contains(&atom_order);
-                        if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
-                            lookup_index = 12;
-                            break;
-                        }
-                    }
-                }
-            }
-            -1 => {
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    if number_of_single_bonds == 0 {
-                        return 14;
-                    } else {
-                        return 0;
-                    }
-                }
-                if valency == 2 {
-                    lookup_index = 14;
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-
-                let bond_count = bonds.len();
-                if bond_count != 3 {
-                    // The 4 is a hack for aromatic nitrogen
-                    return 0;
-                }
-
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && number_of_single_bonds == 1 {
-                    return 15;
-                }
-
-                for bond in bonds {
-                    let neighbor_index = bond.target();
-                    let atom_order = order_tuple(atom_index, neighbor_index);
-                    let bond_in_ring = bonds_in_rings.contains(&atom_order);
-                    if !bond_in_ring
-                        && self.get_atomic_number(bond.target()) == 8
-                        && bond.bond_order() == BondOrder::Double
-                    {
-                        return 13;
-                    }
-                }
-                if lookup_index == 0 {
-                    return 15;
-                }
-            }
-            _ => (),
-        }
-        lookup_index
-    }
-
-    fn handle_oxygen_aromaticity(&self, atom_index: usize) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let valency = self.actual_valency(atom_index);
-        let mut lookup_index = 0;
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 16;
-                }
-
-                if valency == 2 {
-                    lookup_index = 16
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 17;
-                }
-                if valency == 3 && bond_count == 2 {
-                    return 17;
-                }
-            }
-            _ => (),
-        }
-
-        lookup_index
-    }
-
-    fn handle_phosphorus_aromaticity(
-        &self,
-        atom_index: usize,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-    ) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let valency = self.actual_valency(atom_index);
-        let lookup_index = 0;
-
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 {
-                    match number_of_single_bonds {
-                        0 => {
-                            // Check for O-oxide
-                            for bond in bonds {
-                                let neighbor_index = bond.target();
-                                let bond_in_ring = if atom_index < neighbor_index {
-                                    bonds_in_rings.contains(&(atom_index, neighbor_index))
-                                } else {
-                                    bonds_in_rings.contains(&(neighbor_index, atom_index))
-                                };
-                                if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
-                                    return 24;
-                                }
-                            }
-                            return 23;
-                        }
-                        1 => return 23,
-                        _ => (),
-                    }
-                }
-
-                if valency == 3 {
-                    match bond_count {
-                        2 => return 22,
-                        3 => return 23,
-                        _ => (),
-                    }
-                }
-                if valency == 5 && bond_count == 3 {
-                    for bond in bonds {
-                        let neighbor_index = bond.target();
-                        let bond_in_ring = if atom_index < neighbor_index {
-                            bonds_in_rings.contains(&(atom_index, neighbor_index))
-                        } else {
-                            bonds_in_rings.contains(&(neighbor_index, atom_index))
-                        };
-                        if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
-                            return 24;
-                        }
-                    }
-                }
-            }
-            -1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 26;
-                }
-
-                if valency == 2 {
-                    return 26;
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 3 {
-                    return 27;
-                }
-
-                if valency != 4 && bond_count != 3 {
-                    return 0;
-                }
-
-                for bond in bonds {
-                    let neighbor_index = bond.target();
-                    let bond_in_ring = if atom_index < neighbor_index {
-                        bonds_in_rings.contains(&(atom_index, neighbor_index))
-                    } else {
-                        bonds_in_rings.contains(&(neighbor_index, atom_index))
-                    };
-                    if !bond_in_ring
-                        && self.get_atomic_number(bond.target()) == 8
-                        && bond.bond_order() == BondOrder::Double
-                    {
-                        return 25;
-                    }
-                }
-                return 27;
-            }
-            _ => (),
-        }
-
-        lookup_index
-    }
-
-    fn handle_sulfur_aromaticity(
-        &self,
-        atom_index: usize,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-    ) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let valency = self.actual_valency(atom_index);
-        let mut lookup_index = 0;
-
-        let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-        let _bond_count = bonds.len();
-
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 18;
-                }
-
-                if valency != 2
-                    && ((bond_count == 3 && valency == 4)
-                        || (bond_count == 3 && number_of_aromatic_bonds == 2))
-                {
-                    for bond in bonds {
-                        let bond_in_ring =
-                            Self::bond_hashset_contains(bonds_in_rings, atom_index, bond.target());
-                        if bond.bond_order() == BondOrder::Double
-                            && !bond_in_ring
-                            && self.get_atomic_number(bond.target()) == 8
-                        {
-                            return 20;
-                        }
-                    }
-                }
-                // Everything a neutral sulfur can offer a ring is now spoken
-                // for: two neighbours leave it a lone pair to donate, and the
-                // sulfoxide above donates the pair its exocyclic `=O` has not
-                // taken. This used to fall through to the thiophene answer for
-                // any sulfur at all, which made a ring sulfone aromatic -- the
-                // sulfur of a sultam has four σ bonds, no lone pair and no
-                // p orbital, and is exactly what breaks such a ring's
-                // conjugation. A three-coordinate neutral sulfur has likewise
-                // spent one pair on its third bond, and giving up the second
-                // would leave it positive, which is the case the `+1` arm below
-                // handles and why that arm exists at all.
-                //
-                // Two neighbours is the test, not two bonds' worth of valence:
-                // the sulfur of 1,2,5-thiadiazole is written `N=S=N` as often
-                // as `n-s-n`, and both are the same aromatic ring.
-                if bond_count == 2 {
-                    lookup_index = 18;
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 19;
-                }
-
-                if valency == 3 && bond_count == 2 {
-                    return 19;
-                }
-
-                if (valency == 3 && bond_count == 3)
-                    || (number_of_aromatic_bonds == 2 && bond_count == 3)
-                {
-                    for bond in bonds {
-                        let atom_order = order_tuple(atom_index, bond.target());
-                        let bond_in_ring = bonds_in_rings.contains(&atom_order);
-                        if !bond_in_ring
-                            && self.get_atomic_number(bond.target()) == 8
-                            && self.get_atom_charge(bond.target()) == -1
-                        {
-                            return 21;
-                        }
-                    }
-                    // Tricoordinate sulfonium (e.g. a fused-ring S+ with an
-                    // exocyclic substituent) with no exocyclic S-O(-): S+
-                    // still has one lone pair left after its three sigma
-                    // bonds, which donates 2 electrons to the ring
-                    // pi-system (like the S-O(-) case above, and like
-                    // pyrrole-type nitrogen) regardless of whether the
-                    // third substituent happens to be oxygen.
-                    lookup_index = 21;
-                }
-            }
-            -1 => {
-                // `[S-](#[O+])` is the sulfoxide again, with its S=O drawn as
-                // the oxygen's lone pair given over: three neighbours and the
-                // sulfur's one lone pair, which the ring gets as it does from
-                // `S(=O)` and `[S+][O-]`. Left without electrons, the writing
-                // decided aromaticity in rings the sulfur is not even on:
-                // PubChem CID 145463699 writes one sulfoxide of eight that way,
-                // which cut every 4n + 2 cycle through it, and a geometry on a
-                // ring double bond survived the read that `S(=O)` drops.
-                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-                if bonds.len() == 3
-                    && bonds.iter().any(|bond| {
-                        bond.bond_order() == BondOrder::Triple
-                            && !Self::bond_hashset_contains(
-                                bonds_in_rings,
-                                atom_index,
-                                bond.target(),
-                            )
-                            && self.get_atomic_number(bond.target()) == 8
-                            && self.get_atom_charge(bond.target()) == 1
-                    })
-                {
-                    return 20;
-                }
-            }
-
-            _ => (),
-        }
-        lookup_index
-    }
-
-    fn handle_arsenic_aromaticity(&self, atom_index: usize) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let lookup_index = 0;
-        let valency = self.actual_valency(atom_index);
-
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let _bond_count = bonds.len();
-
-                let mut number_of_aromatic_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-                let bond_count = bonds.len();
-                if number_of_aromatic_bonds == 2 && bond_count == 3 {
-                    return 32;
-                }
-
-                if valency == 3 && bond_count == 3 {
-                    return 32;
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-
-                let mut number_of_aromatic_bonds = 0;
-                let mut number_of_single_bonds = 0;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Single {
-                        number_of_single_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 3 && number_of_single_bonds == 1 {
-                    return 33;
-                }
-
-                if valency == 4 && bond_count == 3 {
-                    return 33;
-                }
-            }
-            _ => {
-                return 0;
-            }
-        }
-        lookup_index
-    }
-
-    fn handle_selenium_aromaticity(
-        &self,
-        atom_index: usize,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-    ) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let valency = self.actual_valency(atom_index);
-        let lookup_index = 0;
-
-        match formal_charge {
-            0 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-                let _number_of_single_bonds = 0;
-                let mut has_oxygen_double_bond = false;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                    if bond.bond_order() == BondOrder::Double
-                        && self.get_atomic_number(bond.target()) == 8
-                    {
-                        has_oxygen_double_bond = true;
-                    }
-                }
-
-                if (number_of_aromatic_bonds == 2 && bond_count == 2)
-                    || (number_of_aromatic_bonds == 2 && has_oxygen_double_bond)
-                {
-                    return 28;
-                }
-                if valency == 2 && bond_count == 2 {
-                    return 28;
-                }
-                // A selenoxide written in Kekule form: three neighbours, one
-                // of them an exocyclic `=O`. Daylight gives `[Se](=O)` the
-                // two electrons it gives the sulfoxide `S(=O)` -- the lone
-                // pair the oxygen has not taken -- and the sulfur handler has
-                // always followed that; this one only recognised the oxide
-                // when its ring bonds already arrived aromatic, so
-                // selenophene oxide was the one Daylight entry this model
-                // did not reproduce.
-                if bond_count == 3
-                    && valency == 4
-                    && self.has_exocyclic_oxygen(atom_index, bonds_in_rings, BondOrder::Double, 0)
-                {
-                    return 28;
-                }
-            }
-            1 => {
-                let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                    return 0;
-                };
-                let bond_count = bonds.len();
-                let mut number_of_aromatic_bonds = 0;
-                let _number_of_single_bonds = 0;
-                let _has_oxygen_double_bond = false;
-
-                for bond in bonds.iter() {
-                    if bond.bond_order() == BondOrder::Aromatic {
-                        number_of_aromatic_bonds += 1;
-                    }
-                }
-
-                if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                    return 29;
-                }
-
-                // Not 100% sure about this one
-                if valency == 3 && bond_count == 2 {
-                    return 29;
-                }
-                // The same selenoxide charge-separated, `[Se+]([O-])`, which
-                // Daylight also counts as two electrons.
-                if bond_count == 3
-                    && valency == 3
-                    && self.has_exocyclic_oxygen(atom_index, bonds_in_rings, BondOrder::Single, -1)
-                {
-                    return 28;
-                }
-            }
-            _ => (),
-        }
-        lookup_index
-    }
-
-    fn handle_tellurium_aromaticity(&self, atom_index: usize) -> u8 {
-        let formal_charge = self.get_atom_charge(atom_index);
-        let valency = self.actual_valency(atom_index);
-        let Some(bonds) = self.get_atom_bonds(atom_index) else {
-            return 0;
-        };
-        let bond_count = bonds.len();
-
-        let mut number_of_aromatic_bonds = 0;
-        for bond in bonds.iter() {
-            if bond.bond_order() == BondOrder::Aromatic {
-                number_of_aromatic_bonds += 1;
-            }
-        }
-
-        if formal_charge == 0 {
-            if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                return 30;
-            }
-            if valency == 2 && bond_count == 2 {
-                return 30;
-            }
-        }
-        if formal_charge == 1 {
-            if number_of_aromatic_bonds == 2 && bond_count == 2 {
-                return 31;
-            }
-            if valency == 3 && bond_count == 2 {
-                return 31;
-            }
-        }
-        0
-    }
-
-    /// Whether `atom_index` carries an oxygen outside every ring, by a bond of
-    /// `order`, with `charge` on the oxygen.
-    fn has_exocyclic_oxygen(
-        &self,
-        atom_index: usize,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-        order: BondOrder,
-        charge: i8,
-    ) -> bool {
-        self.get_atom_bonds(atom_index)
-            .unwrap_or_default()
-            .iter()
-            .any(|bond| {
-                bond.bond_order() == order
-                    && self.get_atomic_number(bond.target()) == 8
-                    && self.get_atom_charge(bond.target()) == charge
-                    && !Self::bond_hashset_contains(bonds_in_rings, atom_index, bond.target())
-            })
-    }
-
-    fn bond_hashset_contains(
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-        atom1_index: usize,
-        atom2_index: usize,
-    ) -> bool {
-        if atom1_index < atom2_index {
-            bonds_in_rings.contains(&(atom1_index, atom2_index))
-        } else {
-            bonds_in_rings.contains(&(atom2_index, atom1_index))
-        }
-    }
-
-    fn check_short_aromatic_path(
-        &self,
-        atom1_index: usize,
-        atom2_index: usize,
-        last_bond: (usize, usize),
-        aromatic_types: &mut [AromaticityFlag],
-        visited: &mut [u8],
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-        aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
-        electron_count: usize,
-        saw_a_pi_bond: bool,
-        remaining_path_len: usize,
-    ) -> bool {
-        if atom1_index == atom2_index {
-            // Hückel's count is necessary and not sufficient: a ring where
-            // every atom brings a lone pair and none brings half of a π bond
-            // has no π system to delocalize, and no Kekulé structure either.
-            // `O1S[Te+]1` is three such atoms and six electrons, which passes
-            // `4n + 2` and is not aromatic by any account -- RDKit reads it as
-            // three single bonds. Perceiving it aromatic made the writer emit
-            // `[te]1s[o+]1`, which this crate's own reader then refused for
-            // want of a Kekulé structure, so a molecule came out unreadable.
-            return electron_count & 3 == 2 && saw_a_pi_bond;
-        }
-
-        if remaining_path_len == 0
-            || visited[atom2_index] == 3
-            || aromatic_types[atom2_index] == AromaticityFlag::NotAromatic
-        {
-            return false;
-        }
-
-        let previous_visit_state = visited[atom2_index];
-        visited[atom2_index] = 3;
-
-        let current_atom_electrons = aromatic_types[atom2_index] as usize;
-
-        let Some(bonds) = self.get_atom_bonds(atom2_index) else {
-            visited[atom2_index] = previous_visit_state;
-            return false;
-        };
-
-        let mut found_aromatic_path = false;
-
-        for &neighbor_bond in bonds {
-            let neighbor_index = neighbor_bond.target();
-            let atom_order = order_tuple(atom2_index, neighbor_index);
-            let bond_in_ring = bonds_in_rings.contains(&atom_order);
-            if last_bond == atom_order || !bond_in_ring {
-                continue;
-            }
-
-            if self.check_short_aromatic_path(
-                atom1_index,
-                neighbor_index,
-                atom_order,
-                aromatic_types,
-                visited,
-                bonds_in_rings,
-                aromatic_atoms,
-                aromatic_bonds,
-                current_atom_electrons + electron_count,
-                saw_a_pi_bond
-                    || aromatic_types[atom2_index]
-                        == AromaticityFlag::PotentiallyAromaticOneElectron,
-                remaining_path_len - 1,
-            ) {
-                let atom_order = order_tuple(atom2_index, neighbor_index);
-                aromatic_bonds.insert(atom_order);
-                found_aromatic_path = true;
-            }
-        }
-
-        visited[atom2_index] = previous_visit_state;
-
-        if found_aromatic_path {
-            aromatic_atoms[atom2_index] = true;
-        }
-        found_aromatic_path
-    }
     /// Detects and marks aromatic systems in a molecule according to a specified aromaticity model.
     ///
     /// This implementation follows the approach described in [reference to paper/algorithm],
@@ -1710,7 +708,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             return Ok(());
         }
 
-        let mut aromatic: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut aromatic = BondSet::new();
         for atom in 0..atom_count {
             let Some(bonds) = self.get_atom_bonds(atom) else {
                 continue;
@@ -1762,6 +760,993 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
     fn aromatize_opensmiles(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.aromatize(AromaticityModel::OpenSMILES, None, false)
     }
+}
+
+/// The helpers behind [`MoleculeAromaticity`], kept out of the public API.
+pub(crate) trait AromaticityInternals: MoleculeAromaticity {
+    // This could fail but the way we use it, it won't
+    fn lookup_model(index: usize, aromaticity_model: &[AromaticityFlag]) -> AromaticityFlag {
+        aromaticity_model[index]
+    }
+
+    fn handle_aromatic_atom(
+        &self,
+        atom_index: usize,
+        aromaticity_model: &[AromaticityFlag],
+        bonds_in_ring: &BondSet,
+    ) -> AromaticityFlag {
+        let atomic_number = self.get_atomic_number(atom_index);
+        let index = match atomic_number {
+            5 =>
+            // Boron
+            {
+                self.handle_boron_aromaticity(atom_index)
+            }
+            6 =>
+            // Carbon
+            {
+                self.handle_carbon_aromaticity(atom_index, bonds_in_ring)
+            }
+            7 =>
+            // Nitrogen
+            {
+                self.handle_nitrogen_aromaticity(atom_index, bonds_in_ring)
+            }
+            8 =>
+            // Oxygen
+            {
+                self.handle_oxygen_aromaticity(atom_index)
+            }
+            15 =>
+            // Phosphorus
+            {
+                self.handle_phosphorus_aromaticity(atom_index, bonds_in_ring)
+            }
+            16 =>
+            // Sulfur
+            {
+                self.handle_sulfur_aromaticity(atom_index, bonds_in_ring)
+            }
+            33 =>
+            // Arsenic
+            {
+                self.handle_arsenic_aromaticity(atom_index)
+            }
+            34 =>
+            // Selenium
+            {
+                self.handle_selenium_aromaticity(atom_index, bonds_in_ring)
+            }
+            // Tellurium
+            52 => self.handle_tellurium_aromaticity(atom_index),
+            _ => 0,
+        };
+        Self::lookup_model(index as usize, aromaticity_model)
+    }
+
+    fn handle_boron_aromaticity(&self, atom_index: usize) -> u8 {
+        let lookup_index = 0;
+        let formal_charge = self.get_atom_charge(atom_index);
+
+        let valency = self.actual_valency(atom_index);
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    if bond_count == 3 {
+                        return 1;
+                    }
+                    if bond_count == 2 {
+                        return 2;
+                    }
+                }
+                if valency == 3 && bond_count == 3 {
+                    return 1;
+                }
+                if valency == 3 && bond_count == 2 {
+                    return 2;
+                }
+            }
+            -1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 3 {
+                    return 2;
+                }
+
+                if valency == 4 && bond_count == 3 {
+                    return 2;
+                }
+            }
+            _ => (),
+        }
+        lookup_index
+    }
+
+    fn handle_carbon_aromaticity(&self, atom_index: usize, bonds_in_ring: &BondSet) -> u8 {
+        let mut lookup_index = 0;
+        let formal_charge = self.get_atom_charge(atom_index);
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let mut number_of_double_bonds = 0;
+                let mut number_of_aromatic_bonds = 0;
+                let mut is_exocyclic_double_bond = false;
+                let mut is_any_non_carbon_neighbor = false;
+
+                for bond in bonds.iter() {
+                    let neighbor_atom_index = bond.target();
+                    if bond.bond_order() == BondOrder::Double {
+                        number_of_double_bonds += 1;
+
+                        let atom_order = order_tuple(atom_index, neighbor_atom_index);
+                        if !bonds_in_ring.contains(&atom_order) {
+                            is_exocyclic_double_bond = true;
+                            let neighbor_atomic_number =
+                                self.get_atomic_number(neighbor_atom_index);
+                            is_any_non_carbon_neighbor |= neighbor_atomic_number != 6;
+                        }
+                    }
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                let mut temp_lookup_index = 3;
+
+                if number_of_aromatic_bonds > 1 {
+                    temp_lookup_index = 4;
+                }
+                if is_exocyclic_double_bond {
+                    temp_lookup_index = 4;
+                }
+                lookup_index = 5;
+                if !is_any_non_carbon_neighbor {
+                    lookup_index = temp_lookup_index
+                }
+
+                if number_of_double_bonds == 1 {
+                    return lookup_index;
+                } else {
+                    if number_of_aromatic_bonds > 1 {
+                        return 3;
+                    }
+                    return 0;
+                }
+            }
+            -1 => {
+                let valence = self.actual_valency(atom_index);
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    if number_of_single_bonds == 1 {
+                        return 7;
+                    }
+                    return 6;
+                }
+
+                if valence == 3 {
+                    let bond_count = self.get_atom_bonds(atom_index).unwrap_or_default().len();
+
+                    lookup_index = match bond_count {
+                        2 => 6,
+                        3 => 7,
+                        _ => 0,
+                    };
+                }
+            }
+            1 => {
+                let valence = self.actual_valency(atom_index);
+
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    if number_of_single_bonds == 1 {
+                        return 9;
+                    }
+                    return 8;
+                }
+                if valence == 3 {
+                    let bond_count = self.get_atom_bonds(atom_index).unwrap_or_default().len();
+                    lookup_index = match bond_count {
+                        2 => 8,
+                        3 => 9,
+                        _ => 0,
+                    };
+                }
+            }
+            _ => (),
+        }
+
+        lookup_index
+    }
+
+    fn handle_nitrogen_aromaticity(&self, atom_index: usize, bonds_in_rings: &BondSet) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let mut lookup_index = 0;
+        let valency = self.actual_valency(atom_index);
+        match formal_charge {
+            0 => {
+                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
+                let bond_count = bonds.len();
+
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    if number_of_single_bonds == 1 {
+                        return 11;
+                    }
+                    return 10;
+                }
+
+                if valency == 3 {
+                    lookup_index = match bond_count {
+                        2 => 10,
+                        3 => 11,
+                        _ => 0,
+                    };
+                }
+
+                // N-Oxide stuff
+                if valency == 5 && bond_count == 3 {
+                    for bond in bonds {
+                        let neighbor_index = bond.target();
+                        let atom_order = order_tuple(atom_index, neighbor_index);
+                        let bond_in_ring = bonds_in_rings.contains(&atom_order);
+                        if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
+                            lookup_index = 12;
+                            break;
+                        }
+                    }
+                }
+            }
+            -1 => {
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    if number_of_single_bonds == 0 {
+                        return 14;
+                    } else {
+                        return 0;
+                    }
+                }
+                if valency == 2 {
+                    lookup_index = 14;
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+
+                let bond_count = bonds.len();
+                if bond_count != 3 {
+                    // The 4 is a hack for aromatic nitrogen
+                    return 0;
+                }
+
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && number_of_single_bonds == 1 {
+                    return 15;
+                }
+
+                for bond in bonds {
+                    let neighbor_index = bond.target();
+                    let atom_order = order_tuple(atom_index, neighbor_index);
+                    let bond_in_ring = bonds_in_rings.contains(&atom_order);
+                    if !bond_in_ring
+                        && self.get_atomic_number(bond.target()) == 8
+                        && bond.bond_order() == BondOrder::Double
+                    {
+                        return 13;
+                    }
+                }
+                if lookup_index == 0 {
+                    return 15;
+                }
+            }
+            _ => (),
+        }
+        lookup_index
+    }
+
+    fn handle_oxygen_aromaticity(&self, atom_index: usize) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let valency = self.actual_valency(atom_index);
+        let mut lookup_index = 0;
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 16;
+                }
+
+                if valency == 2 {
+                    lookup_index = 16
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 17;
+                }
+                if valency == 3 && bond_count == 2 {
+                    return 17;
+                }
+            }
+            _ => (),
+        }
+
+        lookup_index
+    }
+
+    fn handle_phosphorus_aromaticity(&self, atom_index: usize, bonds_in_rings: &BondSet) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let valency = self.actual_valency(atom_index);
+        let lookup_index = 0;
+
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 {
+                    match number_of_single_bonds {
+                        0 => {
+                            // Check for O-oxide
+                            for bond in bonds {
+                                let neighbor_index = bond.target();
+                                let bond_in_ring = if atom_index < neighbor_index {
+                                    bonds_in_rings.contains(&(atom_index, neighbor_index))
+                                } else {
+                                    bonds_in_rings.contains(&(neighbor_index, atom_index))
+                                };
+                                if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
+                                    return 24;
+                                }
+                            }
+                            return 23;
+                        }
+                        1 => return 23,
+                        _ => (),
+                    }
+                }
+
+                if valency == 3 {
+                    match bond_count {
+                        2 => return 22,
+                        3 => return 23,
+                        _ => (),
+                    }
+                }
+                if valency == 5 && bond_count == 3 {
+                    for bond in bonds {
+                        let neighbor_index = bond.target();
+                        let bond_in_ring = if atom_index < neighbor_index {
+                            bonds_in_rings.contains(&(atom_index, neighbor_index))
+                        } else {
+                            bonds_in_rings.contains(&(neighbor_index, atom_index))
+                        };
+                        if !bond_in_ring && self.get_atomic_number(bond.target()) == 8 {
+                            return 24;
+                        }
+                    }
+                }
+            }
+            -1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 26;
+                }
+
+                if valency == 2 {
+                    return 26;
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 3 {
+                    return 27;
+                }
+
+                if valency != 4 && bond_count != 3 {
+                    return 0;
+                }
+
+                for bond in bonds {
+                    let neighbor_index = bond.target();
+                    let bond_in_ring = if atom_index < neighbor_index {
+                        bonds_in_rings.contains(&(atom_index, neighbor_index))
+                    } else {
+                        bonds_in_rings.contains(&(neighbor_index, atom_index))
+                    };
+                    if !bond_in_ring
+                        && self.get_atomic_number(bond.target()) == 8
+                        && bond.bond_order() == BondOrder::Double
+                    {
+                        return 25;
+                    }
+                }
+                return 27;
+            }
+            _ => (),
+        }
+
+        lookup_index
+    }
+
+    fn handle_sulfur_aromaticity(&self, atom_index: usize, bonds_in_rings: &BondSet) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let valency = self.actual_valency(atom_index);
+        let mut lookup_index = 0;
+
+        let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
+        let _bond_count = bonds.len();
+
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 18;
+                }
+
+                if valency != 2
+                    && ((bond_count == 3 && valency == 4)
+                        || (bond_count == 3 && number_of_aromatic_bonds == 2))
+                {
+                    for bond in bonds {
+                        let bond_in_ring =
+                            Self::bond_hashset_contains(bonds_in_rings, atom_index, bond.target());
+                        if bond.bond_order() == BondOrder::Double
+                            && !bond_in_ring
+                            && self.get_atomic_number(bond.target()) == 8
+                        {
+                            return 20;
+                        }
+                    }
+                }
+                // Everything a neutral sulfur can offer a ring is now spoken
+                // for: two neighbours leave it a lone pair to donate, and the
+                // sulfoxide above donates the pair its exocyclic `=O` has not
+                // taken. This used to fall through to the thiophene answer for
+                // any sulfur at all, which made a ring sulfone aromatic -- the
+                // sulfur of a sultam has four σ bonds, no lone pair and no
+                // p orbital, and is exactly what breaks such a ring's
+                // conjugation. A three-coordinate neutral sulfur has likewise
+                // spent one pair on its third bond, and giving up the second
+                // would leave it positive, which is the case the `+1` arm below
+                // handles and why that arm exists at all.
+                //
+                // Two neighbours is the test, not two bonds' worth of valence:
+                // the sulfur of 1,2,5-thiadiazole is written `N=S=N` as often
+                // as `n-s-n`, and both are the same aromatic ring.
+                if bond_count == 2 {
+                    lookup_index = 18;
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 19;
+                }
+
+                if valency == 3 && bond_count == 2 {
+                    return 19;
+                }
+
+                if (valency == 3 && bond_count == 3)
+                    || (number_of_aromatic_bonds == 2 && bond_count == 3)
+                {
+                    for bond in bonds {
+                        let atom_order = order_tuple(atom_index, bond.target());
+                        let bond_in_ring = bonds_in_rings.contains(&atom_order);
+                        if !bond_in_ring
+                            && self.get_atomic_number(bond.target()) == 8
+                            && self.get_atom_charge(bond.target()) == -1
+                        {
+                            return 21;
+                        }
+                    }
+                    // Tricoordinate sulfonium (e.g. a fused-ring S+ with an
+                    // exocyclic substituent) with no exocyclic S-O(-): S+
+                    // still has one lone pair left after its three sigma
+                    // bonds, which donates 2 electrons to the ring
+                    // pi-system (like the S-O(-) case above, and like
+                    // pyrrole-type nitrogen) regardless of whether the
+                    // third substituent happens to be oxygen.
+                    lookup_index = 21;
+                }
+            }
+            -1 => {
+                // `[S-](#[O+])` is the sulfoxide again, with its S=O drawn as
+                // the oxygen's lone pair given over: three neighbours and the
+                // sulfur's one lone pair, which the ring gets as it does from
+                // `S(=O)` and `[S+][O-]`. Left without electrons, the writing
+                // decided aromaticity in rings the sulfur is not even on:
+                // PubChem CID 145463699 writes one sulfoxide of eight that way,
+                // which cut every 4n + 2 cycle through it, and a geometry on a
+                // ring double bond survived the read that `S(=O)` drops.
+                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
+                if bonds.len() == 3
+                    && bonds.iter().any(|bond| {
+                        bond.bond_order() == BondOrder::Triple
+                            && !Self::bond_hashset_contains(
+                                bonds_in_rings,
+                                atom_index,
+                                bond.target(),
+                            )
+                            && self.get_atomic_number(bond.target()) == 8
+                            && self.get_atom_charge(bond.target()) == 1
+                    })
+                {
+                    return 20;
+                }
+            }
+
+            _ => (),
+        }
+        lookup_index
+    }
+
+    fn handle_arsenic_aromaticity(&self, atom_index: usize) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let lookup_index = 0;
+        let valency = self.actual_valency(atom_index);
+
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let _bond_count = bonds.len();
+
+                let mut number_of_aromatic_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+                let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
+                let bond_count = bonds.len();
+                if number_of_aromatic_bonds == 2 && bond_count == 3 {
+                    return 32;
+                }
+
+                if valency == 3 && bond_count == 3 {
+                    return 32;
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+
+                let mut number_of_aromatic_bonds = 0;
+                let mut number_of_single_bonds = 0;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Single {
+                        number_of_single_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 3 && number_of_single_bonds == 1 {
+                    return 33;
+                }
+
+                if valency == 4 && bond_count == 3 {
+                    return 33;
+                }
+            }
+            _ => {
+                return 0;
+            }
+        }
+        lookup_index
+    }
+
+    fn handle_selenium_aromaticity(&self, atom_index: usize, bonds_in_rings: &BondSet) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let valency = self.actual_valency(atom_index);
+        let lookup_index = 0;
+
+        match formal_charge {
+            0 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+                let _number_of_single_bonds = 0;
+                let mut has_oxygen_double_bond = false;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                    if bond.bond_order() == BondOrder::Double
+                        && self.get_atomic_number(bond.target()) == 8
+                    {
+                        has_oxygen_double_bond = true;
+                    }
+                }
+
+                if (number_of_aromatic_bonds == 2 && bond_count == 2)
+                    || (number_of_aromatic_bonds == 2 && has_oxygen_double_bond)
+                {
+                    return 28;
+                }
+                if valency == 2 && bond_count == 2 {
+                    return 28;
+                }
+                // A selenoxide written in Kekule form: three neighbours, one
+                // of them an exocyclic `=O`. Daylight gives `[Se](=O)` the
+                // two electrons it gives the sulfoxide `S(=O)` -- the lone
+                // pair the oxygen has not taken -- and the sulfur handler has
+                // always followed that; this one only recognised the oxide
+                // when its ring bonds already arrived aromatic, so
+                // selenophene oxide was the one Daylight entry this model
+                // did not reproduce.
+                if bond_count == 3
+                    && valency == 4
+                    && self.has_exocyclic_oxygen(atom_index, bonds_in_rings, BondOrder::Double, 0)
+                {
+                    return 28;
+                }
+            }
+            1 => {
+                let Some(bonds) = self.get_atom_bonds(atom_index) else {
+                    return 0;
+                };
+                let bond_count = bonds.len();
+                let mut number_of_aromatic_bonds = 0;
+                let _number_of_single_bonds = 0;
+                let _has_oxygen_double_bond = false;
+
+                for bond in bonds.iter() {
+                    if bond.bond_order() == BondOrder::Aromatic {
+                        number_of_aromatic_bonds += 1;
+                    }
+                }
+
+                if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                    return 29;
+                }
+
+                // Not 100% sure about this one
+                if valency == 3 && bond_count == 2 {
+                    return 29;
+                }
+                // The same selenoxide charge-separated, `[Se+]([O-])`, which
+                // Daylight also counts as two electrons.
+                if bond_count == 3
+                    && valency == 3
+                    && self.has_exocyclic_oxygen(atom_index, bonds_in_rings, BondOrder::Single, -1)
+                {
+                    return 28;
+                }
+            }
+            _ => (),
+        }
+        lookup_index
+    }
+
+    fn handle_tellurium_aromaticity(&self, atom_index: usize) -> u8 {
+        let formal_charge = self.get_atom_charge(atom_index);
+        let valency = self.actual_valency(atom_index);
+        let Some(bonds) = self.get_atom_bonds(atom_index) else {
+            return 0;
+        };
+        let bond_count = bonds.len();
+
+        let mut number_of_aromatic_bonds = 0;
+        for bond in bonds.iter() {
+            if bond.bond_order() == BondOrder::Aromatic {
+                number_of_aromatic_bonds += 1;
+            }
+        }
+
+        if formal_charge == 0 {
+            if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                return 30;
+            }
+            if valency == 2 && bond_count == 2 {
+                return 30;
+            }
+        }
+        if formal_charge == 1 {
+            if number_of_aromatic_bonds == 2 && bond_count == 2 {
+                return 31;
+            }
+            if valency == 3 && bond_count == 2 {
+                return 31;
+            }
+        }
+        0
+    }
+
+    /// Whether `atom_index` carries an oxygen outside every ring, by a bond of
+    /// `order`, with `charge` on the oxygen.
+    fn has_exocyclic_oxygen(
+        &self,
+        atom_index: usize,
+        bonds_in_rings: &BondSet,
+        order: BondOrder,
+        charge: i8,
+    ) -> bool {
+        self.get_atom_bonds(atom_index)
+            .unwrap_or_default()
+            .iter()
+            .any(|bond| {
+                bond.bond_order() == order
+                    && self.get_atomic_number(bond.target()) == 8
+                    && self.get_atom_charge(bond.target()) == charge
+                    && !Self::bond_hashset_contains(bonds_in_rings, atom_index, bond.target())
+            })
+    }
+
+    fn bond_hashset_contains(
+        bonds_in_rings: &BondSet,
+        atom1_index: usize,
+        atom2_index: usize,
+    ) -> bool {
+        if atom1_index < atom2_index {
+            bonds_in_rings.contains(&(atom1_index, atom2_index))
+        } else {
+            bonds_in_rings.contains(&(atom2_index, atom1_index))
+        }
+    }
+
+    fn check_short_aromatic_path(
+        &self,
+        atom1_index: usize,
+        atom2_index: usize,
+        last_bond: (usize, usize),
+        aromatic_types: &mut [AromaticityFlag],
+        visited: &mut [u8],
+        bonds_in_rings: &BondSet,
+        aromatic_atoms: &mut [bool],
+        aromatic_bonds: &mut BondSet,
+        electron_count: usize,
+        saw_a_pi_bond: bool,
+        remaining_path_len: usize,
+    ) -> bool {
+        if atom1_index == atom2_index {
+            // Hückel's count is necessary and not sufficient: a ring where
+            // every atom brings a lone pair and none brings half of a π bond
+            // has no π system to delocalize, and no Kekulé structure either.
+            // `O1S[Te+]1` is three such atoms and six electrons, which passes
+            // `4n + 2` and is not aromatic by any account -- RDKit reads it as
+            // three single bonds. Perceiving it aromatic made the writer emit
+            // `[te]1s[o+]1`, which this crate's own reader then refused for
+            // want of a Kekulé structure, so a molecule came out unreadable.
+            return electron_count & 3 == 2 && saw_a_pi_bond;
+        }
+
+        if remaining_path_len == 0
+            || visited[atom2_index] == 3
+            || aromatic_types[atom2_index] == AromaticityFlag::NotAromatic
+        {
+            return false;
+        }
+
+        let previous_visit_state = visited[atom2_index];
+        visited[atom2_index] = 3;
+
+        let current_atom_electrons = aromatic_types[atom2_index] as usize;
+
+        let Some(bonds) = self.get_atom_bonds(atom2_index) else {
+            visited[atom2_index] = previous_visit_state;
+            return false;
+        };
+
+        let mut found_aromatic_path = false;
+
+        for &neighbor_bond in bonds {
+            let neighbor_index = neighbor_bond.target();
+            let atom_order = order_tuple(atom2_index, neighbor_index);
+            let bond_in_ring = bonds_in_rings.contains(&atom_order);
+            if last_bond == atom_order || !bond_in_ring {
+                continue;
+            }
+
+            if self.check_short_aromatic_path(
+                atom1_index,
+                neighbor_index,
+                atom_order,
+                aromatic_types,
+                visited,
+                bonds_in_rings,
+                aromatic_atoms,
+                aromatic_bonds,
+                current_atom_electrons + electron_count,
+                saw_a_pi_bond
+                    || aromatic_types[atom2_index]
+                        == AromaticityFlag::PotentiallyAromaticOneElectron,
+                remaining_path_len - 1,
+            ) {
+                let atom_order = order_tuple(atom2_index, neighbor_index);
+                aromatic_bonds.insert(atom_order);
+                found_aromatic_path = true;
+            }
+        }
+
+        visited[atom2_index] = previous_visit_state;
+
+        if found_aromatic_path {
+            aromatic_atoms[atom2_index] = true;
+        }
+        found_aromatic_path
+    }
 
     /// Marks the aromatic atoms and bonds, by whichever search the model asks
     /// for.
@@ -1775,12 +1760,12 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         model: AromaticityModel,
         ring_finder: &mut crate::molecule::ring_aromaticity::RingFinder,
         atoms_in_rings: &BitSet,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
-        conjugated_bonds: &FxHashSet<(usize, usize)>,
+        bonds_in_rings: &BondSet,
+        conjugated_bonds: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
         visited: &mut Vec<u8>,
     ) {
         match model {
@@ -1807,11 +1792,11 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
     fn find_aromatic_cycles(
         &self,
         _atoms_in_rings: &BitSet,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
+        bonds_in_rings: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
         visited: &mut Vec<u8>,
     ) {
         visited.clear();
@@ -2015,8 +2000,8 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         aromaticity_flags: &mut [AromaticityFlag],
         visited: &mut [u8],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
+        bonds_in_rings: &BondSet,
         electron_count: usize,
         saw_a_pi_bond: bool,
         remaining_path_len: usize,
@@ -2088,8 +2073,8 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         aromaticity_flags: &mut [AromaticityFlag],
         visited: &mut [u8],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
+        bonds_in_rings: &BondSet,
     ) -> bool {
         let mut found_new = false;
         for atom_index in 0..self.len() {
@@ -2139,7 +2124,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         atom_index: usize,
         previous_bond: Option<(usize, usize)>,
         aromaticity_flags: &mut [AromaticityFlag],
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
+        bonds_in_rings: &BondSet,
         visited: &mut [u8],
     ) {
         visited[atom_index] = 1;
@@ -2179,109 +2164,6 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         }
     }
 
-    fn reduce_path_length(
-        &self,
-        path_length_limit: usize,
-        atoms_in_rings: &BitSet,
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) -> usize {
-        // There is probably a better way to sum up the bits
-        let number_of_atoms_in_rings = atoms_in_rings.iter().sum::<usize>();
-
-        let result = number_of_atoms_in_rings.min(path_length_limit);
-
-        if result < 50 {
-            return result;
-        }
-
-        let components = self.get_components();
-
-        let number_of_components = components.len();
-        // This can surely be done better
-        let number_of_bonds: usize = (0..self.len())
-            .map(|atom_index| self.get_atom_bonds(atom_index).iter().count())
-            .sum();
-        let number_of_atoms = self.len();
-
-        let cyclomatic_number = (number_of_bonds - number_of_atoms) + number_of_components;
-
-        // We should also handle graphene
-        if cyclomatic_number < 15 {
-            result
-        } else if cyclomatic_number > 29 {
-            if self.is_fullerene_like(atoms_in_rings, bonds_in_ring) {
-                return 30;
-            }
-            50
-        } else {
-            50
-        }
-    }
-
-    // TODO optimize this function
-    fn is_fullerene_like(
-        &self,
-        atoms_in_rings: &BitSet,
-        bonds_in_ring: &FxHashSet<(usize, usize)>,
-    ) -> bool {
-        let number_of_ring_atoms: usize = atoms_in_rings.iter().sum();
-        let number_of_ring_bonds: usize = bonds_in_ring.len();
-        let bond_atom_ratio = number_of_ring_bonds as f32 / number_of_ring_atoms as f32;
-
-        if 1.3 <= bond_atom_ratio {
-            return true;
-        }
-
-        if 1.2 <= bond_atom_ratio {
-            let (rings, number_of_rings) =
-                self.determine_ring_systems(atoms_in_rings, bonds_in_ring);
-
-            if number_of_rings == 1 {
-                return false;
-            }
-
-            let mut counter = 1;
-
-            while counter < number_of_rings {
-                let ring_atoms = rings
-                    .iter()
-                    .map(|&assignment| assignment == Some(counter))
-                    .collect::<Vec<bool>>();
-
-                let mut number_of_atoms_in_system = 0;
-                let mut number_of_bonds_in_system = 0;
-
-                for (index, atom_in_ring) in ring_atoms.iter().enumerate() {
-                    if !atom_in_ring {
-                        continue;
-                    }
-                    number_of_atoms_in_system += 1;
-                    for bond in self.get_atom_bonds(index).unwrap_or_default() {
-                        // Avoid double counting
-                        if index > bond.target() {
-                            continue;
-                        }
-                        let is_first_atom_in_ring = *ring_atoms.get(index).unwrap();
-                        let is_second_atom_in_ring = *ring_atoms.get(bond.target()).unwrap();
-                        if is_first_atom_in_ring && is_second_atom_in_ring {
-                            number_of_bonds_in_system += 1;
-                        }
-                    }
-                }
-
-                let bond_atom_ratio =
-                    number_of_bonds_in_system as f32 / number_of_atoms_in_system as f32;
-                if bond_atom_ratio >= 1.3 {
-                    return true;
-                }
-
-                counter += 1;
-            }
-        }
-
-        false
-    }
-
     /// Filters candidate aromatic atoms, retaining only those with at least two
     /// aromatic neighbors in the same ring system.
     ///
@@ -2297,7 +2179,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
     fn remove_potential_aromatics(
         &self,
         aromaticity_flags: &mut [AromaticityFlag],
-        bonds_in_rings: &FxHashSet<(usize, usize)>,
+        bonds_in_rings: &BondSet,
     ) {
         let mut aromatic_atoms = aromaticity_flags
             .iter()
@@ -2353,3 +2235,5 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         }
     }
 }
+
+impl<M: MoleculeAromaticity + ?Sized> AromaticityInternals for M {}

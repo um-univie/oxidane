@@ -481,6 +481,7 @@ mod aromatization_tests {
 
 #[cfg(test)]
 mod graph_comparison_tests {
+    use crate::molecule::base::CoreInternals;
     use crate::prelude::*;
 
     #[test]

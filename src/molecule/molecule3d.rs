@@ -1,3 +1,4 @@
+use crate::molecule::base::CoreInternals;
 use crate::inline_vec::InlineVec;
 use crate::molecule::bond::Bonds;
 use crate::{
@@ -549,18 +550,18 @@ impl Molecule3D {
     /// use oxidane::molecule::{Molecule3D,Molecule};
     ///
     /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
-    /// let atom_set = vec![0,1,2].into_iter().collect();
-    ///
-    /// let mut shortest_path = molecule.find_shortest_path_of_set(&atom_set).unwrap();
-    /// // FxHashSets are unordered, so we need to sort the path
+    /// let mut shortest_path = molecule.find_shortest_path_of_set(&[0, 1, 2]).unwrap();
+    /// // The path may come out either way round.
     /// if !(shortest_path[0] < shortest_path[shortest_path.len()-1]) {
     ///     shortest_path.reverse();
     /// }
     /// assert_eq!(shortest_path, vec![1,0,2]);
     /// ```
     ///
-    pub fn find_shortest_path_of_set(&self, atom_set: &IntSet<usize>) -> Option<Vec<usize>> {
-        let atoms: Vec<usize> = atom_set.iter().copied().collect();
+    pub fn find_shortest_path_of_set(&self, atoms: &[usize]) -> Option<Vec<usize>> {
+        let mut atoms = atoms.to_vec();
+        atoms.sort_unstable();
+        atoms.dedup();
         let shortest_paths: Vec<Vec<usize>> = pairs(&atoms)
             .par_bridge() // This does not preserve order!
             .flat_map(|combination| self.shortest_path(*combination[0], *combination[1]))
@@ -573,7 +574,7 @@ impl Molecule3D {
         shortest_paths
             .into_iter()
             .filter(|path| {
-                path.len() >= atom_set.len() && atom_set.iter().all(|&atom| path.contains(&atom))
+                path.len() >= atoms.len() && atoms.iter().all(|atom| path.contains(atom))
             })
             .min_by_key(|path| path.len())
     }

@@ -1,5 +1,6 @@
 use super::aromaticity::{AromaticityType, MoleculeAromaticity};
 use crate::bitset::BitSet;
+use crate::molecule::base::CoreInternals;
 use crate::molecule::{
     base::{MoleculeCore, cycle_to_bitset},
     bond::BondOrder,
@@ -87,116 +88,6 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         }
     }
 
-    fn can_be_conjugated_within_system(&self, atom_idx: usize, system: &BitSet) -> bool {
-        if self
-            .get_atom_bonds(atom_idx)
-            .unwrap_or_default()
-            .iter()
-            .any(|bond| bond.bond_order() == BondOrder::Aromatic)
-        {
-            return true;
-        }
-
-        let atomic_number = self.atomic_numbers()[atom_idx];
-        let number_of_bonds = self.atom_bonds()[atom_idx].len();
-        let number_of_double_or_triple_bonds = self.atom_bonds()[atom_idx]
-            .iter()
-            .filter(|bond| {
-                bond.bond_order() == BondOrder::Double || bond.bond_order() == BondOrder::Triple
-            })
-            .count();
-        if number_of_double_or_triple_bonds > 1 {
-            return false;
-        }
-
-        match atomic_number {
-            6 => {
-                let number_of_double_or_triple_bonds_within_system = self.atom_bonds()[atom_idx]
-                    .iter()
-                    .filter(|bond| {
-                        system.contains(bond.target())
-                            && (bond.bond_order() == BondOrder::Double
-                                || bond.bond_order() == BondOrder::Triple)
-                    })
-                    .count();
-                let has_exocyclic_double_bond = self.atom_bonds()[atom_idx].iter().any(|bond| {
-                    !system.contains(bond.target()) && bond.bond_order() == BondOrder::Double
-                });
-                //let is_bonded_to_exocyclic_more_electronegative_atom_via_double_bond = self.atom_bonds()[atom_idx].iter().filter(|bond| !system.contains(bond.target())).any(|bond| (self.cmp_electronegativities(atom_idx, bond.target()) == std::cmp::Ordering::Less) && bond.bond_order() == BondOrder::Double);
-                number_of_bonds <= 3
-                    && (
-                        number_of_double_or_triple_bonds == 1
-                            && number_of_double_or_triple_bonds_within_system == 1
-                            || has_exocyclic_double_bond
-                        // is_bonded_to_exocyclic_more_electronegative_atom_via_double_bond
-                    )
-            } // Carbon
-            7 => number_of_bonds <= 4,                      // Nitrogen
-            8 => number_of_bonds <= 2,                      // Oxygen
-            15 => number_of_bonds <= 3,                     // Phosphorus
-            16 => number_of_bonds <= 2,                     // Sulfur
-            21..=30 | 39..=48 | 57..=80 | 89..=112 => true, // Transition metals
-            _ => false,
-        }
-    }
-
-    fn dfs_find_potential_aromatic_cycles(
-        &self,
-        current: usize,
-        root: usize,
-        visited: &mut Vec<bool>,
-        current_path: &mut Vec<usize>,
-        cycles: &mut Vec<Vec<usize>>,
-        atoms_in_cycles: &mut BitSet,
-        last_bond: BondOrder,
-    ) {
-        visited[current] = true;
-        current_path.push(current);
-
-        for &bond in &self.atom_bonds()[current] {
-            let target = bond.target();
-
-            let is_last_bond_double = last_bond == BondOrder::Double;
-            let is_current_bond_double = bond.bond_order() == BondOrder::Double;
-
-            let number_of_bonds = self.atom_bonds()[current].len();
-
-            // Skip if this would create an invalid alternating pattern
-            if (is_current_bond_double && is_last_bond_double) || number_of_bonds > 3 {
-                continue;
-            }
-
-            // Found cycle back to root
-            if target == root && current_path.len() >= 3 {
-                // Only add cycle if it follows alternating pattern
-                if bond.bond_order() != last_bond {
-                    let cycle = current_path.clone();
-                    for &atom in &cycle {
-                        atoms_in_cycles.insert(atom);
-                    }
-                    cycles.push(cycle);
-                }
-                continue;
-            }
-
-            // Continue DFS if unvisited
-            if !visited[target] {
-                self.dfs_find_potential_aromatic_cycles(
-                    target,
-                    root,
-                    visited,
-                    current_path,
-                    cycles,
-                    atoms_in_cycles,
-                    bond.bond_order(),
-                );
-            }
-        }
-
-        current_path.pop();
-        visited[current] = false;
-    }
-
     fn can_be_aromatic(&self, atom_idx: usize) -> bool {
         let atomic_number = self.atomic_numbers()[atom_idx];
         match atomic_number {
@@ -262,59 +153,6 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         }
     }
 
-    fn count_atom_pi_electrons_within_system(&self, atom_idx: usize, system: &BitSet) -> usize {
-        // Count pi electrons from multiple bonds
-        let pi_electrons = self.atom_bonds()[atom_idx]
-            .iter()
-            .map(|bond| {
-                if system.contains(bond.target()) {
-                    match bond.bond_order() {
-                        BondOrder::Double => 1, // One pi electron per double bond
-                        BondOrder::Triple => 2, // Two pi electrons per triple bond
-                        _ => 0,
-                    }
-                } else {
-                    0
-                }
-            })
-            .sum();
-
-        // Add electrons from lone pairs for certain atoms
-        let atomic_number = self.atomic_numbers()[atom_idx];
-        match atomic_number {
-            7 => {
-                // Nitrogen
-                if self.get_atom_charge(atom_idx) == 0 && pi_electrons == 0 {
-                    2 // Neutral N with no pi bonds contributes lone pair
-                } else {
-                    pi_electrons
-                }
-            }
-            8 | 16 => {
-                // Oxygen or Sulfur
-                if self.get_atom_charge(atom_idx) == 0 && pi_electrons == 0 {
-                    2 // Neutral O/S with no pi bonds contributes lone pair
-                } else {
-                    pi_electrons
-                }
-            }
-            _ => pi_electrons,
-        }
-    }
-    fn is_valid_aromatic_system(&self, system: &BitSet) -> bool {
-        let pi_electrons = system
-            .iter()
-            .map(|atom_idx| self.count_atom_pi_electrons_within_system(atom_idx, system))
-            .sum();
-
-        // Check if the total system follows Hückel's rule
-        is_hueckel_satisfied(pi_electrons)
-    }
-
-    fn check_moebius_topology(&self, _system: &BitSet) -> bool {
-        false // Placeholder
-    }
-
     /// Performs a simple aromatization following RDKit's model
     ///
     /// # Examples
@@ -348,6 +186,105 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         }
 
         self.add_aromatic_bonds();
+    }
+
+    fn aromatize_old(&mut self) {
+        let mut cycles: Vec<BitSet> = Vec::new();
+        let mut atoms_in_cycles = BitSet::default();
+
+        // First pass: Find all potential cycles
+        self.find_all_conjugated_cycles(&mut cycles, &mut atoms_in_cycles);
+
+        let mut fused_systems = self.group_fused_cycles(&cycles);
+
+        // Order based on size in descending order
+        fused_systems.sort_by_key(|b| std::cmp::Reverse(b.len()));
+
+        for system in fused_systems {
+            let aromaticity_type = self.determine_aromaticity_type(&system);
+            match aromaticity_type {
+                AromaticityType::Aromatic => self.aromatize_system(&system),
+                AromaticityType::MoebiusAromatic => (),
+                AromaticityType::AntiAromatic => continue,
+                AromaticityType::Metallocenic => (),
+                AromaticityType::NonAromatic => continue,
+            }
+        }
+    }
+
+    fn is_potentially_aromatic_cycle(&self, cycle: &[usize]) -> bool {
+        cycle.len() > 3
+    }
+
+    fn count_cycle_pi_electrons(&self, cycle: &[usize]) -> usize {
+        let mut total = 0;
+
+        for &atom_idx in cycle {
+            total += self
+                .count_atom_pi_electrons_extended_within_system(atom_idx, &cycle_to_bitset(cycle));
+        }
+
+        total
+    }
+}
+
+/// The helpers behind [`MoleculeExperimental`], kept out of the public API.
+pub(crate) trait ExperimentalInternals: MoleculeExperimental {
+    fn can_be_conjugated_within_system(&self, atom_idx: usize, system: &BitSet) -> bool {
+        if self
+            .get_atom_bonds(atom_idx)
+            .unwrap_or_default()
+            .iter()
+            .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+        {
+            return true;
+        }
+
+        let atomic_number = self.atomic_numbers()[atom_idx];
+        let number_of_bonds = self.atom_bonds()[atom_idx].len();
+        let number_of_double_or_triple_bonds = self.atom_bonds()[atom_idx]
+            .iter()
+            .filter(|bond| {
+                bond.bond_order() == BondOrder::Double || bond.bond_order() == BondOrder::Triple
+            })
+            .count();
+        if number_of_double_or_triple_bonds > 1 {
+            return false;
+        }
+
+        match atomic_number {
+            6 => {
+                let number_of_double_or_triple_bonds_within_system = self.atom_bonds()[atom_idx]
+                    .iter()
+                    .filter(|bond| {
+                        system.contains(bond.target())
+                            && (bond.bond_order() == BondOrder::Double
+                                || bond.bond_order() == BondOrder::Triple)
+                    })
+                    .count();
+                let has_exocyclic_double_bond = self.atom_bonds()[atom_idx].iter().any(|bond| {
+                    !system.contains(bond.target()) && bond.bond_order() == BondOrder::Double
+                });
+                //let is_bonded_to_exocyclic_more_electronegative_atom_via_double_bond = self.atom_bonds()[atom_idx].iter().filter(|bond| !system.contains(bond.target())).any(|bond| (self.cmp_electronegativities(atom_idx, bond.target()) == std::cmp::Ordering::Less) && bond.bond_order() == BondOrder::Double);
+                number_of_bonds <= 3
+                    && (
+                        number_of_double_or_triple_bonds == 1
+                            && number_of_double_or_triple_bonds_within_system == 1
+                            || has_exocyclic_double_bond
+                        // is_bonded_to_exocyclic_more_electronegative_atom_via_double_bond
+                    )
+            } // Carbon
+            7 => number_of_bonds <= 4,                      // Nitrogen
+            8 => number_of_bonds <= 2,                      // Oxygen
+            15 => number_of_bonds <= 3,                     // Phosphorus
+            16 => number_of_bonds <= 2,                     // Sulfur
+            21..=30 | 39..=48 | 57..=80 | 89..=112 => true, // Transition metals
+            _ => false,
+        }
+    }
+
+    fn check_moebius_topology(&self, _system: &BitSet) -> bool {
+        false // Placeholder
     }
 
     fn is_rdkit_aromatic_system(&self, system: &BitSet) -> bool {
@@ -472,15 +409,6 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         count
     }
 
-    fn are_all_atoms_conjugated(&self, system: &BitSet) -> bool {
-        for atom_idx in system.iter() {
-            if !self.can_be_conjugated_within_system(atom_idx, system) {
-                return false;
-            }
-        }
-        true
-    }
-
     fn dfs_find_conjugated_cycles(
         &self,
         current: usize,
@@ -537,30 +465,6 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         visited[current] = false;
     }
 
-    fn aromatize_old(&mut self) {
-        let mut cycles: Vec<BitSet> = Vec::new();
-        let mut atoms_in_cycles = BitSet::default();
-
-        // First pass: Find all potential cycles
-        self.find_all_conjugated_cycles(&mut cycles, &mut atoms_in_cycles);
-
-        let mut fused_systems = self.group_fused_cycles(&cycles);
-
-        // Order based on size in descending order
-        fused_systems.sort_by_key(|b| std::cmp::Reverse(b.len()));
-
-        for system in fused_systems {
-            let aromaticity_type = self.determine_aromaticity_type(&system);
-            match aromaticity_type {
-                AromaticityType::Aromatic => self.aromatize_system(&system),
-                AromaticityType::MoebiusAromatic => (),
-                AromaticityType::AntiAromatic => continue,
-                AromaticityType::Metallocenic => (),
-                AromaticityType::NonAromatic => continue,
-            }
-        }
-    }
-
     fn aromatize_system(&mut self, system: &BitSet) {
         let mut system_bonds = Vec::new();
         for atom_idx in system.iter() {
@@ -610,127 +514,6 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         cycle1_bits.intersection(cycle2_bits).next().is_some()
     }
 
-    fn is_potentially_aromatic_cycle(&self, cycle: &[usize]) -> bool {
-        cycle.len() > 3
-    }
-
-    /// Finds all subcycles within a given cycle and adds them to the cycles list
-    ///
-    /// # Arguments
-    /// * `cycles` - Vector of BitSets representing cycles to check for subcycles
-    /// * `atoms_in_cycles` - Set of atoms that are part of any cycle
-    ///
-    /// # Returns
-    /// A new vector containing all original cycles plus any valid subcycles found
-    fn find_and_add_subcycles(&self, cycles: &mut Vec<BitSet>, atoms_in_cycles: &mut BitSet) {
-        let mut subcycles = Vec::new();
-
-        // For each cycle, try to find subcycles by removing one atom at a time
-        for cycle in cycles.clone() {
-            let cycle_vec: Vec<_> = cycle.iter().collect();
-            if cycle_vec.len() <= 5 {
-                continue; // Skip cycles that are too small to contain subcycles
-            }
-
-            // Try removing each atom to find potential subcycles
-            for skip_atom in cycle_vec.iter() {
-                let mut visited = vec![false; self.atomic_numbers().len()];
-                let mut path = Vec::new();
-                let mut path_set = BitSet::new();
-
-                // Start DFS from each remaining atom in the cycle
-                for &start in cycle_vec.iter().filter(|&&atom| atom != *skip_atom) {
-                    if visited[start] {
-                        continue;
-                    }
-
-                    self.dfs_find_subcycles(
-                        start,
-                        start,
-                        &cycle,
-                        &mut visited,
-                        &mut path,
-                        &mut path_set,
-                        &mut subcycles,
-                        atoms_in_cycles,
-                    );
-                }
-            }
-        }
-
-        for subcycle in subcycles {
-            if !cycles.contains(&subcycle)
-                && self.is_potentially_aromatic_cycle(&subcycle.iter().collect::<Vec<_>>())
-            {
-                cycles.push(subcycle);
-            }
-        }
-    }
-
-    fn dfs_find_subcycles(
-        &self,
-        current: usize,
-        skip_atom: usize,
-        original_cycle: &BitSet,
-        visited: &mut Vec<bool>,
-        path: &mut Vec<usize>,
-        path_set: &mut BitSet,
-        subcycles: &mut Vec<BitSet>,
-        atoms_in_cycles: &mut BitSet,
-    ) {
-        visited[current] = true;
-        path.push(current);
-        path_set.insert(current);
-
-        for &bond in &self.atom_bonds()[current] {
-            let target = bond.target();
-
-            // Skip the atom we're excluding and atoms not in the original cycle
-            if target == skip_atom || !original_cycle.contains(target) {
-                continue;
-            }
-
-            // Found a cycle
-            if path_set.contains(target) {
-                if target == path[0] && path.len() >= 5 {
-                    let subcycle = cycle_to_bitset(path);
-                    if !subcycles.contains(&subcycle) {
-                        subcycles.push(subcycle);
-                        for atom in path.clone() {
-                            atoms_in_cycles.insert(atom);
-                        }
-                    }
-                }
-            } else if !visited[target] {
-                self.dfs_find_subcycles(
-                    target,
-                    current,
-                    original_cycle,
-                    visited,
-                    path,
-                    path_set,
-                    subcycles,
-                    atoms_in_cycles,
-                );
-            }
-        }
-
-        path.pop();
-        path_set.remove(current);
-        visited[current] = false;
-    }
-
-    fn count_cycle_pi_electrons(&self, cycle: &[usize]) -> usize {
-        let mut total = 0;
-
-        for &atom_idx in cycle {
-            total += self
-                .count_atom_pi_electrons_extended_within_system(atom_idx, &cycle_to_bitset(cycle));
-        }
-
-        total
-    }
-
     /// Groups cycles into fused systems using BitSet operations
     fn group_fused_cycles(&self, cycles: &[BitSet]) -> Vec<BitSet> {
         let mut fused_systems = Vec::new();
@@ -774,3 +557,5 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         fused_systems
     }
 }
+
+impl<M: MoleculeExperimental + ?Sized> ExperimentalInternals for M {}

@@ -1,5 +1,5 @@
 use crate::{
-    atom::{Atom, XYZParserError},
+    atom::{Atom, BOND_CAPACITY, XYZParserError},
     consts::BOND_TOLERANCE,
     molecule::chirality::ChiralClass,
     molecule::{
@@ -156,95 +156,35 @@ impl Molecule3D {
         }
     }
 
+    /// Bonds every pair of atoms closer than their covalent radii summed and
+    /// scaled by `tolerance`, replacing the bonds there were.
+    ///
+    /// An atom holds at most [`BOND_CAPACITY`] bonds. One with more pairs in
+    /// range -- atoms overlapping, or a cloud far denser than any molecule --
+    /// keeps those nearest relative to their cutoff, and a bond survives only
+    /// if both of its atoms kept it.
     pub fn identify_bonds(&mut self, tolerance: f64) {
-        // The threshold is dynamically determined by the largest covalent radius in the molecule
-        let threshold_squared = (self
+        let radii: Vec<Option<f64>> = self
             .atomic_numbers
             .iter()
-            .fold(f64::NEG_INFINITY, |prev, &atomic_number| {
-                prev.max(atomic_number.covalent_radius().unwrap_or_default())
-            })
-            * 3.0)
-            .powi(2);
-        let grid = NeighborGrid::new(&self.positions, threshold_squared);
-        let bonds = (0..self.positions.len())
-            .into_par_iter()
-            .map(|index| {
-                let mut bonds = ArrayVec::<[BondTarget; 10]>::new();
-                grid.for_each_neighbor(index, |neighbor, distance| {
-                    if self.is_bonded(index, neighbor, distance, tolerance) {
-                        bonds.push(BondTarget::single(neighbor));
-                    }
-                });
-                bonds.sort_by_key(|bond| bond.target());
-                bonds
-            })
-            .collect::<Vec<ArrayVec<[BondTarget; 10]>>>();
-        self.atom_bonds = bonds;
+            .map(|atomic_number| atomic_number.covalent_radius())
+            .collect();
+        self.atom_bonds = bonds_within(&self.positions, &radii, tolerance);
     }
 
+    /// [`Self::identify_bonds`] with `covalent_radii[atomic_number]` as the
+    /// radii; an element past the end of the table bonds to nothing.
     pub fn identify_bonds_alternate_covalent_radii(
         &mut self,
         covalent_radii: &[f64],
         tolerance: f64,
     ) {
-        // The threshold is dynamically determined by the largest covalent radius in the molecule
-        let threshold_squared =
-            (self
-                .atomic_numbers
-                .iter()
-                .fold(f64::NEG_INFINITY, |prev, &atomic_number| {
-                    let covalent_radius = covalent_radii.get(atomic_number as usize);
-                    prev.max(*covalent_radius.unwrap_or(&0.0))
-                })
-                * 3.0)
-                .powi(2);
-        let grid = NeighborGrid::new(&self.positions, threshold_squared);
-        let bonds = (0..self.positions.len())
-            .into_par_iter()
-            .map(|index| {
-                let mut bonds = ArrayVec::<[BondTarget; 10]>::new();
-                let Some(&radius1) = covalent_radii.get(self.get_atomic_number(index) as usize) else {
-                    return bonds;
-                };
-                grid.for_each_neighbor(index, |neighbor, distance| {
-                    let atomic_number2 = self.get_atomic_number(neighbor);
-                    let Some(&radius2) = covalent_radii.get(atomic_number2 as usize) else {
-                        return;
-                    };
-                    if distance < ((radius1 + radius2) * tolerance).powi(2) {
-                        bonds.push(BondTarget::single(neighbor));
-                    }
-                });
-                bonds.sort_by_key(|bond| bond.target());
-                bonds
-            })
-            .collect::<Vec<ArrayVec<[BondTarget; 10]>>>();
-        self.atom_bonds = bonds;
-    }
-
-    /// Determines whether two atoms are bonded based on distance and covalent radii.
-    fn is_bonded(
-        &self,
-        index1: usize,
-        index2: usize,
-        squared_distance: f64,
-        tolerance: f64,
-    ) -> bool {
-        let Some(atomic_number1) = self.atomic_numbers.get(index1) else {
-            return false;
-        };
-        let Some(atomic_number2) = self.atomic_numbers.get(index2) else {
-            return false;
-        };
-        if let (Some(covalent_radius1), Some(covalent_radius2)) = (
-            atomic_number1.covalent_radius(),
-            atomic_number2.covalent_radius(),
-        ) {
-            squared_distance < ((covalent_radius1 + covalent_radius2) * tolerance).powi(2)
-        } else {
-            false
-        }
+        let radii: Vec<Option<f64>> = self
+            .atomic_numbers
+            .iter()
+            .map(|&atomic_number| covalent_radii.get(atomic_number as usize).copied())
+            .collect();
+        self.atom_bonds = bonds_within(&self.positions, &radii, tolerance);
     }
 
     pub fn charge(&self) -> i32 {
@@ -966,6 +906,76 @@ impl MoleculeCore for Molecule3D {
         molecule.identify_bonds(BOND_TOLERANCE);
         molecule
     }
+}
+
+/// The bonds between atoms at `positions` with covalent radii `radii` (`None`
+/// bonds to nothing): every pair closer than `(r1 + r2) * tolerance`, crowded
+/// atoms handled as [`Molecule3D::identify_bonds`] describes.
+fn bonds_within(
+    positions: &[Vector3D],
+    radii: &[Option<f64>],
+    tolerance: f64,
+) -> Vec<ArrayVec<[BondTarget; BOND_CAPACITY]>> {
+    let largest = radii.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
+    let reach = 2.0 * largest * tolerance;
+    let grid = NeighborGrid::new(positions, reach * reach);
+
+    // A candidate is (squared distance over squared cutoff, neighbour); the
+    // neighbour breaks ties so the choice does not depend on visiting order.
+    type Candidate = (f64, u32);
+    let closer = |a: &Candidate, b: &Candidate| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    let kept: Vec<(ArrayVec<[Candidate; BOND_CAPACITY]>, bool)> = (0..positions.len())
+        .into_par_iter()
+        .map(|index| {
+            let mut nearest = ArrayVec::<[Candidate; BOND_CAPACITY]>::new();
+            let mut crowded = false;
+            let Some(own) = radii[index] else {
+                return (nearest, crowded);
+            };
+            grid.for_each_neighbor(index, |neighbor, distance_squared| {
+                let Some(other) = radii[neighbor] else {
+                    return;
+                };
+                let cutoff_squared = ((own + other) * tolerance).powi(2);
+                if !(distance_squared < cutoff_squared) {
+                    return;
+                }
+                let candidate = (distance_squared / cutoff_squared, neighbor as u32);
+                if nearest.len() < BOND_CAPACITY {
+                    nearest.push(candidate);
+                    return;
+                }
+                crowded = true;
+                let worst = (0..BOND_CAPACITY)
+                    .max_by(|&i, &j| closer(&nearest[i], &nearest[j]))
+                    .unwrap();
+                if closer(&candidate, &nearest[worst]).is_lt() {
+                    nearest[worst] = candidate;
+                }
+            });
+            (nearest, crowded)
+        })
+        .collect();
+
+    let any_crowded = kept.iter().any(|(_, crowded)| *crowded);
+    kept.iter()
+        .enumerate()
+        .map(|(index, (nearest, _))| {
+            let mut bonds: ArrayVec<[BondTarget; BOND_CAPACITY]> = nearest
+                .iter()
+                .filter(|&&(_, neighbor)| {
+                    !any_crowded
+                        || kept[neighbor as usize]
+                            .0
+                            .iter()
+                            .any(|&(_, back)| back as usize == index)
+                })
+                .map(|&(_, neighbor)| BondTarget::single(neighbor as usize))
+                .collect();
+            bonds.sort_by_key(|bond| bond.target());
+            bonds
+        })
+        .collect()
 }
 
 /// Every unordered pair of distinct elements, in the order

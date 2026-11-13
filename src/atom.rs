@@ -168,6 +168,9 @@ impl Atom {
         &self.bonds
     }
 
+    /// # Panics
+    ///
+    /// If the atom already holds [`BOND_CAPACITY`] bonds.
     pub fn add_bond(&mut self, bond: BondTarget) {
         self.bonds.push(bond);
     }

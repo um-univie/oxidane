@@ -5,6 +5,7 @@ use crate::molecule::aromaticity::{
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
 use crate::{
+    atom::BOND_CAPACITY,
     molecule::bond::{BondOrder, BondTarget},
     molecule::molecule3d::Molecule3D,
     vector::Vector3D,
@@ -460,21 +461,24 @@ impl Molecule3D {
                 }
             }
 
-            let mut bonds = vec![ArrayVec::<[BondTarget; 10]>::new(); number_of_atoms];
+            let mut bonds = vec![ArrayVec::<[BondTarget; BOND_CAPACITY]>::new(); number_of_atoms];
             let mut wedges = Vec::new();
             for (bond_index, bond) in entry.mol_file.bonds.into_iter().enumerate() {
                 match entry.mol_file.bond_stereo.get(bond_index).copied() {
                     Some(0) | None => {}
                     Some(stereo) => wedges.push((bond.atom1, bond.atom2, stereo)),
                 }
-                bonds
-                    .get_mut(bond.atom1)
-                    .ok_or(SDFParseError::MOLParseError(MOLParseError::InvalidBond))?
-                    .push(BondTarget::new(bond.atom2, bond.bond_order));
-                bonds
-                    .get_mut(bond.atom2)
-                    .ok_or(SDFParseError::MOLParseError(MOLParseError::InvalidBond))?
-                    .push(BondTarget::new(bond.atom1, bond.bond_order));
+                for (from, to) in [(bond.atom1, bond.atom2), (bond.atom2, bond.atom1)] {
+                    let held = bonds
+                        .get_mut(from)
+                        .ok_or(SDFParseError::MOLParseError(MOLParseError::InvalidBond))?;
+                    if held.len() == BOND_CAPACITY {
+                        return Err(SDFParseError::MOLParseError(MOLParseError::TooManyBonds(
+                            from,
+                        )));
+                    }
+                    held.push(BondTarget::new(to, bond.bond_order));
+                }
             }
             let mut molecule = Molecule3D {
                 charges,

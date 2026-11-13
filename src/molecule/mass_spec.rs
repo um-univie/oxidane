@@ -864,9 +864,13 @@ fn base_rank(molecule: &MolecularGraph, atom: usize) -> Option<u8> {
 }
 
 /// Takes one proton off each atom in `lose` (an atom listed twice loses two)
-/// and puts one on each atom in `gain`, moving their charges with them.
+/// and puts one on each atom in `gain`, moving their charges with them. An
+/// atom with no room for another bond takes no proton.
 fn move_protons(molecule: &mut MolecularGraph, lose: &[usize], gain: &[usize]) {
     for &atom in gain {
+        if !molecule.has_room_for_bond(atom) {
+            continue;
+        }
         *molecule.get_atom_charge_mut(atom) += 1;
         clear_tetrahedral(molecule, atom);
         let mut hydrogen = Atom::new(1);

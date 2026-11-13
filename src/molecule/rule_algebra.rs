@@ -387,13 +387,22 @@ impl ExactRule {
     ///
     /// [`ExactRuleError::TooManyOverlaps`] past [`MAX_OVERLAP_STEPS`].
     pub fn compose(&self, then: &ExactRule) -> Result<Vec<ExactRule>, ExactRuleError> {
+        self.compose_within(then, MAX_OVERLAP_STEPS)
+    }
+
+    /// [`Self::compose`] with its own step limit.
+    pub(crate) fn compose_within(
+        &self,
+        then: &ExactRule,
+        steps: usize,
+    ) -> Result<Vec<ExactRule>, ExactRuleError> {
         let right: Vec<(usize, Label)> = self.right.atoms.iter().map(|(&i, &l)| (i, l)).collect();
         let left = heavy_first(&then.left);
         let mut twins = Default::default();
         let mut found = Vec::new();
         let mut seen = BTreeSet::new();
         let mut overlap = BTreeMap::new();
-        let budget = Cell::new(MAX_OVERLAP_STEPS);
+        let budget = Cell::new(steps);
         let walk = Walk::new(
             self,
             &self.right,

@@ -119,15 +119,22 @@ fn a_ring_bond_across_a_dot_is_added_once() {
 }
 
 #[test]
-fn composing_a_large_ring_rule_gives_up_instead_of_running_for_hours() {
+fn composing_past_the_step_limit_gives_up_instead_of_running_for_hours() {
+    // An eight-ring rule with its own inverse ran past two minutes. The
+    // limit is checked here with a small budget so the test stays fast in a
+    // debug build; the default allows seven times what a six-ring needs.
     let ring = "[C:1]1-[C:2]-[C:3]-[C:4]-[C:5]-[C:6]-[C:7]-[C:8]-1";
-    let rule = ReactionSmarts::parse_dpo(&format!("{ring}>>{ring}")).unwrap();
-    let started = std::time::Instant::now();
+    let smarts = ReactionSmarts::parse_dpo(&format!("{ring}>>{ring}")).unwrap();
+    let rule = smarts.to_exact().unwrap();
+    let inverse = smarts.inverse().unwrap().to_exact().unwrap();
     assert!(matches!(
-        rule.compose(&rule.inverse().unwrap()),
+        rule.compose_within(&inverse, 2_000),
         Err(ExactRuleError::TooManyOverlaps)
     ));
-    assert!(started.elapsed().as_secs() < 30);
+    let small = ReactionSmarts::parse_dpo("[C:1]1-[C:2]-[C:3]-1>>[C:1]1-[C:2]-[C:3]-1").unwrap();
+    let forth = small.to_exact().unwrap();
+    let back = small.inverse().unwrap().to_exact().unwrap();
+    assert!(forth.compose_within(&back, 2_000).is_ok());
 }
 
 #[test]

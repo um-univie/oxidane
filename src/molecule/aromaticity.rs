@@ -782,7 +782,11 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             {
                 self.handle_boron_aromaticity(atom_index)
             }
-            6 =>
+            // Silicon contributes as carbon does, as RDKit reads it: a
+            // silabenzene is aromatic. Leaving it out made `[si]` rings
+            // localize, and the Kekule form the reader happened to pick for
+            // a fused system leaked into the canonical form.
+            6 | 14 =>
             // Carbon
             {
                 self.handle_carbon_aromaticity(atom_index, bonds_in_ring)

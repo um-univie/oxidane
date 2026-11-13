@@ -182,3 +182,24 @@ fn atom_labels_order_the_same_by_sort_and_by_comparison() {
     assert_eq!(carbon.partial_cmp(&nitrogen), Some(carbon.cmp(&nitrogen)));
     assert!(carbon < nitrogen);
 }
+
+#[test]
+fn silicon_rings_key_the_same_however_they_are_written() {
+    // Silicon was outside the aromaticity model, so `[si]` input was
+    // kekulized with whatever structure the reader found first, and the
+    // benzo ring came out quinoid: a different key from the Kekule input.
+    let key = canonical("C[si]1ccc2ccccc2c1");
+    assert_eq!(key, canonical("C[Si]1=CC2=CC=CC=C2C=C1"));
+    assert_eq!(key, canonical("C[Si]1=Cc2ccccc2C=C1"));
+    assert_eq!(canonical("C[Si]1=CC=CC=C1"), canonical("C[si]1ccccc1"));
+    // A silole's tetrahedral silicon is no aromatic atom.
+    assert!(!canonical("C[Si]1(C)C=CC=C1").contains("[si"));
+}
+
+#[test]
+fn elements_the_model_never_makes_aromatic_cannot_be_written_aromatic() {
+    for smiles in ["C[ge]1ccc2ccccc2c1", "C[sn]1ccccc1", "C[hg]1ccccc1"] {
+        assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+    }
+    assert!(MolecularGraph::from_smiles("C[Ge]1=CC2=CC=CC=C2C=C1").is_ok());
+}

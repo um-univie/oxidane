@@ -1228,6 +1228,25 @@ impl<'a> SMILESParser<'a> {
             }
         }
 
+        // Lower case is for the elements the aromaticity model knows: the
+        // OpenSMILES set, and tellurium and silicon as RDKit adds them. Any
+        // other element is never aromatic here, so `[ge]` could only be read
+        // by guessing a Kekule structure for it, and which one the guess
+        // picked then showed in the canonical form. RDKit refuses it too.
+        if self
+            .element_buffer
+            .starts_with(|c: char| c.is_ascii_lowercase())
+            && !matches!(
+                self.element_buffer.as_str(),
+                "b" | "c" | "n" | "o" | "p" | "s" | "se" | "as" | "te" | "si"
+            )
+        {
+            return Err(SMILESParseError::InvalidAromatic(format!(
+                "[{}] cannot be aromatic",
+                self.element_buffer
+            )));
+        }
+
         *position += 1;
         let start_position = *position;
 

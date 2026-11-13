@@ -1,12 +1,12 @@
 #[cfg(test)]
 mod tests {
+    use crate::molecule::bond::Bonds;
     use crate::molecule::bond::{BondOrder, BondTarget};
     use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
     use crate::molecule::embed::bounds;
     use crate::prelude::*;
     use crate::vector::Vector3D;
     use std::fs;
-    use crate::molecule::bond::Bonds;
 
     /// Every bonded (and non-bonded) pairwise 3D distance falls within its
     /// original bound, and no coordinate is NaN/infinite.

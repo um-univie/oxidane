@@ -16,13 +16,13 @@ const MIN_ANGLE_BOND_LENGTH: f64 = 1e-8;
 
 use super::bounds::{Geometry, angle_bounds_for_triple};
 use super::torsion_preferences::TORSION_PREFERENCES;
+use crate::bitset::BitSet;
 use crate::io::{AtomExpression, LogicalOperator};
 use crate::io::{CxSMARTSPattern, find_smarts_matches, parse_cxsmarts};
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::utils::order_tuple;
 use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
 use crate::vector::Vector3D;
-use bit_set::BitSet;
 use chemistry_consts::ElementProperties;
 use rustc_hash::{FxHashMap, FxHashSet};
 

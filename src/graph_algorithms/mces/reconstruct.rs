@@ -1,7 +1,7 @@
 use super::types::{Clique, McesGraph, ModularProductGraph, MolGraphType};
+use crate::bitset::BitSet;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::graph::AtomLabel;
-use bit_set::BitSet;
 use petgraph::graph::NodeIndex;
 use rustc_hash::FxHashMap;
 

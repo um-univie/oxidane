@@ -1,5 +1,6 @@
-use crate::molecule::bond::Bonds;
+use crate::bitset::BitSet;
 use crate::io::{SMILESParseError, SMILESParser, SmilesParseOptions};
+use crate::molecule::bond::Bonds;
 use crate::{
     atom::Atom,
     molecule::{
@@ -9,7 +10,6 @@ use crate::{
         traits::*,
     },
 };
-use bit_set::BitSet;
 use nohash_hasher::IntMap;
 use std::fmt;
 

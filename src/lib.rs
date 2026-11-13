@@ -4,6 +4,7 @@
 pub mod cookbook {}
 
 pub mod atom;
+pub mod bitset;
 pub mod consts;
 pub mod graph_algorithms;
 pub mod inline_vec;

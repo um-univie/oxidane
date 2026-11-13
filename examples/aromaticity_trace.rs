@@ -74,7 +74,7 @@ fn main() {
         )
         .unwrap();
 
-        let mut atoms_in_rings = bit_set::BitSet::new();
+        let mut atoms_in_rings = oxidane::bitset::BitSet::new();
         let mut bonds_in_rings: FxHashSet<(usize, usize)> = FxHashSet::default();
         molecule.find_cyclic_bonds_and_atoms_into(&mut atoms_in_rings, &mut bonds_in_rings);
         let bonds_in_rings =

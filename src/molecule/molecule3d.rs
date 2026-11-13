@@ -1,5 +1,5 @@
-use crate::molecule::bond::Bonds;
 use crate::inline_vec::InlineVec;
+use crate::molecule::bond::Bonds;
 use crate::{
     atom::{Atom, BOND_CAPACITY, XYZParserError},
     consts::BOND_TOLERANCE,
@@ -942,11 +942,7 @@ impl MoleculeCore for Molecule3D {
 /// The bonds between atoms at `positions` with covalent radii `radii` (`None`
 /// bonds to nothing): every pair closer than `(r1 + r2) * tolerance`, crowded
 /// atoms handled as [`Molecule3D::identify_bonds`] describes.
-fn bonds_within(
-    positions: &[Vector3D],
-    radii: &[Option<f64>],
-    tolerance: f64,
-) -> Vec<Bonds> {
+fn bonds_within(positions: &[Vector3D], radii: &[Option<f64>], tolerance: f64) -> Vec<Bonds> {
     let largest = radii.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
     let reach = 2.0 * largest * tolerance;
     let grid = NeighborGrid::new(positions, reach * reach);

@@ -1,8 +1,8 @@
+use crate::bitset::BitSet;
 use crate::{
     molecule::base::MoleculeCore, molecule::bond::BondOrder, molecule::chirality::ChiralClass,
     molecule::graph::MoleculeGraph, molecule::utils::order_tuple,
 };
-use bit_set::BitSet;
 use rustc_hash::FxHashSet;
 use std::cell::Cell;
 
@@ -2305,7 +2305,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             .filter(|&(_, &flag)| flag != AromaticityFlag::NotAromatic)
             .map(|(index, _)| index)
             .collect::<BitSet>();
-        let mut last_aromatic_atoms_length = aromatic_atoms.count();
+        let mut last_aromatic_atoms_length = aromatic_atoms.len();
 
         loop {
             let mut aromatic_atoms_to_remove = BitSet::new();
@@ -2346,10 +2346,10 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             for aromatic_atom in aromatic_atoms_to_remove.iter() {
                 aromatic_atoms.remove(aromatic_atom);
             }
-            if aromatic_atoms.count() == last_aromatic_atoms_length {
+            if aromatic_atoms.len() == last_aromatic_atoms_length {
                 break;
             }
-            last_aromatic_atoms_length = aromatic_atoms.count();
+            last_aromatic_atoms_length = aromatic_atoms.len();
         }
     }
 }

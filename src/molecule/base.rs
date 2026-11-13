@@ -1,3 +1,4 @@
+use crate::bitset::BitSet;
 use crate::molecule::bond::Bonds;
 use crate::{
     atom::Atom,
@@ -10,7 +11,6 @@ use crate::{
         utils::order_tuple,
     },
 };
-use bit_set::BitSet;
 use chemistry_consts::ElementProperties;
 use rustc_hash::FxHashSet;
 
@@ -1380,7 +1380,7 @@ pub trait MoleculeCore {
     /// Validates if a set of atoms forms a valid cycle by checking connectivity
     /// and ensuring each atom has exactly two connections within the cycle.
     fn is_valid_cycle(&self, cycle: &BitSet) -> bool {
-        if cycle.count() < 3 {
+        if cycle.len() < 3 {
             return false;
         }
 
@@ -1415,7 +1415,7 @@ pub trait MoleculeCore {
             }
 
             // All atoms must be visited and form a single connected component
-            visited.count() == cycle.count()
+            visited.len() == cycle.len()
         } else {
             false
         }
@@ -1465,7 +1465,7 @@ pub trait MoleculeCore {
         cyclic_atoms: &mut BitSet,
         cyclic_bonds: &mut FxHashSet<(usize, usize)>,
     ) {
-        cyclic_atoms.make_empty();
+        cyclic_atoms.clear();
         cyclic_bonds.clear();
         self.walk_cyclic_bonds(|first, second| {
             cyclic_bonds.insert(order_tuple(first, second));

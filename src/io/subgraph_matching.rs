@@ -29,12 +29,12 @@ Uses petgraph's `subgraph_isomorphisms_iter` with custom node and edge matching 
 - **Performance optimizations** with IntMap and FxHashSet
 */
 
+use crate::bitset::BitSet;
 use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::graph_algorithms::monomorphism::Monomorphism;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::traits::*;
-use bit_set::BitSet;
 use nohash_hasher::IntMap;
 use rustc_hash::FxHashSet;
 use std::collections::{HashMap, HashSet};

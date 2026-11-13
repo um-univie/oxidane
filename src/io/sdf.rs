@@ -1,9 +1,9 @@
-use crate::molecule::bond::Bonds;
 use crate::io::{MOLFile, MOLParseError, parse_mol_file};
 use crate::molecule::aromaticity::{
     AromaticityModel, MoleculeAromaticity, default_aromaticity_model,
 };
 use crate::molecule::base::MoleculeCore;
+use crate::molecule::bond::Bonds;
 use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
 use crate::{
     atom::BOND_CAPACITY,

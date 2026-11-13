@@ -1,10 +1,10 @@
 use super::aromaticity::{AromaticityType, MoleculeAromaticity};
+use crate::bitset::BitSet;
 use crate::molecule::{
     base::{MoleculeCore, cycle_to_bitset},
     bond::BondOrder,
     utils::is_hueckel_satisfied,
 };
-use bit_set::BitSet;
 use rustc_hash::FxHashSet;
 
 pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
@@ -334,7 +334,7 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
             return;
         }
         // Group cycles into fused systems and filter based on aromaticity
-        cycles.sort_by_key(|b| std::cmp::Reverse(b.count()));
+        cycles.sort_by_key(|b| std::cmp::Reverse(b.len()));
         let mut aromatic_systems: Vec<BitSet> = Vec::new();
 
         for system in cycles {
@@ -377,7 +377,7 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
 
     fn count_system_pi_electrons(&self, system: &BitSet) -> usize {
         let mut total = 0;
-        let mut counted_atoms: BitSet<usize> = BitSet::default();
+        let mut counted_atoms: BitSet = BitSet::default();
 
         for atom_idx in system.iter() {
             if counted_atoms.insert(atom_idx) {
@@ -489,7 +489,7 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         path: &mut Vec<usize>,
         path_set: &mut FxHashSet<usize>,
         cycles: &mut Vec<BitSet>,
-        atoms_in_cycles: &mut BitSet<usize>,
+        atoms_in_cycles: &mut BitSet,
     ) {
         visited[current] = true;
         path.push(current);
@@ -547,7 +547,7 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         let mut fused_systems = self.group_fused_cycles(&cycles);
 
         // Order based on size in descending order
-        fused_systems.sort_by_key(|b| std::cmp::Reverse(b.count()));
+        fused_systems.sort_by_key(|b| std::cmp::Reverse(b.len()));
 
         for system in fused_systems {
             let aromaticity_type = self.determine_aromaticity_type(&system);
@@ -578,11 +578,7 @@ pub trait MoleculeExperimental: MoleculeCore + MoleculeAromaticity {
         }
     }
 
-    fn find_all_conjugated_cycles(
-        &self,
-        cycles: &mut Vec<BitSet>,
-        atoms_in_cycles: &mut BitSet<usize>,
-    ) {
+    fn find_all_conjugated_cycles(&self, cycles: &mut Vec<BitSet>, atoms_in_cycles: &mut BitSet) {
         let mut visited = vec![false; self.atomic_numbers().len()];
         let mut path = Vec::new();
         let mut path_set = FxHashSet::default();

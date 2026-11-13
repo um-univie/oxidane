@@ -203,7 +203,7 @@ impl CipMol {
         }
         atomic_number
             .isotopes()
-            .and_then(|mut it| it.find(|i| i.mass.round() as u16 == isotope))
+            .and_then(|mut it| it.find(|i| i.mass_number == isotope))
             .map(|i| i.mass)
             .unwrap_or(isotope as f64)
     }

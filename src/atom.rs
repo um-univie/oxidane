@@ -66,7 +66,7 @@ pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
         return Some(0.0);
     }
     if let Some(isotopes) = atomic_number.isotopes() {
-        if let Some(isotope) = isotopes.into_iter().find(|i| i.mass.round() as u16 == mass_number) {
+        if let Some(isotope) = isotopes.into_iter().find(|i| i.mass_number == mass_number) {
             return Some(isotope.mass);
         }
     }

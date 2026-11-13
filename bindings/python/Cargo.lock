@@ -48,9 +48,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chemistry_consts"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7360ee627437c4f435e36478946c5b01a8aeff8ca5312e4eadfa514eb179591"
+checksum = "5105a16fa507ccb8d9c396fd2f45ee9655bcd54e2965bcf4696327bf80254119"
 
 [[package]]
 name = "crossbeam-deque"

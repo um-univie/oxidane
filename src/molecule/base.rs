@@ -220,7 +220,7 @@ pub trait MoleculeCore {
     /// ```
     /// use oxidane::prelude::*;
     /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
-    /// assert_eq!(molecule.electronegativity(0), Some(254)); // Carbon's electronegativity
+    /// assert_eq!(molecule.electronegativity(0), Some(255)); // Carbon's electronegativity
     /// assert_eq!(molecule.electronegativity(2), Some(220)); // Hydrogen's electronegativity
     /// ```
     fn electronegativity(&self, atom_index: usize) -> Option<u16> {

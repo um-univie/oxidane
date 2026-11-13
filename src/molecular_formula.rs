@@ -410,11 +410,23 @@ impl MolecularFormula {
         let mut lightest_mass = 0.0;
         let mut elements = Vec::new();
         for (atomic_number, &count) in &self.elements {
-            let Some(isotopes) = atomic_number.isotopes() else {
-                continue;
-            };
-            let isotopes: Vec<(f64, f64)> =
-                isotopes.map(|isotope| (isotope.mass, isotope.abundance)).collect();
+            let mut isotopes: Vec<(f64, f64)> = atomic_number
+                .isotopes()
+                .map(|isotopes| {
+                    isotopes
+                        .map(|isotope| (isotope.mass, isotope.abundance))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // An element with no natural isotopes -- technetium, the
+            // actinides past uranium -- is its conventional nuclide.
+            if isotopes.is_empty() {
+                let Some(mass) = atomic_number.monoisotopic_mass().filter(|&mass| mass > 0.0)
+                else {
+                    continue;
+                };
+                isotopes.push((mass, 1.0));
+            }
             let Some(lightest) = isotopes.iter().map(|&(mass, _)| mass).min_by(f64::total_cmp) else {
                 continue;
             };

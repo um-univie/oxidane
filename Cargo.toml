@@ -12,7 +12,21 @@ keywords = ["chemistry", "cheminformatics", "smiles", "molecule", "smarts"]
 categories = ["science", "parser-implementations", "data-structures"]
 # The permutation corpus is a benchmark input, not something a dependent needs
 # to download. Everything else under tests/ is read by doctests and stays.
-exclude = ["tests/smiles_tree_permutations.txt", "notes/", "prototype/", "*.svg"]
+# CI configuration, cluster scripts and the Python oracle scripts that
+# produced the reference data are not part of the library either.
+exclude = [
+    "tests/smiles_tree_permutations.txt",
+    "tests/*.py",
+    "notes/",
+    "prototype/",
+    "scripts/",
+    ".github/",
+    "*.svg",
+]
+
+# docs.rs documents every feature, the neural-network half included.
+[package.metadata.docs.rs]
+all-features = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

@@ -7,7 +7,7 @@ import sys
 from contextlib import nullcontext
 from itertools import islice
 from os import PathLike, fspath
-from typing import Dict, Optional, Sequence, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 from ._oxidane import canonical_smiles, canonical_tautomer, parent_compound, tautomer_key
 
@@ -20,9 +20,12 @@ REPORTED = 10  # unreadable lines named on stderr per file; the rest are counted
 def _open(path, mode):
     if fspath(path) == "-":
         return nullcontext(sys.stdin if mode == "r" else sys.stdout)
-    if fspath(path).endswith(".gz"):
-        return gzip.open(path, mode + "t", encoding="utf-8", newline="")
-    return open(path, mode, encoding="utf-8", newline="")
+    # Reading as utf-8-sig drops the byte-order mark Excel puts first, which
+    # would otherwise become part of the first column's name.
+    encoding = "utf-8-sig" if mode == "r" else "utf-8"
+    if fspath(path).lower().endswith(".gz"):
+        return gzip.open(path, mode + "t", encoding=encoding, newline="")
+    return open(path, mode, encoding=encoding, newline="")
 
 
 def _delimiter(path):
@@ -129,6 +132,7 @@ def process_file(
                     raise ValueError(f"no column named {smiles_column!r} in the header {names}")
                 smiles_column = names.index(smiles_column)
             writer.writerow(list(names) + list(columns))
+        assert isinstance(smiles_column, int)
         while True:
             chunk = list(islice(rows, chunk_size))
             if not chunk:
@@ -140,8 +144,8 @@ def process_file(
                                           check_valence=check_valence)
                 if parent:
                     source_batch = parents
-            results = [
-                (parents if name == "parent" else functions[name](source_batch))
+            results: List[List[Optional[str]]] = [
+                (parents if name == "parent" else functions[name](source_batch))  # type: ignore[misc]
                 for name in columns
             ]
             report = io.StringIO()

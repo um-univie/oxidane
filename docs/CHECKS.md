@@ -5,7 +5,8 @@ and two times. So the workflows are split by cost:
 
 | when | runs on GitHub |
 |---|---|
-| every pull request and push to `main` | Linux only: Rust check and tests, Python tests on 3.9 and 3.14 |
+| every pull request | Linux only: Rust check and tests, Python tests on 3.9 and 3.14 |
+| a push to `main` | Linux only: Python tests on 3.9 and 3.14 |
 | changes to Markdown, `docs/`, `assets/` or `LICENSE` only | nothing |
 | pull request labelled `full-ci`, a `v*` tag, or "Run workflow" on the Actions tab | everything: tests on Linux, macOS and Windows, and the wheels for all eight platforms |
 

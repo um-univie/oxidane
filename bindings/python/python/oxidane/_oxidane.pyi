@@ -1,3 +1,6 @@
+# A `str` is also an `Iterable[str]`, so the single-SMILES overloads overlap
+# the column ones; the single ones come first and win, which is the intent.
+# mypy: disable-error-code="overload-overlap"
 from os import PathLike
 from typing import Iterable, List, Literal, Optional, Sequence, Union, overload
 
@@ -52,8 +55,12 @@ class ReactionSmarts:
 # A missing entry (None, NaN, pandas.NA) gives None; whitespace around a SMILES is ignored.
 @overload
 def canonical_smiles(smiles: str, *, threads: Optional[int] = None,
-                     errors: Literal["keep", "none", "raise"] = "keep",
+                     errors: Literal["keep", "raise"] = "keep",
                      check_valence: bool = False) -> str: ...
+@overload
+def canonical_smiles(smiles: str, *, threads: Optional[int] = None,
+                     errors: Literal["none"],
+                     check_valence: bool = False) -> Optional[str]: ...
 @overload
 def canonical_smiles(smiles: None, *, threads: Optional[int] = None,
                      errors: Literal["keep", "none", "raise"] = "keep",
@@ -67,8 +74,14 @@ def canonical_smiles(smiles: Iterable[Optional[str]], *, threads: Optional[int] 
 def tautomer_key(smiles: str, *, carbon_endpoints: bool = False,
                  ionizable_endpoints: bool = True,
                  charge_reduced: bool = False, threads: Optional[int] = None,
-                 errors: Literal["keep", "none", "raise"] = "keep",
+                 errors: Literal["keep", "raise"] = "keep",
                  check_valence: bool = False) -> str: ...
+@overload
+def tautomer_key(smiles: str, *, carbon_endpoints: bool = False,
+                 ionizable_endpoints: bool = True,
+                 charge_reduced: bool = False, threads: Optional[int] = None,
+                 errors: Literal["none"],
+                 check_valence: bool = False) -> Optional[str]: ...
 @overload
 def tautomer_key(smiles: None, *, carbon_endpoints: bool = False,
                  ionizable_endpoints: bool = True,
@@ -85,8 +98,13 @@ def tautomer_key(smiles: Iterable[Optional[str]], *, carbon_endpoints: bool = Fa
 @overload
 def canonical_tautomer(smiles: str, *, carbon_endpoints: bool = False,
                        ionizable_endpoints: bool = False, threads: Optional[int] = None,
-                       errors: Literal["keep", "none", "raise"] = "keep",
+                       errors: Literal["keep", "raise"] = "keep",
                        check_valence: bool = False) -> str: ...
+@overload
+def canonical_tautomer(smiles: str, *, carbon_endpoints: bool = False,
+                       ionizable_endpoints: bool = False, threads: Optional[int] = None,
+                       errors: Literal["none"],
+                       check_valence: bool = False) -> Optional[str]: ...
 @overload
 def canonical_tautomer(smiles: None, *, carbon_endpoints: bool = False,
                        ionizable_endpoints: bool = False, threads: Optional[int] = None,
@@ -102,8 +120,14 @@ def canonical_tautomer(smiles: Iterable[Optional[str]], *, carbon_endpoints: boo
 def parent_compound(smiles: str, *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,
                     threads: Optional[int] = None,
-                    errors: Literal["keep", "none", "raise"] = "keep",
+                    errors: Literal["keep", "raise"] = "keep",
                     check_valence: bool = False) -> str: ...
+@overload
+def parent_compound(smiles: str, *, disconnect_metals: bool = True,
+                    neutralize: bool = True, strip_salts: bool = True,
+                    threads: Optional[int] = None,
+                    errors: Literal["none"],
+                    check_valence: bool = False) -> Optional[str]: ...
 @overload
 def parent_compound(smiles: None, *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,

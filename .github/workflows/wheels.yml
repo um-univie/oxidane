@@ -123,12 +123,50 @@ jobs:
           name: oxidane-python-wheels
           path: dist/*
 
+  # A tag publishes only what the full test suites passed on: the Rust tests
+  # (release.yml) and the Python tests (python.yml) run on the same tag push,
+  # and this waits for both and fails unless both succeeded. The wheel jobs
+  # above only smoke-test each wheel.
+  tested:
+    name: Wait for the test workflows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      actions: read
+    steps:
+      - name: Require the Rust and Python test runs on this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for workflow in release.yml python.yml; do
+            while true; do
+              state=$(gh run list -R "$REPO" --workflow "$workflow" --commit "$SHA" \
+                --event push --limit 1 --json status,conclusion \
+                --jq '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)
+              echo "$workflow: ${state:-not started}"
+              case "$state" in
+                "completed success") break ;;
+                completed*) echo "::error::$workflow did not pass"; exit 1 ;;
+              esac
+              sleep 60
+            done
+          done
+
   publish:
     name: Publish to ${{ startsWith(github.ref, 'refs/tags/v') && 'PyPI' || 'TestPyPI' }}
-    needs: wheels
+    needs: [wheels, tested]
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-      || (github.event_name == 'workflow_dispatch' && inputs.testpypi)
+      always()
+      && needs.wheels.result == 'success'
+      && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && needs.tested.result == 'success')
+        || (github.event_name == 'workflow_dispatch' && inputs.testpypi)
+      )
     runs-on: ubuntu-latest
     environment:
       name: ${{ startsWith(github.ref, 'refs/tags/v') && 'pypi' || 'testpypi' }}
@@ -150,6 +188,12 @@ jobs:
             echo "$manifest: $version"
             test "$RELEASE_TAG" = "v$version"
           done
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' bindings/python/python/oxidane/__init__.py)
+          echo "__init__.py: $version"
+          test "$RELEASE_TAG" = "v$version"
+          version=$(sed -n 's/^version: *\(.*\)$/\1/p' CITATION.cff)
+          echo "CITATION.cff: $version"
+          test "$RELEASE_TAG" = "v$version"
       - uses: actions/download-artifact@v6
         with:
           name: oxidane-python-wheels

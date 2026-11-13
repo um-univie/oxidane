@@ -824,7 +824,7 @@ fn settle_hydrogen(
             remove_bond(product, centre, hydrogen);
             Some(hydrogen)
         }
-        (0, 1) if surplus < 0 => {
+        (0, 1) if surplus < 0 && product.has_room_for_bond(centre) => {
             let hydrogen = product.atomic_numbers().len();
             product.add_atom(Atom::new(1));
             product.add_bond(centre, hydrogen, BondOrder::Single);
@@ -1561,6 +1561,11 @@ impl ReactionSmarts {
                     }
                     (Some(_), None) => remove_bond(&mut product, first, second),
                     (None, Some(after)) => {
+                        // A product with an atom past what an atom holds is
+                        // not one this rule can make.
+                        if !product.has_room_for_bond(first) || !product.has_room_for_bond(second) {
+                            return None;
+                        }
                         let order = simple_order(after).unwrap_or(BondOrder::Single);
                         product.add_bond(first, second, order);
                     }

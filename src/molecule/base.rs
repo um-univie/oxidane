@@ -733,6 +733,19 @@ pub trait MoleculeCore {
             .any(|bond| bond.bond_order() == BondOrder::Aromatic)
     }
 
+    /// Whether `atom_index` can take another bond: an atom holds at most
+    /// [`crate::atom::BOND_CAPACITY`], in place rather than on the heap.
+    fn has_room_for_bond(&self, atom_index: usize) -> bool {
+        self.atom_bonds()
+            .get(atom_index)
+            .is_some_and(|bonds| bonds.len() < crate::atom::BOND_CAPACITY)
+    }
+
+    /// Appends `atom`, bonded to the atoms its bonds name.
+    ///
+    /// # Panics
+    ///
+    /// If one of those atoms is already full; see [`Self::has_room_for_bond`].
     fn add_atom(&mut self, atom: Atom) {
         let index = self.atomic_numbers().len();
         // An isotope on the new atom has to be recorded even when the molecule
@@ -763,6 +776,12 @@ pub trait MoleculeCore {
         self.atom_bonds_mut().push(atom.bonds);
     }
 
+    /// Bonds `source` and `target`.
+    ///
+    /// # Panics
+    ///
+    /// If either is already full; see [`Self::has_room_for_bond`]. Code that
+    /// adds bonds an input asked for checks first and reports the input.
     fn add_bond(&mut self, source: usize, target: usize, bond_order: BondOrder) {
         self.atom_bonds_mut()[source].push(BondTarget::new(target, bond_order));
         self.atom_bonds_mut()[target].push(BondTarget::new(source, bond_order));
@@ -956,8 +975,12 @@ pub trait MoleculeCore {
                     None => shortfall,
                 };
 
-                for _ in 0..number_of_hydrogens {
-                    let _hydrogen_index = self.atomic_numbers().len();
+                // A stated valence can ask for more than an atom holds (a
+                // molfile allows up to fifteen); the hydrogens stop where its
+                // bonds run out.
+                let room =
+                    crate::atom::BOND_CAPACITY.saturating_sub(self.atom_bonds()[index].len());
+                for _ in 0..(number_of_hydrogens.max(0) as usize).min(room) {
                     let atom = Atom::new(1)
                         .with_charge(0)
                         .with_radical(0)

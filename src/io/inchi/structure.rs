@@ -946,6 +946,16 @@ fn solve_with(
     Attempt::Solved
 }
 
+/// Why a component cannot be built: one of `a` and `b` is full.
+fn too_many_bonds(a: usize, b: usize, molecule: &MolecularGraph) -> InChIError {
+    let full = if molecule.has_room_for_bond(a) { b } else { a };
+    InChIError::Unsupported(format!(
+        "atom {} would have more than {} bonds",
+        full + 1,
+        crate::atom::BOND_CAPACITY
+    ))
+}
+
 /// The molecule of one solved component, with its hydrogens, isotopes and
 /// stereo. `exchangeable` is what is left of the record's exchangeable
 /// isotopic hydrogens, which go on the first heteroatom hydrogens there are.
@@ -970,6 +980,9 @@ fn assemble(
             3 => BondOrder::Triple,
             _ => BondOrder::Quadruple,
         };
+        if !molecule.has_room_for_bond(a) || !molecule.has_room_for_bond(b) {
+            return Err(too_many_bonds(a, b, &molecule));
+        }
         molecule.add_bond(a, b, order);
     }
     // Each atom's hydrogens after it, so that a heavy atom's index is its
@@ -977,6 +990,9 @@ fn assemble(
     let mut hydrogens_of: Vec<Vec<usize>> = vec![Vec::new(); atoms];
     for (atom, hydrogens) in hydrogens_of.iter_mut().enumerate() {
         for _ in 0..solved.hydrogens[atom] {
+            if !molecule.has_room_for_bond(atom) {
+                return Err(too_many_bonds(atom, atom, &molecule));
+            }
             let index = molecule.len();
             molecule.add_atom(Atom::new(1));
             molecule.add_bond(atom, index, BondOrder::Single);

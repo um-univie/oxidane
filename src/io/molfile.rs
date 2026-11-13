@@ -68,6 +68,9 @@ pub enum MOLParseError {
     ParseIntError(std::num::ParseIntError),
     InvalidAtom(String),
     InvalidBond,
+    /// The atom, by its index from zero, has more bonds than an atom holds
+    /// ([`crate::atom::BOND_CAPACITY`]).
+    TooManyBonds(usize),
 }
 
 impl std::str::FromStr for AtomV2000 {

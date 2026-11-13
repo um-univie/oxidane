@@ -1,3 +1,4 @@
+use crate::molecule::bond::Bonds;
 use crate::{
     atom::Atom,
     molecular_formula::MolecularFormula,
@@ -12,7 +13,6 @@ use crate::{
 use bit_set::BitSet;
 use chemistry_consts::ElementProperties;
 use rustc_hash::FxHashSet;
-use tinyvec::{ArrayVec, array_vec};
 
 pub trait Molecule:
     MoleculeCore + MoleculeExperimental + MoleculeAromaticity + MoleculeGraph
@@ -20,8 +20,8 @@ pub trait Molecule:
 }
 
 pub trait MoleculeCore {
-    fn atom_bonds(&self) -> &Vec<ArrayVec<[BondTarget; 10]>>;
-    fn atom_bonds_mut(&mut self) -> &mut Vec<ArrayVec<[BondTarget; 10]>>;
+    fn atom_bonds(&self) -> &Vec<Bonds>;
+    fn atom_bonds_mut(&mut self) -> &mut Vec<Bonds>;
     fn atomic_numbers(&self) -> &[u8];
     fn atomic_numbers_mut(&mut self) -> &mut Vec<u8>;
     fn chiral_classes(&self) -> Option<&[ChiralClass]>;
@@ -584,7 +584,7 @@ pub trait MoleculeCore {
         /// An atom whose neighbours are still being walked.
         struct Open {
             node: Node,
-            bonds: ArrayVec<[BondTarget; crate::atom::BOND_CAPACITY]>,
+            bonds: Bonds,
             next: usize,
         }
         let open = |index: usize,
@@ -1025,7 +1025,7 @@ pub trait MoleculeCore {
                     let atom = Atom::new(1)
                         .with_charge(0)
                         .with_radical(0)
-                        .with_bonds(array_vec!([BondTarget;10] => BondTarget::single(index)))
+                        .with_bonds([BondTarget::single(index)].into_iter().collect())
                         .with_chiral_class(ChiralClass::None);
 
                     self.add_atom(atom);

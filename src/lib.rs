@@ -6,6 +6,7 @@ pub mod cookbook {}
 pub mod atom;
 pub mod consts;
 pub mod graph_algorithms;
+pub mod inline_vec;
 pub mod io;
 pub mod ml;
 pub mod molecular_formula;

@@ -1,3 +1,5 @@
+use crate::molecule::bond::Bonds;
+use crate::inline_vec::InlineVec;
 use crate::{
     atom::{Atom, BOND_CAPACITY, XYZParserError},
     consts::BOND_TOLERANCE,
@@ -14,7 +16,6 @@ use chemistry_consts::ElementProperties;
 use nohash_hasher::{IntMap, IntSet};
 use rayon::prelude::*;
 use super::neighbor_grid::NeighborGrid;
-use tinyvec::ArrayVec;
 
 use std::{
     collections::VecDeque,
@@ -41,7 +42,7 @@ pub struct Molecule3D {
     pub isotopes: Option<Vec<u16>>,
     pub positions: Vec<Vector3D>,
     pub radical_states: Vec<u8>,
-    pub atom_bonds: Vec<ArrayVec<[BondTarget; 10]>>,
+    pub atom_bonds: Vec<Bonds>,
 }
 
 impl Molecule3D {
@@ -65,7 +66,7 @@ impl Molecule3D {
         )
     }
 
-    pub fn atom_bonds_mut(&mut self, atom_index: usize) -> &mut ArrayVec<[BondTarget; 10]> {
+    pub fn atom_bonds_mut(&mut self, atom_index: usize) -> &mut Bonds {
         &mut self.atom_bonds[atom_index]
     }
 
@@ -106,7 +107,7 @@ impl Molecule3D {
     }
 
     /// Returns a reference to the outgoing bonds of all atoms in the molecule.
-    pub fn atom_bonds(&self) -> &Vec<ArrayVec<[BondTarget; 10]>> {
+    pub fn atom_bonds(&self) -> &Vec<Bonds> {
         &self.atom_bonds
     }
     /// Loads molecules from an XYZ format file.
@@ -861,10 +862,10 @@ impl MoleculeCore for Molecule3D {
         }
     }
 
-    fn atom_bonds(&self) -> &Vec<ArrayVec<[BondTarget; 10]>> {
+    fn atom_bonds(&self) -> &Vec<Bonds> {
         &self.atom_bonds
     }
-    fn atom_bonds_mut(&mut self) -> &mut Vec<ArrayVec<[BondTarget; 10]>> {
+    fn atom_bonds_mut(&mut self) -> &mut Vec<Bonds> {
         &mut self.atom_bonds
     }
     fn atom_classes(&self) -> &Option<Vec<usize>> {
@@ -945,7 +946,7 @@ fn bonds_within(
     positions: &[Vector3D],
     radii: &[Option<f64>],
     tolerance: f64,
-) -> Vec<ArrayVec<[BondTarget; BOND_CAPACITY]>> {
+) -> Vec<Bonds> {
     let largest = radii.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
     let reach = 2.0 * largest * tolerance;
     let grid = NeighborGrid::new(positions, reach * reach);
@@ -954,10 +955,10 @@ fn bonds_within(
     // neighbour breaks ties so the choice does not depend on visiting order.
     type Candidate = (f64, u32);
     let closer = |a: &Candidate, b: &Candidate| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-    let kept: Vec<(ArrayVec<[Candidate; BOND_CAPACITY]>, bool)> = (0..positions.len())
+    let kept: Vec<(InlineVec<Candidate, BOND_CAPACITY>, bool)> = (0..positions.len())
         .into_par_iter()
         .map(|index| {
-            let mut nearest = ArrayVec::<[Candidate; BOND_CAPACITY]>::new();
+            let mut nearest = InlineVec::<Candidate, BOND_CAPACITY>::new();
             let mut crowded = false;
             let Some(own) = radii[index] else {
                 return (nearest, crowded);
@@ -991,7 +992,7 @@ fn bonds_within(
     kept.iter()
         .enumerate()
         .map(|(index, (nearest, _))| {
-            let mut bonds: ArrayVec<[BondTarget; BOND_CAPACITY]> = nearest
+            let mut bonds: Bonds = nearest
                 .iter()
                 .filter(|&&(_, neighbor)| {
                     !any_crowded

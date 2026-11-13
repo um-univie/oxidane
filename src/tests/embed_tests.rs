@@ -6,7 +6,7 @@ mod tests {
     use crate::prelude::*;
     use crate::vector::Vector3D;
     use std::fs;
-    use tinyvec::ArrayVec;
+    use crate::molecule::bond::Bonds;
 
     /// Every bonded (and non-bonded) pairwise 3D distance falls within its
     /// original bound, and no coordinate is NaN/infinite.
@@ -309,11 +309,11 @@ mod tests {
             bonds
                 .iter()
                 .map(|b| BondTarget::new(b.target() + n, b.bond_order()))
-                .collect::<ArrayVec<[BondTarget; 10]>>()
+                .collect::<Bonds>()
         }));
         // A lone bond-free atom (argon, atomic number 18): no bonds to anything.
         atomic_numbers.push(18);
-        atom_bonds.push(ArrayVec::new());
+        atom_bonds.push(Bonds::new());
 
         let total = atomic_numbers.len();
         Molecule3D {

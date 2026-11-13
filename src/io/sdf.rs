@@ -1,3 +1,4 @@
+use crate::molecule::bond::Bonds;
 use crate::io::{MOLFile, MOLParseError, parse_mol_file};
 use crate::molecule::aromaticity::{
     AromaticityModel, MoleculeAromaticity, default_aromaticity_model,
@@ -14,7 +15,6 @@ use chemistry_consts::ElementProperties;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use tinyvec::ArrayVec;
 
 #[derive(Debug)]
 pub struct SDFEntry {
@@ -461,7 +461,7 @@ impl Molecule3D {
                 }
             }
 
-            let mut bonds = vec![ArrayVec::<[BondTarget; BOND_CAPACITY]>::new(); number_of_atoms];
+            let mut bonds = vec![Bonds::new(); number_of_atoms];
             let mut wedges = Vec::new();
             for (bond_index, bond) in entry.mol_file.bonds.into_iter().enumerate() {
                 match entry.mol_file.bond_stereo.get(bond_index).copied() {

@@ -80,7 +80,10 @@ impl BondChange {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, PartialOrd, Ord)]
+/// An atom's bonds: at most [`crate::atom::BOND_CAPACITY`], kept inline.
+pub type Bonds = crate::inline_vec::InlineVec<BondTarget, { crate::atom::BOND_CAPACITY }>;
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct BondTarget {
     pub target: usize,
     pub bond_order: BondOrder,

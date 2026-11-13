@@ -1,5 +1,5 @@
 use super::types::{LineGraph, LineGraphType, McesGraph};
-use petgraph::graph::NodeIndex;
+use crate::graph_algorithms::ungraph::NodeIndex;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 

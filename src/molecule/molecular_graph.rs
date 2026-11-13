@@ -1,4 +1,5 @@
 use crate::bitset::BitSet;
+use crate::int_map::IntMap;
 use crate::io::{SMILESParseError, SMILESParser, SmilesParseOptions};
 use crate::molecule::bond::Bonds;
 use crate::{
@@ -10,7 +11,6 @@ use crate::{
         traits::*,
     },
 };
-use nohash_hasher::IntMap;
 use std::fmt;
 
 impl ToSMILES for MolecularGraph {}

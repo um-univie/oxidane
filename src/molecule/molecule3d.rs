@@ -1,5 +1,6 @@
 use crate::molecule::base::CoreInternals;
 use crate::inline_vec::InlineVec;
+use crate::int_map::{IntMap, IntSet};
 use crate::molecule::bond::Bonds;
 use crate::{
     atom::{Atom, BOND_CAPACITY, XYZParserError},
@@ -14,7 +15,6 @@ use crate::{
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
-use nohash_hasher::{IntMap, IntSet};
 use rayon::prelude::*;
 use super::neighbor_grid::NeighborGrid;
 

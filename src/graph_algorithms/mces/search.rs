@@ -1,7 +1,6 @@
 use super::types::{AlgorithmState, Clique, ModularProductGraph};
 use crate::bitset::BitSet;
-use petgraph::graph::NodeIndex;
-use petgraph::visit::{Dfs, Walker};
+use crate::graph_algorithms::ungraph::NodeIndex;
 use std::rc::Rc;
 
 /// Connected components of a modular product graph (only counting the
@@ -14,10 +13,10 @@ fn find_connected_components(graph: &ModularProductGraph) -> Vec<Vec<NodeIndex>>
         if visited[start.index()] {
             continue;
         }
-        let component: Vec<NodeIndex> = Dfs::new(&graph.graph, start)
-            .iter(&graph.graph)
-            .inspect(|node| visited[node.index()] = true)
-            .collect();
+        let component = graph.graph.depth_first(start);
+        for node in &component {
+            visited[node.index()] = true;
+        }
         if !component.is_empty() {
             components.push(component);
         }

@@ -1,5 +1,5 @@
 use super::types::{LineGraph, ModularProductGraph};
-use petgraph::graph::NodeIndex;
+use crate::graph_algorithms::ungraph::NodeIndex;
 use std::rc::Rc;
 
 /// Builds the (chemically-constrained) modular product of two line graphs.

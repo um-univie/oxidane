@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use crate::atom::Atom;
 use crate::atom::{BOND_CAPACITY, WILDCARD_ATOMIC_NUMBER, WILDCARD_SYMBOL};
+pub use crate::int_map::IntMap;
 use crate::molecule::aromaticity::{AromaticityModel, default_aromaticity_model};
 use crate::molecule::graph::Node;
 pub use crate::{
@@ -12,7 +13,6 @@ pub use crate::{
     molecule::traits::*,
 };
 pub use chemistry_consts::ElementProperties;
-pub use nohash_hasher::IntMap;
 
 #[derive(Debug, Clone)]
 pub enum SMILESParseError {

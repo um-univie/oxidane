@@ -1,9 +1,9 @@
 use crate::graph_algorithms::monomorphism::Monomorphism;
+use crate::graph_algorithms::ungraph::{NodeIndex, UnGraph};
+use crate::int_map::IntMap;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::chirality::ChiralType;
-use nohash_hasher::IntMap;
-use petgraph::graph::{NodeIndex, UnGraph};
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
 
@@ -723,8 +723,8 @@ pub(crate) trait GraphInternals: MoleculeGraph {
         &self,
     ) -> UnGraph<AtomLabelImplicitHydrogens, ()> {
         let mut graph = UnGraph::<AtomLabelImplicitHydrogens, ()>::default();
-        let mut atom_indices = IntMap::<usize, NodeIndex<u32>>::default();
-        let mut bond_indices = FxHashMap::<(usize, usize), NodeIndex<u32>>::default();
+        let mut atom_indices = IntMap::<usize, NodeIndex>::default();
+        let mut bond_indices = FxHashMap::<(usize, usize), NodeIndex>::default();
 
         for (index, _) in self.atomic_numbers().iter().enumerate() {
             if self.atomic_numbers()[index] == 1 {

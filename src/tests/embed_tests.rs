@@ -142,8 +142,7 @@ mod tests {
             let center = embedded.get_atom_position(i).unwrap();
             let next = embedded.get_atom_position((i + 1) % 6).unwrap();
             // Interior angle at `center`: angle between the two rays from
-            // `center` out to its ring neighbors (not the path "turn" angle
-            // that `Vector3D::angle_between_points` computes).
+            // `center` out to its ring neighbors.
             let angle = (prev - center).angle_between(&(next - center)).unwrap();
             let angle_deg = angle.to_degrees();
             assert!(

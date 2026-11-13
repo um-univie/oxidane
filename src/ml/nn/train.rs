@@ -398,7 +398,15 @@ impl<'a> Trainer<'a> {
                 continue;
             }
 
-            let validation = self.evaluate(dataset, split, Side::Valid)?;
+            // A validation split with no measured target in it measures
+            // nothing: its loss of zero made the first epoch the best and
+            // stopped training there. Train as if there were none.
+            let (validation, observed) = self.evaluate_observed(dataset, split, Side::Valid)?;
+            if observed == 0 {
+                history.best_epoch = epoch;
+                on_epoch(&history);
+                continue;
+            }
             history.valid_loss.push(validation);
             if validation < history.best_loss {
                 history.best_loss = validation;
@@ -555,6 +563,16 @@ impl<'a> Trainer<'a> {
     /// Each head is normalized once over the whole split, so missing labels,
     /// different molecule sizes and a short final batch do not change its weight.
     pub fn evaluate(&self, dataset: &Dataset, split: &Split, side: Side) -> Result<f32> {
+        Ok(self.evaluate_observed(dataset, split, side)?.0)
+    }
+
+    /// [`Self::evaluate`], and how many observed targets it averaged over.
+    fn evaluate_observed(
+        &self,
+        dataset: &Dataset,
+        split: &Split,
+        side: Side,
+    ) -> Result<(f32, usize)> {
         let mut sums = [0.0f64; 3];
         let mut counts = [0usize; 3];
         for batch in dataset.epoch_side(split, side, self.config.batch_size, 0) {
@@ -567,12 +585,13 @@ impl<'a> Trainer<'a> {
                 }
             }
         }
-        Ok(sums
+        let loss = sums
             .into_iter()
             .zip(counts)
             .filter(|&(_, count)| count > 0)
             .map(|(sum, count)| sum / count as f64)
-            .sum::<f64>() as f32)
+            .sum::<f64>() as f32;
+        Ok((loss, counts.iter().sum()))
     }
 
     /// One prediction per molecule for every molecule of a side, in the order

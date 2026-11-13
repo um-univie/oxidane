@@ -691,6 +691,23 @@ impl<'a> SMILESParser<'a> {
                         }
                     };
                 }
+                // `@TH1` and `@AL1` spell out what `@` infers, so they are
+                // held to the same shape: written back they become `@`, and
+                // an atom `@` could not be read on would not read back.
+                ChiralClass::TH(_) | ChiralClass::AL(_) => {
+                    let bonds = molecule.get_atom_bonds(index).unwrap_or_default();
+                    let doubles = bonds
+                        .iter()
+                        .filter(|bond| bond.bond_order() == BondOrder::Double)
+                        .count();
+                    let fits = match chiral_class {
+                        ChiralClass::TH(_) => bonds.len() >= 3,
+                        _ => doubles == 2 && bonds.len() == 2,
+                    };
+                    if !fits {
+                        return Err(SMILESParseError::InvalidChiralClass);
+                    }
+                }
                 _ => (), // Leave other chiral classes unchanged
             }
         }
@@ -750,7 +767,20 @@ impl<'a> SMILESParser<'a> {
             }
         }
 
-        for bond in std::mem::take(&mut self.bonds).iter() {
+        let bonds = std::mem::take(&mut self.bonds);
+        // An aromatic bond written out joins aromatic atoms, whatever case
+        // they were written in: `C1:C:C:C:C:C1` is benzene, as RDKit reads
+        // it. Counting hydrogens for upper-case atoms gave it eight.
+        for bond in &bonds {
+            if bond.2 == Some(BondOrder::Aromatic)
+                && bond.0 < self.atoms.len()
+                && bond.1 < self.atoms.len()
+            {
+                self.atoms[bond.0].aromatic = true;
+                self.atoms[bond.1].aromatic = true;
+            }
+        }
+        for bond in bonds.iter() {
             let atom1_index = bond.0;
             let atom2_index = bond.1;
             // A bond to an atom that was never read cannot be repaired, and
@@ -1017,15 +1047,21 @@ impl<'a> SMILESParser<'a> {
         // Handle double-digit ring numbers (after %)
         if self.is_double_digit {
             let digit = byte_to_number(byte) as usize;
-            self.ring_number = Some(match self.ring_number {
-                Some(existing) => existing * 10 + digit,
-                None => digit,
-            });
-            if self.ring_number.unwrap() > 9 {
-                self.is_double_digit = false;
-            } else {
+            let Some(first) = self.ring_number else {
+                self.ring_number = Some(digit);
                 return Ok(());
+            };
+            self.is_double_digit = false;
+            // `%` takes two digits and labels 10 to 99; `%05` is no label,
+            // as RDKit also reads it. Judging by the value rather than by the
+            // count of digits left `%00` waiting for a digit that never came,
+            // and the ring it opened was dropped.
+            if first == 0 {
+                return Err(SMILESParseError::Syntax(format!(
+                    "ring label %0{digit}: a % label has two digits from 10 to 99"
+                )));
             }
+            self.ring_number = Some(first * 10 + digit);
         }
 
         // Handle single-digit ring numbers

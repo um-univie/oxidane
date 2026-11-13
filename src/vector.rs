@@ -620,7 +620,9 @@ impl Vector3D {
         }
     }
 
-    /// Calculates the angle given three points in the order, start, middle, end If any of the points are the same or any of the vectors is 0 the angle is not defined and None is returned
+    /// The angle at `middle_point` between it, `self` and `end_point`, in
+    /// radians. If any of the points are the same or any of the vectors is 0
+    /// the angle is not defined and None is returned.
     ///
     /// # Example
     /// ```
@@ -630,13 +632,19 @@ impl Vector3D {
     /// let middle_point = Vector3D::new(0.0,0.0,0.0);
     /// let end_point = Vector3D::new(0.0,1.0,0.0);
     /// assert_eq!(start_point.angle_between_points(&middle_point,&end_point),Some(1.5707963267948966));
+    /// // A straight line is half a turn.
+    /// let beyond = Vector3D::new(-1.0, 0.0, 0.0);
+    /// assert_eq!(start_point.angle_between_points(&middle_point, &beyond), Some(std::f64::consts::PI));
     /// ```
     pub fn angle_between_points(
         &self,
         middle_point: &Vector3D,
         end_point: &Vector3D,
     ) -> Option<f64> {
-        let v1 = *middle_point - *self;
+        // Both arms from the middle: the angle at the vertex. Measuring the
+        // second from the first's end instead gave its supplement, 75.5
+        // degrees for water.
+        let v1 = *self - *middle_point;
         let v2 = *end_point - *middle_point;
         v1.angle_between(&v2)
     }

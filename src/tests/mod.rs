@@ -24,5 +24,6 @@ mod tautomer_tests;
 
 mod bond_capacity_tests;
 mod hostile_input_tests;
+mod chemistry_fix_tests;
 mod forcefield_tests;
 mod mmff_tests;

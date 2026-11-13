@@ -510,14 +510,26 @@ where
     };
     let mut mol_file = MOLFile::default();
     mol_file.header.push(first?);
+    // Blank lines and then the end are the end of the stream too: writers
+    // leave a newline or two after the last `$$$$`.
+    for stage in ["header", "header", "counts"] {
+        let line = match lines.next() {
+            Some(line) => line.map_err(MOLParseError::IoError)?,
+            None if mol_file.header.iter().all(|line| line.trim().is_empty()) => {
+                return Err(MOLParseError::UnexpectedEndOfFile);
+            }
+            None => return Err(MOLParseError::TruncatedRecord(stage)),
+        };
+        if stage == "counts" {
+            mol_file.counts_line = line;
+        } else {
+            mol_file.header.push(line);
+        }
+    }
     let mut required = |stage| {
         lines.next().ok_or(MOLParseError::TruncatedRecord(stage))?
             .map_err(MOLParseError::IoError)
     };
-    for _ in 0..2 {
-        mol_file.header.push(required("header")?);
-    }
-    mol_file.counts_line = required("counts")?;
     let counts = &mol_file.counts_line;
     if !counts.is_ascii() || counts.len() < 39 {
         return Err(MOLParseError::InvalidCounts(counts.clone()));
@@ -536,7 +548,15 @@ where
     for _ in 0..bond_count {
         let (bond, stereo) = Bond::from_mol_line_with_stereo(&required("bonds")?)
             .map_err(|_| MOLParseError::InvalidBond)?;
-        if bond.atom1 >= atom_count || bond.atom2 >= atom_count || bond.atom1 == bond.atom2 {
+        let repeated = mol_file.bonds.iter().any(|other: &Bond| {
+            (other.atom1, other.atom2) == (bond.atom1, bond.atom2)
+                || (other.atom1, other.atom2) == (bond.atom2, bond.atom1)
+        });
+        if bond.atom1 >= atom_count
+            || bond.atom2 >= atom_count
+            || bond.atom1 == bond.atom2
+            || repeated
+        {
             return Err(MOLParseError::InvalidBond);
         }
         mol_file.bonds.push(bond);

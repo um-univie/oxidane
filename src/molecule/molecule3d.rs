@@ -123,25 +123,55 @@ impl Molecule3D {
     /// ```
     pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<Molecule3D>, XYZParserError> {
         let file = File::open(filepath).map_err(|_| XYZParserError::IOError)?;
-        let reader = io::BufReader::new(file);
-        let mut atoms = Vec::new();
-        let mut molecules = Vec::new();
+        let lines: Vec<String> = io::BufReader::new(file)
+            .lines()
+            .collect::<Result<_, _>>()
+            .map_err(|_| XYZParserError::IOError)?;
 
-        for line in reader.lines().skip(2) {
-            let Ok(line) = line else {
-                return Err(XYZParserError::IOError);
+        // Frames, each an atom count, a comment and that many atoms: a
+        // trajectory or a conformer set is one file of them.
+        let mut molecules = Vec::new();
+        let mut at = 0;
+        while at < lines.len() {
+            if lines[at].trim().is_empty() {
+                at += 1;
+                continue;
+            }
+            let Ok(count) = lines[at].trim().parse::<usize>() else {
+                break;
             };
+            let Some(frame) = lines.get(at + 2..at + 2 + count) else {
+                return Err(XYZParserError::InvalidAtom(format!(
+                    "a frame of {count} atoms with fewer lines after it"
+                )));
+            };
+            let atoms = frame
+                .iter()
+                .map(|line| Atom::from_xyz_line(line))
+                .collect::<Result<Vec<_>, _>>()?;
+            molecules.push(Molecule3D::from_atoms(&atoms));
+            at += 2 + count;
+        }
+        if at >= lines.len() {
+            return Ok(molecules);
+        }
+
+        // Not a count where one should be: read the rest the lenient way,
+        // atoms wherever a line reads as one and a blank line between
+        // molecules, as files with a damaged first line need.
+        let mut atoms = Vec::new();
+        let rest = if molecules.is_empty() { 2 } else { at };
+        for line in lines.iter().skip(rest) {
             if line.is_empty() && !atoms.is_empty() {
                 molecules.push(Molecule3D::from_atoms(&atoms));
                 atoms = Vec::new();
                 continue;
             }
-            // It would be better to handle this but XYZs are often malformed and the first lines are invalid
-            let Ok(atom) = Atom::from_xyz_line(&line) else {
+            let Ok(atom) = Atom::from_xyz_line(line) else {
                 continue;
             };
             atoms.push(atom)
-        } // .skip(2) is possible here but could cause trouble for not much gain in malformatted files
+        }
         if !atoms.is_empty() {
             molecules.push(Molecule3D::from_atoms(&atoms));
         }

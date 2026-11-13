@@ -1183,4 +1183,73 @@ mod tests {
         cosine.acos().to_degrees()
     }
 
+
+    /// A centre with three neighbours and a lone pair -- a sulfoxide, a
+    /// phosphine -- keeps its configuration. The expected handedness of the
+    /// three neighbours seen from the centre is RDKit's embedding of the
+    /// same SMILES; the embedder used to skip such centres, and left them to
+    /// chance.
+    #[test]
+    fn pyramidal_stereocentres_keep_their_configuration() {
+        use crate::molecule::embed::EmbedConfig;
+        for (smiles, expected) in [
+            ("C[S@](=O)c1ccccc1", 1.0),
+            ("C[S@@](=O)c1ccccc1", -1.0),
+            ("C[P@](CC)c1ccccc1", 1.0),
+        ] {
+            let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+            for seed in 20..30 {
+                for config in [EmbedConfig::default(), EmbedConfig::fast()] {
+                    let config = EmbedConfig { seed, ..config };
+                    let embedded = molecule.embed_3d_with_config(&config).unwrap();
+                    let mut neighbours: Vec<usize> = embedded.atom_bonds()[1]
+                        .iter()
+                        .map(|bond| bond.target())
+                        .collect();
+                    neighbours.sort_unstable();
+                    let centre = embedded.positions[1];
+                    let arm = |k: usize| embedded.positions[neighbours[k]] - centre;
+                    let handedness = arm(0).dot(&arm(1).cross(&arm(2)));
+                    assert!(
+                        handedness * expected > 0.0,
+                        "{smiles} seed {seed}: {handedness:.3}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A bridgehead pushed out through a face of its neighbours' tetrahedron
+    /// keeps their handedness while it has inverted. One fast trial in three
+    /// came back like that on norcamphor, at ten times the energy, and was
+    /// returned; the classifier reads the configuration from the centre.
+    #[test]
+    fn fast_embeddings_of_bridged_rings_keep_their_configuration() {
+        use crate::molecule::embed::EmbedConfig;
+        for smiles in [
+            "O=C1C[C@H]2CC[C@@H]1C2",
+            "C1C[C@@H]2C[C@H]1[C@@H]1C[C@H]21",
+            "CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2",
+        ] {
+            let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+            let mut working = molecule.clone();
+            working.add_hydrogens();
+            let expected = working.chiral_classes().unwrap().to_vec();
+            for seed in 40..70 {
+                let config = EmbedConfig {
+                    seed,
+                    ..EmbedConfig::fast()
+                };
+                let mut embedded = molecule.embed_3d_with_config(&config).unwrap();
+                embedded.chiral_classes = None;
+                embedded.identify_chiral_classes();
+                let actual = embedded.chiral_classes().unwrap();
+                for (atom, class) in expected.iter().enumerate() {
+                    if matches!(class, ChiralClass::TH(_)) {
+                        assert_eq!(actual[atom], *class, "{smiles} seed {seed} atom {atom}");
+                    }
+                }
+            }
+        }
+    }
 }

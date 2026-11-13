@@ -1040,3 +1040,61 @@ fn false_stereocentres_lose_their_tags() {
             .any(|p| p == &canonical(&["ClN(F)C"])[0])
     );
 }
+
+/// A tag on both sides of a template inverts or retains the molecule's own
+/// configuration, as RDKit reads it, whichever way the template's other
+/// atoms match. A tag on the product side alone sets it.
+#[test]
+fn template_chirality_inverts_or_retains_relative_to_the_molecule() {
+    let invert =
+        ReactionSmarts::parse("[C@:1]([Br:2])([C:3])([C:4])>>[C@@:1]([O:2])([C:3])([C:4])")
+            .unwrap();
+    let retain =
+        ReactionSmarts::parse("[C@:1]([Br:2])([C:3])([C:4])>>[C@:1]([O:2])([C:3])([C:4])").unwrap();
+    assert_eq!(
+        apply_canonical(&invert, &["C[C@H](Br)CC"]),
+        canonical(&["CC[C@@H](C)O"])
+    );
+    assert_eq!(
+        apply_canonical(&retain, &["C[C@H](Br)CC"]),
+        canonical(&["CC[C@H](C)O"])
+    );
+    assert_eq!(
+        apply_canonical(&invert, &["C[C@@H](Br)CC"]),
+        canonical(&["CC[C@H](C)O"])
+    );
+}
+
+/// A double bond the product template draws with a direction on both ends
+/// gets that geometry, whatever the reactant's was.
+#[test]
+fn template_double_bond_geometry_is_applied() {
+    let to_cis =
+        ReactionSmarts::parse("[C:1]/[C:2]=[C:3]/[C:4]>>[C:1]/[C:2]=[C:3]\\[C:4]").unwrap();
+    let to_trans = ReactionSmarts::parse("[C:1][C:2]=[C:3][C:4]>>[C:1]/[C:2]=[C:3]/[C:4]").unwrap();
+    assert_eq!(
+        apply_canonical(&to_cis, &["C/C=C/C"]),
+        canonical(&["C/C=C\\C"])
+    );
+    assert_eq!(
+        apply_canonical(&to_trans, &["CC=CC"]),
+        canonical(&["C/C=C/C"])
+    );
+}
+
+/// Swapping a substituent on a ring keeps the ring's cis/trans stereo,
+/// though each centre on its own sees two equivalent halves of the ring.
+#[test]
+fn ring_cis_trans_stereo_survives_a_reaction() {
+    let swap = ReactionSmarts::parse("[C:1]-[Br:2]>>[C:1]-[I:2]").unwrap();
+    assert_eq!(
+        apply_canonical(&swap, &["Br[C@@H]1CC[C@H](C)CC1"]),
+        canonical(&["C[C@H]1CC[C@@H](I)CC1"])
+    );
+    // A centre with two equivalent neighbours outside a ring is still none.
+    let methyls = ReactionSmarts::parse("[O:1]>>[S:1]").unwrap();
+    assert_eq!(
+        apply_canonical(&methyls, &["C[C@H](C)O"]),
+        canonical(&["CC(C)S"])
+    );
+}

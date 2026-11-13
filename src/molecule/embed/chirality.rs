@@ -121,6 +121,9 @@ pub(super) struct StereoCenter {
     pub n2: usize,
     pub n3: usize,
     pub target_sign: f64,
+    /// Three neighbours and a lone pair: the centre itself stands in for
+    /// the lone pair as `n1`, see [`collect_tetrahedral_centers`].
+    pub pyramidal: bool,
 }
 
 /// Volume at which the chirality penalty saturates, in cubic Angstroms.
@@ -135,9 +138,21 @@ pub(super) struct StereoCenter {
 /// bond-length bounds.
 const CHIRALITY_MARGIN: f64 = 4.0;
 
+/// The margin's share for a pyramidal centre. Its tetrahedron has the centre
+/// for one corner, a lone pair's length short of the tetrahedral one, and
+/// spans about 4 at a sulfoxide's equilibrium and 2 at an amine's; a full
+/// margin would hold them flatter than they sit.
+const PYRAMIDAL_MARGIN_FRACTION: f64 = 0.25;
+
 /// Collects every atom whose stored [`ChiralClass`] is `TH(1)` or `TH(2)`
-/// and that has exactly 4 bonded neighbors (guaranteed after
-/// `add_hydrogens()` for a genuine tetrahedral stereocenter).
+/// and that has 4 bonded neighbors (guaranteed after `add_hydrogens()` for
+/// a tetrahedral stereocenter) or 3 and a lone pair -- a sulfoxide, a
+/// phosphine, a bridgehead nitrogen.
+///
+/// A three-neighbour tag reads the lone pair second, after the lowest
+/// numbered neighbour, as SMILES reads an implicit hydrogen. The centre atom
+/// is on the lone pair's side of the plane of its neighbours, so it takes
+/// the lone pair's place in that order and the volume keeps its meaning.
 fn collect_tetrahedral_centers<T: MoleculeCore>(mol: &T) -> Vec<StereoCenter> {
     let Some(chiral_classes) = mol.chiral_classes() else {
         return Vec::new();
@@ -154,17 +169,20 @@ fn collect_tetrahedral_centers<T: MoleculeCore>(mol: &T) -> Vec<StereoCenter> {
         };
         let mut neighbors: Vec<usize> =
             mol.atom_bonds()[centre].iter().map(|b| b.target()).collect();
-        if neighbors.len() != 4 {
-            continue;
-        }
         neighbors.sort_unstable();
+        let (n1, n2, n3, pyramidal) = match neighbors[..] {
+            [_, a, b, c] => (a, b, c, false),
+            [_, b, c] => (centre, b, c, true),
+            _ => continue,
+        };
         centers.push(StereoCenter {
             centre,
             n0: neighbors[0],
-            n1: neighbors[1],
-            n2: neighbors[2],
-            n3: neighbors[3],
+            n1,
+            n2,
+            n3,
             target_sign,
+            pyramidal,
         });
     }
     centers
@@ -181,14 +199,36 @@ fn signed_volume(positions: &[Vector3D], c: &StereoCenter) -> (f64, Vector3D, Ve
 
 /// Number of stereocenters whose current geometry does not match its target
 /// sign (used to rank trial embeddings ahead of raw bounds-violation energy).
+///
+/// A tetrahedral centre also has to sit inside the tetrahedron of its
+/// neighbours. The volume alone does not see where the centre is, and a
+/// strained bridgehead can be pushed out through one face: the neighbours
+/// keep their handedness while, read from the centre as everyone else reads
+/// it, the configuration has inverted. One fast trial in three did that on
+/// norcamphor, at ten times the energy of the right answer.
 fn count_mismatches(positions: &[Vector3D], centers: &[StereoCenter]) -> usize {
     centers
         .iter()
         .filter(|c| {
             let (v, ..) = signed_volume(positions, c);
-            v * c.target_sign <= 0.0
+            v * c.target_sign <= 0.0 || (!c.pyramidal && !centre_is_inside(positions, c, v))
         })
         .count()
+}
+
+/// Whether the centre lies inside the tetrahedron of its four neighbours,
+/// whose signed volume is `v`: each of the four volumes with one corner
+/// moved to the centre has the sign of the whole.
+fn centre_is_inside(positions: &[Vector3D], c: &StereoCenter, v: f64) -> bool {
+    let corners = [c.n0, c.n1, c.n2, c.n3];
+    (0..4).all(|replaced| {
+        let mut points = corners.map(|atom| positions[atom]);
+        points[replaced] = positions[c.centre];
+        let first = points[1] - points[0];
+        let second = points[2] - points[0];
+        let third = points[3] - points[0];
+        first.dot(&second.cross(&third)) * v > 0.0
+    })
 }
 
 /// Adds the chirality-consistency energy and its analytic gradient into
@@ -204,6 +244,11 @@ fn chirality_energy_and_gradient(
     let margin = CHIRALITY_MARGIN * margin_scale;
     let mut energy = 0.0;
     for c in centers {
+        let margin = if c.pyramidal {
+            margin * PYRAMIDAL_MARGIN_FRACTION
+        } else {
+            margin
+        };
         let (v, first, second, third) = signed_volume(positions, c);
         let signed = c.target_sign * v;
         if signed >= margin {
@@ -219,7 +264,8 @@ fn chirality_energy_and_gradient(
         // dV/d(p1) = second x third, and so round. The centre atom does not
         // appear in V and so takes no force -- a flattening centre is put
         // right by moving what is around it, which is the motion that
-        // actually restores the handedness.
+        // actually restores the handedness. A pyramidal centre is the
+        // exception: it is `n1`, and it is what inverts.
         let d_first = second.cross(&third);
         let d_second = third.cross(&first);
         let d_third = first.cross(&second);
@@ -245,10 +291,25 @@ fn repair_mismatches(positions: &mut [Vector3D], centers: &[StereoCenter]) -> bo
     let mut repaired_any = false;
     for c in centers {
         let (v, ..) = signed_volume(positions, c);
-        if v * c.target_sign <= 0.0 {
-            positions[c.n0] = positions[c.centre] * 2.0 - positions[c.n0];
-            repaired_any = true;
+        if v * c.target_sign > 0.0 {
+            continue;
         }
+        if c.pyramidal {
+            // Invert the pyramid: reflect the centre through the plane of
+            // its three neighbours, which keeps every bond length.
+            let (a, b, d) = (positions[c.n0], positions[c.n2], positions[c.n3]);
+            let normal = (b - a).cross(&(d - a));
+            let length = normal.length();
+            if length < 1e-9 {
+                continue;
+            }
+            let normal = normal * (1.0 / length);
+            let height = (positions[c.centre] - a).dot(&normal);
+            positions[c.centre] = positions[c.centre] - normal * (2.0 * height);
+        } else {
+            positions[c.n0] = positions[c.centre] * 2.0 - positions[c.n0];
+        }
+        repaired_any = true;
     }
     repaired_any
 }

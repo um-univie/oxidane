@@ -568,6 +568,10 @@ pub trait MoleculeCore {
     }
 
     /// Builds a SMILES traversal tree, recording non-tree edges as closures.
+    ///
+    /// A depth-first walk visiting each atom's neighbours in index order. It
+    /// keeps its own stack of open atoms rather than recursing, so a chain of
+    /// any length is walked without running off the thread's stack.
     fn build_smiles_tree(
         &self,
         start_index: usize,
@@ -577,15 +581,49 @@ pub trait MoleculeCore {
         ring_closures: &mut Vec<(usize, usize, BondOrder)>,
         traversal_order: &mut Vec<usize>,
     ) -> Node {
-        let mut root = Node::new(parent_index, start_index, bond_type);
-        visited[start_index] = true;
-        traversal_order.push(start_index); // Record traversal order
-
-        let mut bonds = self.atom_bonds()[start_index];
-        bonds.sort_by_key(|bond| bond.target());
-
-        for neighbor in bonds {
-            if Some(neighbor.target()) == parent_index {
+        /// An atom whose neighbours are still being walked.
+        struct Open {
+            node: Node,
+            bonds: ArrayVec<[BondTarget; crate::atom::BOND_CAPACITY]>,
+            next: usize,
+        }
+        let open = |index: usize,
+                    bond_type: BondOrder,
+                    parent: Option<usize>,
+                    visited: &mut Vec<bool>,
+                    traversal_order: &mut Vec<usize>| {
+            visited[index] = true;
+            traversal_order.push(index);
+            let mut bonds = self.atom_bonds()[index];
+            bonds.sort_by_key(|bond| bond.target());
+            Open {
+                node: Node::new(parent, index, bond_type),
+                bonds,
+                next: 0,
+            }
+        };
+        let mut stack = vec![open(
+            start_index,
+            bond_type,
+            parent_index,
+            visited,
+            traversal_order,
+        )];
+        loop {
+            let top = stack
+                .last_mut()
+                .expect("the root stays open until it returns");
+            let Some(&neighbor) = top.bonds.get(top.next) else {
+                let done = stack.pop().expect("just looked at it").node;
+                match stack.last_mut() {
+                    Some(parent) => parent.node.add_child(done),
+                    None => return done,
+                }
+                continue;
+            };
+            top.next += 1;
+            let current = top.node.index();
+            if Some(neighbor.target()) == top.node.parent() {
                 continue;
             }
 
@@ -596,24 +634,21 @@ pub trait MoleculeCore {
             }
 
             if visited[neighbor.target()] {
-                if neighbor.target() < start_index {
+                if neighbor.target() < current {
                     continue;
                 }
-                let bond_type = neighbor.bond_order();
-                ring_closures.push((start_index, neighbor.target(), bond_type));
+                ring_closures.push((current, neighbor.target(), neighbor.bond_order()));
             } else {
-                let child = self.build_smiles_tree(
+                let child = open(
                     neighbor.target(),
                     neighbor.bond_order(),
-                    Some(start_index),
+                    Some(current),
                     visited,
-                    ring_closures,
                     traversal_order,
                 );
-                root.add_child(child);
+                stack.push(child);
             }
         }
-        root
     }
 
     fn number_of_pi_electrons(&self, atom_index: usize) -> usize {
@@ -706,18 +741,24 @@ pub trait MoleculeCore {
         path
     }
 
-    fn visit_atom_for_path(&self, current: usize, visited: &mut [bool], path: &mut Vec<usize>) {
-        visited[current] = true;
-        path.push(current);
-
-        if let Some(bonds) = self.get_atom_bonds(current) {
-            for bond in bonds {
-                let target = bond.target();
-
-                if !visited[target] {
-                    // If target not visited, traverse it
-                    self.visit_atom_for_path(target, visited, path);
-                }
+    /// Depth-first from `start`, appending atoms to `path` as they are first
+    /// reached. Keeps its own stack of (atom, next bond) so a long chain does
+    /// not run off the thread's stack.
+    fn visit_atom_for_path(&self, start: usize, visited: &mut [bool], path: &mut Vec<usize>) {
+        visited[start] = true;
+        path.push(start);
+        let mut stack = vec![(start, 0)];
+        while let Some((atom, next)) = stack.last_mut() {
+            let Some(bond) = self.atom_bonds()[*atom].get(*next) else {
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            let target = bond.target();
+            if !visited[target] {
+                visited[target] = true;
+                path.push(target);
+                stack.push((target, 0));
             }
         }
     }

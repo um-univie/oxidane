@@ -174,6 +174,8 @@ pub struct SMILESParser<'a> {
     branch_exits: usize,
     is_multiple_branch: bool,
     is_double_digit: bool,
+    /// The first atom after the last `.`: no chain bond reaches back past it.
+    fragment_start: usize,
     /// Per-atom neighbor declarations in SMILES written order. Non-negative
     /// values are atom indices; a value `v < 0` is the ring-bond placeholder with
     /// id `-v - 1`, resolved to the partner atom via `write_ring_partner`.
@@ -223,6 +225,7 @@ impl<'a> SMILESParser<'a> {
         self.branch_exits = 0;
         self.is_multiple_branch = false;
         self.is_double_digit = false;
+        self.fragment_start = 0;
     }
 
     pub fn atoms(&self) -> &[Atom] {
@@ -439,14 +442,18 @@ impl<'a> SMILESParser<'a> {
 
                 b'.' => {
                     parser.handle_atom(None)?;
-                    parser.add_all_bonds()?;
-                    // If we still have unsatisfied ring bonds, we need to wait
-                    // This does not yet solve the issue as we will need to split mols in the end
+                    parser.fragment_start = parser.atoms.len();
+                    // A ring still open across the `.` joins what comes after
+                    // to what came before, so the bonds wait for the end of
+                    // the string. Adding them now would also add the stated
+                    // hydrogens as atoms, at the indices the next fragment's
+                    // atoms are about to take.
                     if !parser
                         .ring_bonds
                         .iter()
                         .any(|(_, (a, b, _))| a.is_none() || b.is_none())
                     {
+                        parser.add_all_bonds()?;
                         parser.check_aromatic_atoms_are_in_rings()?;
                         let mut molecule = MolecularGraph::from_atoms(&parser.atoms);
                         assign_radicals(&parser.atoms, &mut molecule);
@@ -695,18 +702,28 @@ impl<'a> SMILESParser<'a> {
     ///
     /// Processes ring bonds and explicit hydrogen bonds, assigning bond orders
     /// based on aromaticity flags.
+    /// Turns what has been read so far -- chain bonds, closed rings, stated
+    /// hydrogens -- into bonds on the atoms, and forgets it, so that a second
+    /// call adds only what was read since. A `.` calls this while a ring is
+    /// still open across it, and the end of the string calls it again; each
+    /// bond and hydrogen read before the `.` used to be added twice.
     fn add_all_bonds(&mut self) -> Result<(), SMILESParseError> {
-        for entry in self.ring_bonds.iter() {
-            match (entry.1.0, entry.1.1) {
-                (Some(start_idx), Some(end_idx)) => {
-                    self.rings.push((start_idx, end_idx, entry.1.2))
+        let closed: Vec<usize> = self
+            .ring_bonds
+            .iter()
+            .filter_map(|(&ring, entry)| match *entry {
+                (Some(start_idx), Some(end_idx), order) => {
+                    self.rings.push((start_idx, end_idx, order));
+                    Some(ring)
                 }
-                (None, None) => (),
-                _ => (),
-            }
+                _ => None,
+            })
+            .collect();
+        for ring in closed {
+            self.ring_bonds.remove(&ring);
         }
 
-        for (start_idx, end_idx, order) in self.rings.iter() {
+        for (start_idx, end_idx, order) in std::mem::take(&mut self.rings).iter() {
             if *start_idx >= self.atoms.len() || *end_idx >= self.atoms.len() {
                 continue; // Skip invalid bonds
             }
@@ -724,7 +741,7 @@ impl<'a> SMILESParser<'a> {
             self.bonds.push((*start_idx, *end_idx, bond_order));
         }
 
-        for (atom_index, hydrogen_count) in self.hydrogens.iter() {
+        for (atom_index, hydrogen_count) in std::mem::take(&mut self.hydrogens).iter() {
             for _ in 0..*hydrogen_count {
                 let hydrogen_index = self.atoms.len();
                 self.atoms.push(Atom::new(1)); // Hydrogen
@@ -733,7 +750,7 @@ impl<'a> SMILESParser<'a> {
             }
         }
 
-        for bond in self.bonds.iter_mut() {
+        for bond in std::mem::take(&mut self.bonds).iter() {
             let atom1_index = bond.0;
             let atom2_index = bond.1;
             // A bond to an atom that was never read cannot be repaired, and
@@ -759,6 +776,18 @@ impl<'a> SMILESParser<'a> {
             }
             if self.atoms[atom2_index].bonds().len() >= BOND_CAPACITY {
                 return Err(SMILESParseError::TooManyBonds(atom2_index));
+            }
+            // Only a ring closure can join two atoms already joined, as in
+            // `C1C1`. That is not a double bond, and a stereocentre on such a
+            // pair has a neighbour twice.
+            if self.atoms[atom1_index]
+                .bonds()
+                .iter()
+                .any(|existing| existing.target() == atom2_index)
+            {
+                return Err(SMILESParseError::Syntax(format!(
+                    "atoms {atom1_index} and {atom2_index} are bonded twice"
+                )));
             }
 
             let atom1 = &mut self.atoms[bond.0];
@@ -885,6 +914,12 @@ impl<'a> SMILESParser<'a> {
         } else {
             let previous_atom = self.current_atom_index - 1;
             let current_atom = self.current_atom_index;
+            // The first atom of a fragment whose predecessor is still parsed
+            // with it -- a ring open across the `.` -- is not bonded to it.
+            if previous_atom < self.fragment_start {
+                self.last_bond_type = None;
+                return Ok(());
+            }
 
             let bond_order = if let (Some(prev_atom), Some(curr_atom)) =
                 (self.atoms.get(previous_atom), self.atoms.get(current_atom))
@@ -1047,6 +1082,21 @@ impl<'a> SMILESParser<'a> {
             }
             (Some(_), None) => {
                 entry.1 = Some(self.current_atom_index);
+                // Both ends may name the bond, but not two different ones:
+                // `C=1CC#1` is no molecule. Directional marks are exempt, as
+                // the two ends of one bond read them in opposite directions.
+                let directional = |order: Option<BondOrder>| {
+                    matches!(order, Some(BondOrder::Up | BondOrder::Down))
+                };
+                if let (Some(opening), Some(closing)) = (entry.2, self.last_bond_type)
+                    && opening != closing
+                    && !directional(entry.2)
+                    && !directional(self.last_bond_type)
+                {
+                    return Err(SMILESParseError::Syntax(format!(
+                        "ring closure {ring} is written as {opening} at one end and {closing} at the other"
+                    )));
+                }
                 // A closing end with no symbol of its own says nothing, and must
                 // not erase what the opening end said.
                 if self.last_bond_type.is_some() {
@@ -2426,6 +2476,11 @@ pub trait ToSMILES: Molecule {
     /// let smiles = molecule.to_smiles();
     /// assert_eq!(smiles, "c1ccccc1");
     /// ```
+    /// Writes the tree rooted at `node`: each atom by [`Self::write_atom`],
+    /// every child but the last as a parenthesised branch.
+    ///
+    /// The walk keeps its own stack rather than recursing, so a chain of any
+    /// length is written without running off the thread's stack.
     fn construct_smiles(
         &self,
         smiles: &mut String,
@@ -2434,6 +2489,50 @@ pub trait ToSMILES: Molecule {
         directional_marks: &DirectionalMarks,
         allene_orders: &IntMap<usize, Vec<usize>>,
     ) {
+        enum Step<'a> {
+            Atom(&'a Node),
+            Text(char),
+        }
+        let mut steps = vec![Step::Atom(node)];
+        while let Some(step) = steps.pop() {
+            let node = match step {
+                Step::Text(text) => {
+                    smiles.push(text);
+                    continue;
+                }
+                Step::Atom(node) => node,
+            };
+            if !self.write_atom(
+                smiles,
+                node,
+                ring_closures,
+                directional_marks,
+                allene_orders,
+            ) {
+                continue;
+            }
+            let Some((last, branches)) = node.children().split_last() else {
+                continue;
+            };
+            steps.push(Step::Atom(last));
+            for branch in branches.iter().rev() {
+                steps.push(Step::Text(')'));
+                steps.push(Step::Atom(branch));
+                steps.push(Step::Text('('));
+            }
+        }
+    }
+
+    /// Writes one atom of the tree with the bond into it and its ring-closure
+    /// labels, and says whether its children are to be written after it.
+    fn write_atom(
+        &self,
+        smiles: &mut String,
+        node: &Node,
+        ring_closures: &IntMap<usize, Vec<(usize, usize, BondOrder)>>,
+        directional_marks: &DirectionalMarks,
+        allene_orders: &IntMap<usize, Vec<usize>>,
+    ) -> bool {
         let is_current_bond_aromatic = node.bond_type() == BondOrder::Aromatic;
 
         // A directional mark is written even on an aromatic bond. A double bond
@@ -2507,40 +2606,7 @@ pub trait ToSMILES: Molecule {
         let folds_into_neighbour = self.hydrogen_folds_into_neighbour(node.index());
 
         if folds_into_neighbour {
-            if node.children().len() == 1 {
-                self.construct_smiles(
-                    smiles,
-                    &node.children()[0],
-                    ring_closures,
-                    directional_marks,
-                    allene_orders,
-                );
-            } else {
-                let length = node.children().len();
-                for (index, child) in node.children().iter().enumerate() {
-                    if length - 1 == index {
-                        // The terminal child does not need braces.
-                        self.construct_smiles(
-                            smiles,
-                            child,
-                            ring_closures,
-                            directional_marks,
-                            allene_orders,
-                        );
-                        continue;
-                    }
-                    smiles.push('(');
-                    self.construct_smiles(
-                        smiles,
-                        child,
-                        ring_closures,
-                        directional_marks,
-                        allene_orders,
-                    );
-                    smiles.push(')');
-                }
-            }
-            return;
+            return true;
         }
 
         // Get atomic symbol. The wildcard atom has no element and so no entry
@@ -2549,7 +2615,7 @@ pub trait ToSMILES: Molecule {
             WILDCARD_SYMBOL
         } else {
             let Some(symbol) = atomic_number.atomic_symbol() else {
-                return;
+                return false;
             };
             symbol
         };
@@ -2779,39 +2845,7 @@ pub trait ToSMILES: Molecule {
             }
         }
 
-        if node.children().len() == 1 {
-            self.construct_smiles(
-                smiles,
-                &node.children()[0],
-                ring_closures,
-                directional_marks,
-                allene_orders,
-            );
-        } else {
-            let length = node.children().len();
-            for (index, child) in node.children().iter().enumerate() {
-                if length - 1 == index {
-                    // The terminal child does not need braces.
-                    self.construct_smiles(
-                        smiles,
-                        child,
-                        ring_closures,
-                        directional_marks,
-                        allene_orders,
-                    );
-                    continue;
-                }
-                smiles.push('(');
-                self.construct_smiles(
-                    smiles,
-                    child,
-                    ring_closures,
-                    directional_marks,
-                    allene_orders,
-                );
-                smiles.push(')');
-            }
-        }
+        true
     }
 
     /// The order in which a single node's neighbors appear in the emitted SMILES:
@@ -3271,11 +3305,11 @@ mod tests {
 
     #[test]
     fn an_atom_given_more_bonds_than_it_can_hold_fails_the_parse() {
-        // Ring-closure labels reused across a `.` pile onto whichever atom is
-        // current. The bond list is a fixed-capacity inline array, so this used
-        // to abort the process inside `tinyvec` instead of failing the parse.
+        // Ring closures across `.` can pile more bonds on one atom than its
+        // fixed-capacity inline bond list holds; this used to abort the
+        // process inside `tinyvec` instead of failing the parse.
         assert!(matches!(
-            MolecularGraph::from_smiles("c1cc2ccc3ccc4ccc5ccc1[nH]2.[nH]3.[nH]4.[nH]5"),
+            MolecularGraph::from_smiles("C1234567890%11.C1.C2.C3.C4.C5.C6.C7.C8.C9.C0.C%11"),
             Err(SMILESParseError::TooManyBonds(_))
         ));
     }

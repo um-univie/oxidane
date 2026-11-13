@@ -227,7 +227,7 @@ fn parse_property_line(line: &str) -> Option<PropertyLine> {
     let kind = tokens.next()?;
     let count: usize = tokens.next()?.parse().ok()?;
 
-    let mut pairs = Vec::with_capacity(count);
+    let mut pairs = Vec::new();
     for _ in 0..count {
         let (Some(atom), Some(value)) = (tokens.next(), tokens.next()) else {
             break;

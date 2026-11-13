@@ -74,10 +74,13 @@ impl<'a> NeighborGrid<'a> {
     }
 }
 
-/// The cell holding `position`. Coordinates that are NaN or too large for an
-/// `i64` saturate, which only puts such atoms in a shared edge cell.
+/// The cell holding `position`. Coordinates that are NaN or too large clamp
+/// into a shared edge cell, far enough from `i64`'s ends that the neighbouring
+/// cells' indices cannot overflow.
 fn cell_of(position: &Vector3D, inverse_cell_size: f64) -> [i64; 3] {
-    let bin = |coordinate: f64| (coordinate * inverse_cell_size).floor() as i64;
+    const EDGE: i64 = 1 << 62;
+    let bin =
+        |coordinate: f64| ((coordinate * inverse_cell_size).floor() as i64).clamp(-EDGE, EDGE);
     [bin(position.x), bin(position.y), bin(position.z)]
 }
 

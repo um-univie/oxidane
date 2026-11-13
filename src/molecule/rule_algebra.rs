@@ -14,6 +14,7 @@
 //! Atoms are identified by map index throughout, so a graph here is a set of
 //! map indices with labels and the bonds between them.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -144,7 +145,18 @@ pub enum ExactRuleError {
     Conditions,
     /// The rule a construction produced is not a valid one.
     Rule(ReactionError),
+    /// Enumerating the overlaps of the two rules took more than
+    /// [`MAX_OVERLAP_STEPS`] steps. The enumeration is exponential in the
+    /// size of the rules, and rules this large are refused rather than left
+    /// to run for hours.
+    TooManyOverlaps,
 }
+
+/// How many partial overlaps [`ExactRule::compose`] and
+/// [`ExactRule::critical_pairs`] may try before giving up with
+/// [`ExactRuleError::TooManyOverlaps`]. Composing a six-ring rule with its
+/// inverse takes about 19,000 and a second; the limit allows seven times that.
+pub const MAX_OVERLAP_STEPS: usize = 1 << 17;
 
 impl std::fmt::Display for ExactRuleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -157,6 +169,9 @@ impl std::fmt::Display for ExactRuleError {
                 write!(f, "Application conditions have no exact form")
             }
             ExactRuleError::Rule(error) => write!(f, "{error}"),
+            ExactRuleError::TooManyOverlaps => {
+                write!(f, "More than {MAX_OVERLAP_STEPS} overlaps to try")
+            }
         }
     }
 }
@@ -367,14 +382,28 @@ impl ExactRule {
     /// which then becomes part of the composite's L. Rules equal up to
     /// renumbering are returned once. The enumeration is exponential in the
     /// size of the rules, as overlap enumeration is.
-    pub fn compose(&self, then: &ExactRule) -> Vec<ExactRule> {
+    ///
+    /// # Errors
+    ///
+    /// [`ExactRuleError::TooManyOverlaps`] past [`MAX_OVERLAP_STEPS`].
+    pub fn compose(&self, then: &ExactRule) -> Result<Vec<ExactRule>, ExactRuleError> {
         let right: Vec<(usize, Label)> = self.right.atoms.iter().map(|(&i, &l)| (i, l)).collect();
         let left = heavy_first(&then.left);
         let mut twins = Default::default();
         let mut found = Vec::new();
         let mut seen = BTreeSet::new();
         let mut overlap = BTreeMap::new();
-        let walk = Walk::new(self, &self.right, then, &left, &right, false, &mut twins);
+        let budget = Cell::new(MAX_OVERLAP_STEPS);
+        let walk = Walk::new(
+            self,
+            &self.right,
+            then,
+            &left,
+            &right,
+            false,
+            &mut twins,
+            &budget,
+        );
         self.overlaps_into(&walk, 0, &mut overlap, &mut |overlap| {
             if let Some(rule) = self.concurrent(then, overlap) {
                 let (key, canonical) = rule.canonical();
@@ -383,7 +412,10 @@ impl ExactRule {
                 }
             }
         });
-        found
+        if budget.get() == 0 {
+            return Err(ExactRuleError::TooManyOverlaps);
+        }
+        Ok(found)
     }
 
     /// Walks every partial injective map from `then`'s L atoms into the
@@ -403,7 +435,12 @@ impl ExactRule {
             glue,
             target_twin,
             left_twin,
+            budget,
         } = *walk;
+        match budget.get() {
+            0 => return,
+            steps => budget.set(steps - 1),
+        }
         if !self.fits(walk, position, overlap) {
             return;
         }
@@ -581,14 +618,21 @@ impl ExactRule {
     /// rules apply to it, and reported if at least one of them no longer
     /// applies after the other has — the two are then in conflict, and which
     /// is applied first matters.
-    pub fn critical_pairs(&self, other: &ExactRule) -> Vec<CriticalPair> {
+    ///
+    /// # Errors
+    ///
+    /// [`ExactRuleError::TooManyOverlaps`] past [`MAX_OVERLAP_STEPS`].
+    pub fn critical_pairs(&self, other: &ExactRule) -> Result<Vec<CriticalPair>, ExactRuleError> {
         let host: Vec<(usize, Label)> = self.left.atoms.iter().map(|(&i, &l)| (i, l)).collect();
         let left = heavy_first(&other.left);
         let mut twins = Default::default();
         let mut found = Vec::new();
         let mut seen = BTreeSet::new();
         let mut overlap = BTreeMap::new();
-        let walk = Walk::new(self, &self.left, other, &left, &host, true, &mut twins);
+        let budget = Cell::new(MAX_OVERLAP_STEPS);
+        let walk = Walk::new(
+            self, &self.left, other, &left, &host, true, &mut twins, &budget,
+        );
         self.overlaps_into(&walk, 0, &mut overlap, &mut |overlap| {
             if let Some(pair) = self.critical_pair(other, overlap) {
                 let key = pair_key(&pair, self, overlap);
@@ -597,7 +641,10 @@ impl ExactRule {
                 }
             }
         });
-        found
+        if budget.get() == 0 {
+            return Err(ExactRuleError::TooManyOverlaps);
+        }
+        Ok(found)
     }
 
     fn critical_pair(
@@ -726,6 +773,8 @@ struct Walk<'a> {
     /// For each atom of `left`, the position of the last earlier atom it is a
     /// twin of.
     left_twin: &'a [Option<usize>],
+    /// Steps left before the walk gives up.
+    budget: &'a Cell<usize>,
 }
 
 impl<'a> Walk<'a> {
@@ -737,6 +786,7 @@ impl<'a> Walk<'a> {
         targets: &'a [(usize, Label)],
         glue: bool,
         twins: &'a mut (Vec<usize>, Vec<Option<usize>>),
+        budget: &'a Cell<usize>,
     ) -> Self {
         twins.0 = (0..targets.len())
             .map(|t| {
@@ -756,6 +806,7 @@ impl<'a> Walk<'a> {
             glue,
             target_twin: &twins.0,
             left_twin: &twins.1,
+            budget,
         }
     }
 }
@@ -996,7 +1047,7 @@ impl ReactionSmarts {
     /// ```
     pub fn compose(&self, then: &ReactionSmarts) -> Result<Vec<ReactionSmarts>, ExactRuleError> {
         self.to_exact()?
-            .compose(&then.to_exact()?)
+            .compose(&then.to_exact()?)?
             .iter()
             .map(|rule| rule.to_reaction().map_err(ExactRuleError::from))
             .collect()
@@ -1008,6 +1059,6 @@ impl ReactionSmarts {
         &self,
         other: &ReactionSmarts,
     ) -> Result<Vec<CriticalPair>, ExactRuleError> {
-        Ok(self.to_exact()?.critical_pairs(&other.to_exact()?))
+        self.to_exact()?.critical_pairs(&other.to_exact()?)
     }
 }

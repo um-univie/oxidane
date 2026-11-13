@@ -111,8 +111,8 @@ impl Molecule3D {
     }
     /// Loads molecules from an XYZ format file.
     ///
-    /// # Panics
-    /// Panics if the file cannot be opened.
+    /// # Errors
+    /// [`XYZParserError::IOError`] if the file cannot be opened or read.
     ///
     /// # Examples
     /// ```
@@ -122,7 +122,7 @@ impl Molecule3D {
     /// assert_eq!(molecules[0].atomic_numbers.len(), 8);
     /// ```
     pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<Molecule3D>, XYZParserError> {
-        let file = File::open(filepath).expect("Could not open file");
+        let file = File::open(filepath).map_err(|_| XYZParserError::IOError)?;
         let reader = io::BufReader::new(file);
         let mut atoms = Vec::new();
         let mut molecules = Vec::new();

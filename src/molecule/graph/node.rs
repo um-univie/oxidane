@@ -38,3 +38,14 @@ impl Node {
         self.parent
     }
 }
+
+/// Drops the tree with a stack of its own: the derived drop recurses once per
+/// level, and a SMILES tree of a long chain is as deep as the chain is long.
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.children);
+        while let Some(mut node) = pending.pop() {
+            pending.append(&mut node.children);
+        }
+    }
+}

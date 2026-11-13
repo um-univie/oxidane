@@ -92,6 +92,9 @@ impl From<ExactRuleError> for GmlRuleError {
                 GmlRuleError::NotExpressible { index, what }
             }
             ExactRuleError::Rule(error) => GmlRuleError::Rule(error),
+            too_many @ ExactRuleError::TooManyOverlaps => {
+                GmlRuleError::Unsupported(too_many.to_string())
+            }
         }
     }
 }
@@ -104,17 +107,27 @@ enum Value {
     List(Vec<(String, Value)>),
 }
 
+/// How deep lists may nest. A rule needs three levels; the limit keeps a
+/// hostile input from running the recursion off the stack.
+const MAX_DEPTH: usize = 64;
+
 /// Reads `key value` pairs until the input or the enclosing list ends.
 fn parse_list(
     tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
+    depth: usize,
 ) -> Result<Vec<(String, Value)>, GmlRuleError> {
+    if depth > MAX_DEPTH {
+        return Err(GmlRuleError::Syntax(format!(
+            "lists nested deeper than {MAX_DEPTH}"
+        )));
+    }
     let mut entries = Vec::new();
     while let Some(key) = tokens.next() {
         if key == "]" {
             return Ok(entries);
         }
         let value = match tokens.next().as_deref() {
-            Some("[") => Value::List(parse_list(tokens)?),
+            Some("[") => Value::List(parse_list(tokens, depth + 1)?),
             Some(text) if text.starts_with('"') => Value::Text(text.trim_matches('"').to_string()),
             Some(number) => Value::Integer(
                 number
@@ -185,16 +198,18 @@ fn parse_label(text: &str) -> Result<Label, GmlRuleError> {
     let charge = if charge_text.is_empty() {
         0
     } else {
-        let (sign, magnitude) = if charge_text.ends_with(['+', '-']) {
-            let (magnitude, sign) = charge_text.split_at(charge_text.len() - 1);
-            (sign, magnitude)
+        let (sign, magnitude) = if let Some(magnitude) = charge_text.strip_suffix(['+', '-']) {
+            (&charge_text[magnitude.len()..], magnitude)
         } else {
-            charge_text.split_at(1)
+            let sign = charge_text.chars().next().map_or(0, char::len_utf8);
+            (&charge_text[..sign], &charge_text[sign..])
         };
         let magnitude: i8 = if magnitude.is_empty() {
             1
-        } else {
+        } else if magnitude.bytes().all(|byte| byte.is_ascii_digit()) {
             magnitude.parse().map_err(|_| unsupported())?
+        } else {
+            return Err(unsupported());
         };
         match sign {
             "+" => magnitude,
@@ -311,7 +326,7 @@ impl ExactRule {
     /// a SMARTS map index of 0 means "unmapped".
     pub fn from_gml(gml: &str) -> Result<Self, GmlRuleError> {
         let mut tokens = tokenize(gml)?.into_iter().peekable();
-        let entries = parse_list(&mut tokens)?;
+        let entries = parse_list(&mut tokens, 0)?;
         let rule = match entries.as_slice() {
             [(key, Value::List(rule))] if key == "rule" => rule,
             _ => {

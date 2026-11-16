@@ -1,29 +1,30 @@
 # Oxidane Python bindings
 
-Canonical SMILES, tautomer keys and canonical tautomers for millions of
-molecules, plus molecules, SMARTS queries, reactions and SVG display in
-Jupyter. The package is called `oxidane`; it needs nothing but Python 3.9 or
-newer.
+The `oxidane` package brings the Rust library to Python. It computes
+canonical SMILES, tautomer keys and canonical tautomers at the scale of
+millions of molecules, and provides molecule objects, SMARTS queries,
+reactions and SVG rendering in Jupyter. The only requirement is Python 3.9 or
+later.
 
-## Install
+## Installation
 
-From PyPI, with prebuilt wheels for Linux x86-64 and ARM64 (glibc or musl),
-macOS Intel and Apple silicon, and Windows x64 and ARM64, for any Python from
-3.9 on:
+Prebuilt wheels are published on PyPI for Linux x86-64 and ARM64 (glibc and
+musl), macOS (Intel and Apple silicon) and Windows (x64 and ARM64):
 
 ```sh
 uv venv && source .venv/bin/activate
 uv pip install oxidane                       # or: pip install oxidane
 ```
 
-Every `v*` tag builds these wheels and the source distribution in CI and
-uploads them to PyPI. Wheels for an untagged commit come from the same
-workflow: on the repository's Actions tab, open "Build the Python wheels",
-start it with "Run workflow", download `oxidane-python-wheels`, and run
+Each `v*` tag builds the wheels and the source distribution in CI and
+uploads them to PyPI. Wheels for an untagged commit can be produced by the
+same workflow: on the repository's Actions tab, run "Build the Python wheels",
+download the `oxidane-python-wheels` artifact, and install it with
 `uv pip install --no-index --find-links <unpacked folder> oxidane`.
 
-From the repository, on any platform, which builds the native module and so
-needs Rust (`curl https://sh.rustup.rs -sSf | sh`; compiling takes a few minutes):
+Installing from the repository compiles the native module and therefore
+requires a Rust toolchain (`curl https://sh.rustup.rs -sSf | sh`); the build
+takes a few minutes:
 
 ```sh
 uv pip install "oxidane @ git+https://github.com/um-univie/oxidane#subdirectory=bindings/python"
@@ -31,14 +32,15 @@ uv pip install ./bindings/python             # or from a clone, at its root
 uv tool install ./bindings/python            # only the oxidane-normalize command, on PATH
 ```
 
-`./bindings/python[notebook]` adds IPython and ipykernel for the Jupyter
-display. To build a wheel to hand on, see [Build and verification](#build-and-verification).
+The `notebook` extra (`./bindings/python[notebook]`) installs IPython and
+ipykernel for Jupyter rendering. Building redistributable wheels is described
+under [Build and verification](#build-and-verification).
 
-## Normalize a SMILES file or database
+## Normalizing files and databases
 
-The `oxidane-normalize` command (also `python -m oxidane`) appends three
-columns to every row of a CSV, TSV or SMILES file, on every core, streaming, so
-memory stays small however large the file is:
+The `oxidane-normalize` command (equivalently `python -m oxidane`) appends
+three columns to every row of a CSV, TSV or SMILES file. Input is streamed and
+processed on all cores, so memory use stays constant regardless of file size:
 
 ```sh
 oxidane-normalize molecules.smi molecules.tsv                 # SMILES in the first column
@@ -48,37 +50,37 @@ sqlite3 -tabs compounds.db "SELECT id, smiles FROM compounds" | oxidane-normaliz
 oxidane-normalize --help
 ```
 
-The three results are:
+The three output columns are:
 
-| column | what it is | use it for |
+| column | content | intended use |
 |---|---|---|
-| `canonical_smiles` | the input as canonical SMILES | exact duplicates, one spelling per structure |
-| `tautomer_key` | an identifier shared by every tautomer of a compound, and every way its protons can sit (zwitterions, salts) | grouping and joining; not a structure |
-| `canonical_tautomer` | the one tautomer every member of the class normalizes to, as canonical SMILES | the structure to store or compute on |
+| `canonical_smiles` | the input as canonical SMILES | exact deduplication |
+| `tautomer_key` | an identifier shared by all tautomers and protonation arrangements (zwitterions, salts) of a compound | grouping and joining; not a structure |
+| `canonical_tautomer` | the single tautomer to which every member of the class normalizes, as canonical SMILES | storage and downstream computation |
 
-Nothing else is changed: counterions, charges that no tautomer removes,
-isotopes and stereochemistry stay as written, and components of a salt are
-sorted, so `[Na+].CC([O-])=O` and `CC(=O)[O-].[Na+]` come out the same. If the
-database should hold parent compounds, add `--parent` (see below).
+No other changes are made. Counterions, charges that no tautomer removes,
+isotopes and stereochemistry are preserved, and the components of a salt are
+sorted, so `[Na+].CC([O-])=O` and `CC(=O)[O-].[Na+]` give identical output. To
+store parent compounds instead, add `--parent` (see below).
 
 ### Parent compounds
 
-For a spectral library, the structure to store is the neutral molecule M whose
-ion was measured -- the M of `[M+H]+` or `[M+Na]+` -- not the salt, the
-zwitterion or the cation a record happened to deposit. `--parent` computes
-every column on that parent compound instead of the SMILES as written, and the
-extra column `parent` writes the parent itself:
+In a spectral library, the structure of interest is the neutral molecule M
+whose ion was measured (the M of `[M+H]+` or `[M+Na]+`), not the salt,
+zwitterion or cation that happened to be deposited. With `--parent`, every
+column is computed on this parent compound rather than on the SMILES as
+written, and an additional `parent` column contains the parent itself:
 
 ```sh
 oxidane-normalize library.csv out.csv -s smiles --parent -c parent,canonical_tautomer
 ```
 
-In Python the same step is `ox.parent_compound`, which takes one SMILES or a
-column like the other functions:
+The Python equivalent is `ox.parent_compound`, which, like the other
+functions, accepts a single SMILES or a column:
 
 ```python
 ox.parent_compound("CC[NH3+].[Cl-]")             # 'NCC'
-ox.parent_compound("CC(=O)O[Na]")                # 'OC(=O)C', sodium drawn as a bond
+ox.parent_compound("CC(=O)O[Na]")                # 'OC(=O)C', covalently bound sodium
 ox.parent_compound("[NH3+]CC([O-])=O")           # 'OC(=O)CN', glycine
 ox.parent_compound("C[N+](C)(C)CC(=O)O")         # 'O=C([O-])C[N+](C)(C)C', betaine
 ox.parent_compound("C[S+](C)[O-]")               # 'S(=O)(C)C'
@@ -86,47 +88,52 @@ ox.parent_compound("[O-]c1cccc[n+]1C")           # 'O=c1n(cccc1)C', the pyridone
 ox.parent_compound("CCCO.c1ccccc1N")             # 'Nc1ccccc1.OCCC', nothing guessed
 ```
 
-The parent is built in this order:
+The parent is derived in four steps:
 
-1. Bonds from Li, Na, K, Rb, Cs, Be, Mg, Ca, Sr or Ba to N, O, S, Se or a
-   halogen are broken; the metal leaves as its cation. `disconnect_metals=False`
-   skips this.
-2. Each component becomes its canonical tautomer, so `[S+][O-]` is `S=O` and a
-   pyridone drawn as its betaine is the pyridone. Two writings that share a
-   tautomer key give one parent.
-3. Charges a proton can take away are taken away: a protonated amine or
-   pyridine, a carboxylate, a protonated N-oxide or nitro group. A charge no
-   proton removes -- a quaternary ammonium's, a flavylium's -- is balanced by
-   the strongest acid in the molecule (sulfonic, then phosphoric, then
-   carboxylic), so carnitine and the betaines are zwitterions, observed as
-   `[M+H]+`, and choline, with no acid, stays a cation, observed as `[M]+`. A
-   phenol, an alcohol or an NH is never taken for an acid, so anthocyanins and
-   cationic dyes stay cations, and a zwitterion that is already neutral -- a
-   phenolate betaine, resazurin -- is never given a charge. Charge pairs that
-   are how a group is written (nitro, N-oxide, azide) are left as they are.
-   `neutralize=False` skips this.
-4. Repeated components are written once, and components without carbon and
-   common counterions and solvents (acetate, trifluoroacetate, citrate,
-   tartrate, mesylate, tosylate, pamoate, stearate, meglumine, ethanol, DMSO,
-   ...) are dropped when anything else is left. Nothing else is guessed: two
-   compounds, neither a known counterion, are both kept, so a parent with a
-   `.` in it is a record to look at. `strip_salts=False` skips this.
+1. **Metal disconnection.** Bonds from Li, Na, K, Rb, Cs, Be, Mg, Ca, Sr or Ba
+   to N, O, S, Se or a halogen are broken, and the metal is released as its
+   cation. Disable with `disconnect_metals=False`.
+2. **Tautomer normalization.** Each component is replaced by its canonical
+   tautomer, so `[S+][O-]` becomes `S=O` and a pyridone drawn as its betaine
+   becomes the pyridone. Inputs that share a tautomer key yield the same
+   parent.
+3. **Neutralization.** Charges that can be removed by a proton are removed:
+   protonated amines and pyridines, carboxylates, protonated N-oxides and
+   nitro groups. A charge that no proton can remove, such as that of a
+   quaternary ammonium or a flavylium, is balanced by the strongest acid in the
+   molecule (sulfonic, then phosphoric, then carboxylic). Carnitine and the
+   betaines are therefore zwitterions, observed as `[M+H]+`, while choline,
+   which has no acid, remains a cation, observed as `[M]+`. Phenols, alcohols
+   and NH groups are never treated as acids, so anthocyanins and cationic dyes
+   remain cations, and zwitterions that are already neutral, such as phenolate
+   betaines or resazurin, are never charged. Charge-separated notations of
+   groups (nitro, N-oxide, azide) are left unchanged. Disable with
+   `neutralize=False`.
+4. **Salt stripping.** Repeated components are written once, and components
+   without carbon as well as common counterions and solvents (acetate,
+   trifluoroacetate, citrate, tartrate, mesylate, tosylate, pamoate, stearate,
+   meglumine, ethanol, DMSO, ...) are removed as long as another component
+   remains. Nothing beyond this is inferred: if two components remain and
+   neither is a known counterion, both are kept, so a parent containing `.`
+   flags a record for manual review. Disable with `strip_salts=False`.
 
-A transition-metal ion written as its own component (heme as a porphyrin
-dianion and `[Fe+2]`) is the centre of a complex, not a counterion, and such a
-record, like one with no carbon at all, comes back after step 1 only.
-Stereochemistry and isotopes are kept. The parent does not depend on how the
-record was written, and the parent of a parent is itself.
+A transition-metal ion written as a separate component (for example heme as a
+porphyrin dianion with `[Fe+2]`) is the centre of a complex rather than a
+counterion. Such records, like those without any carbon, receive only step 1.
+Stereochemistry and isotopes are preserved throughout. The parent is
+independent of how the input was written, and the operation is idempotent.
 
-A SMILES that does not parse is written back unchanged in the result columns and
-reported on stderr (the first ten, then a count); `--errors none` leaves the
-fields empty instead, `--errors raise` stops. The reader takes any valence a
-SMILES writes, so a typo such as `FF=F` goes through; `--check-valence` treats
-an atom with more bonds than its element allows as unreadable, refusing the
-same strings RDKit does. On 24 cores a file goes at about
-25,000 rows per second with all three columns; a single column is faster.
+SMILES that fail to parse are copied unchanged into the result columns and
+reported on stderr (the first ten individually, then as a count).
+`--errors none` leaves the fields empty instead, and `--errors raise` aborts.
+By default the reader accepts any valence written in the SMILES, so a typo such
+as `FF=F` is processed; `--check-valence` rejects atoms bonded beyond their
+element's allowed valences, matching RDKit's behaviour. On 24 cores, files are
+processed at about 25,000 rows per second with all three columns, and faster
+when fewer columns are requested.
 
-In Python the same three functions take one SMILES or a whole column:
+The same three functions are available in Python and accept a single SMILES or
+an entire column:
 
 ```python
 import oxidane as ox
@@ -139,8 +146,8 @@ df["canonical_tautomer"] = ox.canonical_tautomer(df["smiles"], errors="none")
 duplicates = df[df.duplicated("tautomer_key", keep=False)]  # same compound, other tautomer
 ```
 
-With polars, give the column to the function inside `map_batches`, which also
-works in lazy queries:
+With polars, pass the column to the function inside `map_batches`, which
+also works in lazy queries:
 
 ```python
 import polars as pl
@@ -150,12 +157,14 @@ df = pl.read_parquet("compounds.parquet").with_columns(
                                  return_dtype=pl.String).alias("canonical_tautomer"))
 ```
 
-Each call spreads the whole column over every core. Calling once per row,
-with pandas' `apply` or polars' `map_elements`, runs on one core and is much
-slower. Missing values come back as `None` (pandas) or `null` (polars).
-`threads=8` caps the cores used. The column is copied into memory first,
-which is fine for millions of rows; for larger tables, stream them through
-`oxidane-normalize`. For 100,000 PubChem SMILES, pandas and polars alike:
+Each call distributes the whole column across all cores. Calling the
+functions row by row, through pandas' `apply` or polars' `map_elements`, runs
+on a single core and is considerably slower. Missing values are returned as
+`None` (pandas) or `null` (polars), and `threads=8` limits the number of cores.
+Because the column is first copied into memory, this approach suits tables of
+up to several million rows; larger tables are better streamed through
+`oxidane-normalize`. Timings for 100,000 PubChem SMILES, identical for pandas
+and polars:
 
 | function | one core | 24 cores |
 |---|---|---|
@@ -163,10 +172,11 @@ which is fine for millions of rows; for larger tables, stream them through
 | `tautomer_key` | 9.8 s (98 µs each) | 0.7 s (140,000 a second) |
 | `canonical_tautomer` | 26 s (0.26 ms each) | 2.1 s (47,000 a second) |
 
-For a table in a database, read it in batches of row ids and SMILES, compute,
-and write back; [examples/normalize_sqlite.py](examples/normalize_sqlite.py)
-does this for SQLite in 40 lines (`python normalize_sqlite.py compounds.db
-compounds smiles`), and the loop is the same with any other driver.
+Database tables are best processed in batches: read row ids and SMILES,
+compute, and write the results back.
+[examples/normalize_sqlite.py](examples/normalize_sqlite.py) implements this
+for SQLite in 40 lines (`python normalize_sqlite.py compounds.db compounds
+smiles`); the same loop applies to any other database driver.
 
 ## Canonical SMILES and tautomer keys
 
@@ -190,74 +200,81 @@ ox.process_file("CID-SMILES.gz", "keys.tsv.gz", smiles_column=1, columns=["tauto
 ox.process_file("data.csv", "data_out.csv", smiles_column="smiles")  # header row
 ```
 
-All three take a single SMILES string, which returns a string, or any iterable
-of strings (list, tuple, generator, pandas Series), which returns a list in
-input order. A missing entry (`None`, NaN or `pandas.NA`) gives `None`, so a
-column with gaps goes through as it is, and whitespace around a SMILES is
-ignored. Lists are processed on every core by default, with the GIL
-released; `threads=n` limits that, and `RAYON_NUM_THREADS` sets the default.
-A SMILES that does not parse is given back unchanged and reported on stderr
-with its index (the first ten of a call, then a count); `errors="none"` gives `None` in its place instead, and
-`errors="raise"` raises `ValueError`. `check_valence=True` counts an atom bonded
-past its element's valences (`C(C)(C)(C)(C)C`, `FF=F`) as not parsing; the
-same flag is on `ox.Molecule`. Dot-separated components are handled one at a
-time and sorted, so a salt written either way round gives the same string.
-Timings are in the table above; on one core, a canonical tautomer takes
-about 0.25 ms, against about 20 ms for RDKit's
-`TautomerEnumerator.Canonicalize`.
+Each function accepts either a single SMILES string, returning a string, or
+any iterable of strings (list, tuple, generator, pandas Series), returning a
+list in input order. Missing entries (`None`, NaN or `pandas.NA`) yield
+`None`, so columns with gaps can be passed unchanged; surrounding whitespace
+is ignored. Lists are processed on all cores with the GIL released;
+`threads=n` limits parallelism, and `RAYON_NUM_THREADS` sets the default.
+
+SMILES that fail to parse are returned unchanged and reported on stderr with
+their index (the first ten per call, then as a count). `errors="none"` returns
+`None` instead, and `errors="raise"` raises `ValueError`. With
+`check_valence=True`, atoms bonded beyond their element's valences
+(`C(C)(C)(C)(C)C`, `FF=F`) are treated as parse failures; `ox.Molecule`
+accepts the same flag. Dot-separated components are processed individually and
+sorted, so a salt gives the same output regardless of component order. On a
+single core, a canonical tautomer takes about 0.25 ms, compared with about
+20 ms for RDKit's `TautomerEnumerator.Canonicalize`.
 
 `process_file(input, output)` writes each input row followed by one field per
 entry of `columns` (default: `canonical_smiles`, `tautomer_key`,
-`canonical_tautomer`). It reads `chunk_size` rows (100,000) at a time and
-computes each chunk on every core, so memory stays bounded however large the
-file is; about 25,000 rows per second with all three columns on 24 cores. The
-delimiter follows the extension: `,` for `.csv`, tab for `.tsv`, whitespace for
-`.smi` and anything else (written back as tabs); `delimiter=` overrides it.
-CSV quoting is honoured, a `.gz` suffix on either path compresses that
-side, and `-` stands for standard input or output. `smiles_column` is a 0-based index or, with a header row, a column name;
-`header=True` keeps a header with an index too. The same `errors` modes apply,
-reported with the input line number, and `carbon_endpoints`,
-`ionizable_endpoints`, `threads` and `check_valence` are passed through. It returns
+`canonical_tautomer`). It reads `chunk_size` rows (default 100,000) at a time
+and processes each chunk on all cores, keeping memory bounded regardless of
+file size; throughput is about 25,000 rows per second with all three columns on
+24 cores. The delimiter is inferred from the extension (`,` for `.csv`, tab
+for `.tsv`, whitespace for `.smi` and other extensions, written back as tabs)
+and can be set with `delimiter=`. CSV quoting is honoured, a `.gz` suffix on
+either path enables compression for that side, and `-` denotes standard input
+or output. `smiles_column` is a 0-based index or, if the file has a header
+row, a column name; `header=True` preserves a header when an index is used.
+The `errors` modes apply as above, with failures reported by input line
+number, and `carbon_endpoints`, `ionizable_endpoints`, `threads` and
+`check_valence` are passed through. The function returns
 `{"rows": ..., "unparsed": ...}`.
 
 - `canonical_smiles` is invariant under atom order.
-- `tautomer_key` is equal for every tautomer of a compound: the canonical SMILES
-  of the skeleton with its mobile hydrogens and bond orders erased, followed
-  by `/`-separated fields saying where they can go. A molecule with nothing
-  mobile keys to its canonical SMILES. Treat the key as an identifier; it is
-  not a structure to read back.
-- `canonical_tautomer` is a real structure: the one tautomer every member of
-  the class normalizes to, as canonical SMILES. It has the same key as the
-  input. Of the forms in a class it takes the one with the fewest charges,
-  then the most aromatic bonds, then the carbonyl over the enol; nitro groups
-  and nitriles stay nitro groups and nitriles, and a cation stays on nitrogen
-  rather than moving to an ether or ester oxygen.
+- `tautomer_key` is identical for all tautomers of a compound. It consists of
+  the canonical SMILES of the skeleton with mobile hydrogens and bond orders
+  removed, followed by `/`-separated fields describing where they may be
+  placed. A molecule without mobile hydrogens keys to its canonical SMILES.
+  The key is an identifier and is not meant to be parsed back into a
+  structure.
+- `canonical_tautomer` is a concrete structure: the tautomer to which every
+  member of the class normalizes, written as canonical SMILES, with the same
+  key as the input. Among the forms of a class it selects the one with the
+  fewest charges, then the most aromatic bonds, then the keto over the enol
+  form. Nitro groups and nitriles are preserved, and cationic charges remain
+  on nitrogen rather than moving to ether or ester oxygens.
 
-`tautomer_key` only ever *moves* hydrogens, so the formula and net charge
-of the record stay as written, but it moves them anywhere a proton can go:
-between heteroatoms (N, O, S, Se, Te) as in a tautomer, from an acid to a base
-in the same molecule, and from one part of a salt to another. So a zwitterion
-and its neutral form share a key, and so do `CN.Cl` and `C[NH3+].[Cl-]`, while
-acetate and acetic acid do not (that would add a proton), and nor do
-`[CH3-]` and methane. Options:
+`tautomer_key` only relocates hydrogens, so the molecular formula and net
+charge are preserved, but it relocates them wherever a proton can move:
+between heteroatoms (N, O, S, Se, Te) as in classical tautomerism, from an
+acid to a base within a molecule, and between the components of a salt.
+Consequently, a zwitterion and its neutral form share a key, as do `CN.Cl` and
+`C[NH3+].[Cl-]`, whereas acetate and acetic acid do not (this would require
+adding a proton), nor do `[CH3-]` and methane. The following options adjust
+this behaviour:
 
-- `charge_reduced=True` also counts protons added or removed as no change, at
-  the same sites: acetic acid and acetate, an amine and its ammonium ion. Like
-  comparing InChIKeys without the protonation letter. Charges no proton can
-  change, such as a quaternary ammonium's or `[Na+]`, still count.
-- `ionizable_endpoints=False` gives the narrower key: heteroatom tautomers
-  only, each component on its own, as the key was before.
-- `carbon_endpoints=True` also merges keto and enol forms, but is
-  experimental: it lets every carbon exchange hydrogens, including those of
-  alkyl groups, so it merges compounds that are not tautomers, and about a
-  third of a PubChem sample comes back with an aromatic ring dearomatized.
+- `charge_reduced=True` additionally treats the gain or loss of protons at the
+  same sites as equivalent, so acetic acid and acetate, or an amine and its
+  ammonium ion, share a key, much like comparing InChIKeys without
+  the protonation flag. Charges that no proton can change, such as those of
+  quaternary ammonium ions or `[Na+]`, are still distinguished.
+- `ionizable_endpoints=False` restores the narrower key, limited to heteroatom
+  tautomerism within each component.
+- `carbon_endpoints=True` additionally merges keto and enol forms. This option
+  is experimental: it allows every carbon, including those of alkyl groups, to
+  exchange hydrogens, which merges compounds that are not tautomers and
+  dearomatizes an aromatic ring in about a third of a PubChem sample.
 
-Keys made with options start with `p/`, `h/`, `c/` and so on, so they cannot be
-confused with default keys. `canonical_tautomer` normalizes heteroatom
-tautomers by default; `ionizable_endpoints=True` there also neutralizes a
-zwitterion by moving its proton. `Molecule.tautomer_key()` and `Molecule.canonical_tautomer()`
-give the same answers for a molecule already built, as
-`Molecule.to_canonical_smiles()` does for `canonical_smiles`.
+Keys computed with non-default options carry a prefix (`p/`, `h/`, `c/`, ...)
+and therefore cannot be confused with default keys. `canonical_tautomer`
+normalizes heteroatom tautomers by default; with `ionizable_endpoints=True` it
+also neutralizes zwitterions by moving the proton. For an existing molecule,
+`Molecule.tautomer_key()`, `Molecule.canonical_tautomer()` and
+`Molecule.to_canonical_smiles()` return the same results as the corresponding
+functions.
 
 ## Molecules and SMARTS
 
@@ -271,15 +288,16 @@ assert ethanol.contains(alcohol)
 assert not Molecule("CC(=O)C").contains(alcohol)
 ```
 
-`contains` accepts either a SMARTS string or a reusable `Smarts` object. Invalid
-SMARTS raises `ValueError`; a valid absent pattern returns `False`. Dot-separated
-SMILES retain all components, including counterions.
+`contains` accepts either a SMARTS string or a precompiled `Smarts` object.
+Invalid SMARTS raises `ValueError`, whereas a valid pattern that does not match
+returns `False`. Dot-separated SMILES retain all components, including
+counterions.
 
-The bindings started as the standalone
+The bindings originated as the standalone package
 [`um-univie/molecules-py`](https://github.com/um-univie/molecules-py) (commit
-`0f1eaed5e592d00b131da387600146d733628262`, 2026-02-06, with its SDF/XYZ
-fixtures) and now compile against the Rust library two directories up. The old
-imports remain supported:
+`0f1eaed5e592d00b131da387600146d733628262`, 2026-02-06, including its SDF/XYZ
+fixtures) and are now built against the Rust library in this repository. The
+original imports remain supported:
 
 ```python
 from molecules import PyMolecule, PyMolecule3D, MolParser
@@ -291,13 +309,13 @@ print(mol.to_canonical_smiles())
 ```
 
 `Molecule` and `Molecule3D` are aliases for `PyMolecule` and `PyMolecule3D`.
-`MolParser().parse_file(path)` still reads SDF and XYZ files and returns a list
-of `Molecule3D` objects. Paths may be strings or `pathlib.Path` objects. File I/O
-errors raise `OSError`; malformed counted XYZ frames raise `ValueError` rather
-than being silently skipped. Multiple XYZ frames are kept separate, including
-the original binding's blank-separated atom blocks after the first XYZ frame.
+`MolParser().parse_file(path)` reads SDF and XYZ files and returns a list of
+`Molecule3D` objects; paths may be strings or `pathlib.Path` objects. I/O
+errors raise `OSError`, and malformed XYZ frames raise `ValueError` instead of
+being skipped silently. Multiple XYZ frames are returned separately, including
+the blank-line-separated atom blocks accepted by the original bindings.
 
-## Jupyter display
+## Jupyter rendering
 
 ```python
 from oxidane import Molecule, Reaction, ReactionSmarts
@@ -315,27 +333,29 @@ rule.plot(reactants=[Molecule("CCO")])  # Draw every concrete outcome
 products = rule.apply(Molecule("CCO"))
 ```
 
-`Reaction` is a depiction of supplied participants; it does not assert mass
-balance or chemical validity. `ReactionSmarts` executes the Rust rewrite engine
-and requires explicit atom maps. Each returned product graph represents one
-match and may contain multiple disconnected components. Symmetric matches can
-produce duplicate products, matching the Rust API.
+`Reaction` only depicts the given participants and does not check mass
+balance or chemical validity. `ReactionSmarts` runs the Rust rewriting engine
+and requires explicit atom maps. Each returned product graph corresponds to
+one match and may contain several disconnected components; as in the Rust API,
+symmetric matches can produce duplicate products.
 
-Molecules, 3D molecules, reactions, and rules support `to_svg()`, `plot()` and
+Molecules, 3D molecules, reactions and rules provide `to_svg()`, `plot()` and
 IPython's [`_repr_svg_` protocol](https://ipython.readthedocs.io/en/stable/api/generated/IPython.display.html).
-`plot()` displays once and returns `None`; `to_svg()` returns text and needs no
-IPython installation. Width and height are positive integer pixel dimensions;
-for rule outcomes, height applies to each outcome row. The stored topology of a
-3D molecule is drawn in 2D; plotting does not alter its coordinates or infer new
-bonds. Repeated queries on a 3D molecule can use `to_graph()` once to avoid copies.
+`plot()` displays the image once and returns `None`; `to_svg()` returns the SVG
+text and does not require IPython. Width and height are given in pixels as
+positive integers; for rule outcomes, the height applies to each row. 3D
+molecules are drawn in 2D from their stored topology, without modifying
+coordinates or inferring bonds. For repeated queries on a 3D molecule, convert
+it once with `to_graph()` to avoid repeated copies.
 
-See [the runnable notebook](examples/notebook_display.ipynb).
+A [runnable notebook](examples/notebook_display.ipynb) demonstrates these
+features.
 
 ## Build and verification
 
-The binding has its own Cargo manifest and lockfile, so ordinary root Rust
-builds do not acquire Python dependencies. For an editable development install,
-run inside `bindings/python`:
+The bindings have their own Cargo manifest and lockfile, so Rust builds at
+the repository root do not pull in Python dependencies. For an editable
+development install, run the following inside `bindings/python`:
 
 ```sh
 uv sync --extra notebook
@@ -343,24 +363,25 @@ uv run --with maturin maturin develop --uv --release
 uv run pytest
 ```
 
-A wheel uses Python's stable ABI, so one file serves every Python from 3.9 on.
-From the repository root, this builds one that runs on any x86-64 Linux with
-glibc 2.17 or newer (zig stands in for an old toolchain):
+Wheels target Python's stable ABI, so a single wheel serves Python 3.9 and
+later. The following command, run from the repository root, builds a wheel for
+any x86-64 Linux system with glibc 2.17 or newer, using zig in place of a legacy
+toolchain:
 
 ```sh
 uv run --no-project --with 'maturin>=1.9,<2' --with ziglang maturin build --release \
     --zig --compatibility manylinux2014 --manifest-path bindings/python/Cargo.toml --out dist
 ```
 
-Without `--zig --compatibility manylinux2014` the wheel is for the building
-machine's platform (macOS and Windows included).
+Without `--zig --compatibility manylinux2014`, the wheel targets the build
+machine's platform, including macOS and Windows.
 [`.github/workflows/wheels.yml`](../../.github/workflows/wheels.yml) builds and
-smoke-tests the wheels of every platform when started by hand, on a tag, or on
-a pull request labelled `full-ci`; `scripts/ci-local.sh wheels` cross-builds
-them locally (see [docs/CHECKS.md](../../docs/CHECKS.md)). Restart a Jupyter kernel
-after reinstalling the native module.
+smoke-tests wheels for all platforms when triggered manually, on tags, and on
+pull requests labelled `full-ci`; `scripts/ci-local.sh wheels` cross-builds
+them locally (see [docs/CHECKS.md](../../docs/CHECKS.md)). Restart any running
+Jupyter kernel after reinstalling the native module.
 
-Tests cover the legacy imports and canonicalization methods, batch canonical
-SMILES, tautomer keys and file processing, file parsing,
-SMARTS errors and matching semantics, SVG export, immediate and automatic
-notebook display, and execution through a real Jupyter kernel.
+The test suite covers the legacy imports and canonicalization methods, batch
+canonical SMILES, tautomer keys and file processing, file parsing, SMARTS
+error handling and matching semantics, SVG export, immediate and automatic
+notebook rendering, and execution in a real Jupyter kernel.

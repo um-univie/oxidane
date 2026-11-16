@@ -7,28 +7,30 @@
 
 # oxidane
 
-oxidane is a cheminformatics library written in Rust, with Python bindings.
-You can use it to read SMILES, SMARTS and SDF files, write canonical SMILES,
-deal with tautomers and stereochemistry, search for substructures, run
-reactions, compute fingerprints and descriptors, and generate 3D conformers.
+oxidane is a cheminformatics toolkit for Rust and Python. It covers the
+everyday work of handling small molecules: reading SMILES, SMARTS and SDF,
+writing canonical SMILES, resolving tautomers and stereochemistry,
+substructure search, reactions, fingerprints and descriptors, and 3D
+conformer generation.
 
-It is written entirely in Rust and has no C or C++ dependencies. The name is
-the IUPAC name for water.
+The library is pure Rust with no C or C++ dependencies, which keeps builds
+simple and wheels portable. Its name is the IUPAC name for water.
 
 ## Installation
 
 ### Rust
 
-oxidane is not on crates.io yet, so add it as a git dependency:
+oxidane is not yet published on crates.io. Until it is, add it as a git
+dependency:
 
 ```toml
 [dependencies]
 oxidane = { git = "https://github.com/um-univie/oxidane" }
 ```
 
-The neural-network code is behind the `ml` feature. You only need it if you
-want to train or run models; parsing, descriptors and featurization work
-without it.
+Neural-network support is gated behind the optional `ml` feature and is only
+needed to train or run models. Parsing, descriptors and featurization are
+available without it.
 
 ### Python
 
@@ -36,16 +38,16 @@ without it.
 uv pip install oxidane          # or: pip install oxidane
 ```
 
-PyPI has prebuilt wheels for Linux (x86-64 and ARM64, glibc and musl), macOS
-(Intel and Apple silicon) and Windows (x64 and ARM64), for every Python from
-3.9 on. To build the latest development version from source instead, which
-needs a Rust toolchain:
+Prebuilt wheels are available on PyPI for Linux (x86-64 and ARM64, glibc and
+musl), macOS (Intel and Apple silicon) and Windows (x64 and ARM64), covering
+Python 3.9 and later. The development version can be built from source with a
+Rust toolchain:
 
 ```sh
 uv pip install "oxidane @ git+https://github.com/um-univie/oxidane#subdirectory=bindings/python"
 ```
 
-The main functions work on a single SMILES or on a whole column:
+The core functions accept either a single SMILES string or an entire column:
 
 ```python
 import oxidane as ox
@@ -55,12 +57,13 @@ df["tautomer_key"] = ox.tautomer_key(df["smiles"])
 df["parent"] = ox.parent_compound(df["smiles"])
 ```
 
-There is also a command-line tool, `oxidane-normalize`, that adds these
-columns to a CSV, TSV or SMILES file. See the
-[Python README](https://github.com/um-univie/oxidane/blob/main/bindings/python/README.md) for everything else, including
-molecule objects, SMARTS, reactions and drawing molecules in Jupyter.
+The package also ships a command-line tool, `oxidane-normalize`, which adds
+these columns to CSV, TSV and SMILES files. The
+[Python README](https://github.com/um-univie/oxidane/blob/main/bindings/python/README.md)
+documents the full Python API, including molecule objects, SMARTS, reactions
+and inline rendering in Jupyter.
 
-## A first example
+## Quick start
 
 ```rust
 use oxidane::prelude::*;
@@ -84,45 +87,46 @@ assert_eq!(
 
 ## Features
 
-- **File formats:** SMILES, SDF and MOL (V2000), XYZ, GML and DOT, plus SVG
-  output for quick pictures. Stereo wedges in 2D molfiles are turned into
+- **File formats:** SMILES, SDF/MOL (V2000), XYZ, GML and DOT, with SVG
+  output for depictions. Wedge bonds in 2D molfiles are interpreted as
   stereocentres.
-- **Perception:** aromaticity, implicit hydrogens, rings and all stereo classes
-  in the SMILES spec. R/S and E/Z labels come from a port of RDKit's
-  CIPLabeler.
-- **Canonical SMILES**, including stereochemistry.
-- **Tautomers:** a key that is the same for all tautomers of a compound (so
-  2-pyridone and 2-hydroxypyridine match), and a canonical tautomer.
+- **Perception:** aromaticity, implicit hydrogens, ring systems and every
+  stereo class defined by the SMILES specification. CIP labels (R/S, E/Z) are
+  assigned by a port of RDKit's CIPLabeler.
+- **Canonical SMILES** with full stereochemistry.
+- **Tautomers:** a tautomer-invariant key, under which 2-pyridone and
+  2-hydroxypyridine compare equal, and a canonical tautomer.
 - **Parent compounds** for mass spectrometry libraries: salts and counterions
-  removed, sodium drawn as a bond split off, and protons adjusted to give the
-  neutral molecule.
+  are stripped, metal-bound sodium is disconnected, and the protonation state
+  is adjusted to the neutral molecule.
 - **Substructure search** with CxSMARTS, including recursive SMARTS and
   chirality.
-- **Maximum common substructure**, using either a clique search or McSplit.
-- **Reactions** from reaction SMARTS or MØD's GML rules, applied to single
-  molecules or to sets of them.
+- **Maximum common substructure** via clique search or McSplit.
+- **Reactions** defined as reaction SMARTS or MØD GML rules, applicable to
+  single molecules or to molecule sets.
 - **Fingerprints:** Morgan/ECFP, atom pairs, topological torsions, MACCS keys,
   MHFP and MAP4.
-- **Descriptors:** Crippen logP and molar refractivity, TPSA, H-bond donors and
-  acceptors, rotatable bonds, Bemis-Murcko scaffolds, and shape descriptors
-  (USR, USRCAT) for 3D structures.
-- **3D conformers** with an ETKDG-style distance geometry embedder.
+- **Descriptors:** Crippen logP and molar refractivity, TPSA, hydrogen-bond
+  donors and acceptors, rotatable bonds, Bemis-Murcko scaffolds, and USR/USRCAT
+  shape descriptors for 3D structures.
+- **Conformer generation** with an ETKDG-style distance-geometry embedder.
 - **Force fields:** MMFF94 and UFF, with energies, gradients and minimisation.
-- **Machine learning:** atom and bond features, scaffold splits and batching for
-  graph neural networks, and an optional encoder built on `candle`.
+- **Machine learning:** atom and bond featurisation, scaffold splits and
+  batching for graph neural networks, plus an optional encoder built on
+  `candle`.
 
-Molecules can also be drawn as SVG:
+Molecules can be rendered as SVG:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/readme/molecules.svg" alt="Caffeine, aspirin, (S)-ibuprofen and serotonin, drawn by oxidane" width="100%">
 </p>
 
-## Molecules with and without coordinates
+## Molecular representations
 
-`MolecularGraph` is a molecule without coordinates, which is what you get from
-SMILES. `Molecule3D` is the same thing with atom positions, for example from an
-XYZ file, a 3D SDF or the embedder. Most functionality is written as traits, so
-it works the same on both.
+oxidane has two molecule types. `MolecularGraph` holds connectivity only and
+is what SMILES parsing produces. `Molecule3D` adds atomic coordinates, as read
+from XYZ or 3D SDF files or produced by the embedder. Most functionality is
+defined on shared traits and behaves identically for both.
 
 ```rust
 use oxidane::prelude::*;
@@ -135,7 +139,7 @@ assert_eq!(caffeine.molecular_formula().to_string(), "C8H10N4O2");
 assert!((caffeine.molecular_weight() - 194.19).abs() < 0.01);
 ```
 
-## Reading an SDF file
+## Reading SDF files
 
 ```rust
 use oxidane::prelude::*;
@@ -177,12 +181,12 @@ let products = hydrolysis.apply(&ester);
 assert!(!products.is_empty());
 ```
 
-## Generating molecules with rules
+## Rule-based molecule generation
 
-Reactions can also be used to grow a set of molecules. Here two rules, ester
-and amide formation, are applied to every pair of molecules for two rounds,
-starting from acetic acid, ethanol and glycine. Among the products are the
-glycine peptides:
+Reaction rules can be applied iteratively to expand a set of molecules. The
+example below starts from acetic acid, ethanol and glycine and applies ester
+and amide formation to every pair of molecules for two rounds. The products
+include the glycine oligopeptides:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/readme/peptides.svg" alt="Glycine growing into diglycine and tetraglycine over two rounds" width="100%">
@@ -253,18 +257,18 @@ assert!(energy <= field.energy(&embedded.positions) + 1e-9);
 
 ## Related projects
 
-[`chemistry_consts`](https://crates.io/crates/chemistry_consts) contains the
-periodic table data oxidane uses: masses, isotopes, radii, valences and
-electronegativities.
+[`chemistry_consts`](https://crates.io/crates/chemistry_consts) provides the
+periodic table data used by oxidane: atomic masses, isotopes, radii, valences
+and electronegativities.
 
-## Pictures
+## Figures
 
-All the pictures here are drawn by oxidane itself. The molecule, reaction and
-peptide figures come from `cargo run --example readme_figures`, which applies
-the same rules as the example above.
+Every figure in this README is rendered by oxidane. The molecule, reaction
+and peptide figures are generated by `cargo run --example readme_figures`,
+which applies the same rules as the example above.
 
-The logo is a water molecule, drawn with the H-O-H angle that oxidane's own
-embedder gives. You can regenerate it with `cargo run --example logo`.
+The logo depicts a water molecule at the H-O-H angle produced by oxidane's
+embedder and is generated by `cargo run --example logo`.
 
 ## License
 

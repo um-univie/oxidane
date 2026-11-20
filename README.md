@@ -7,6 +7,11 @@
 
 # oxidane
 
+[![crates.io](https://img.shields.io/crates/v/oxidane.svg)](https://crates.io/crates/oxidane)
+[![docs.rs](https://img.shields.io/docsrs/oxidane)](https://docs.rs/oxidane)
+[![PyPI](https://img.shields.io/pypi/v/oxidane.svg)](https://pypi.org/project/oxidane/)
+[![Tests](https://github.com/um-univie/oxidane/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/um-univie/oxidane/actions/workflows/release.yml)
+
 oxidane is a cheminformatics toolkit for Rust and Python. It covers the
 everyday work of handling small molecules: reading SMILES, SMARTS and SDF,
 writing canonical SMILES, resolving tautomers and stereochemistry,
@@ -20,12 +25,9 @@ simple and wheels portable. Its name is the IUPAC name for water.
 
 ### Rust
 
-oxidane is not yet published on crates.io. Until it is, add it as a git
-dependency:
-
 ```toml
 [dependencies]
-oxidane = { git = "https://github.com/um-univie/oxidane" }
+oxidane = "0.3"
 ```
 
 Neural-network support is gated behind the optional `ml` feature and is only

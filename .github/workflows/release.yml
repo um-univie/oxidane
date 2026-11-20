@@ -1,15 +1,17 @@
 name: Test and package the library
 
-# Linux only on pull requests; macOS and Windows too when run by hand, on a
-# tag, or on a pull request labelled full-ci. scripts/ci-local.sh runs the same
-# checks.
+# Linux only on pull requests and pushes to main; macOS and Windows too when run
+# by hand, on a tag, or on a pull request labelled full-ci. scripts/ci-local.sh
+# runs the same checks.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths-ignore: ['**.md', 'docs/**', 'assets/**', 'LICENSE']
   push:
+    branches: [main]
     tags:
       - 'v*'
+    paths-ignore: ['**.md', 'docs/**', 'assets/**', 'LICENSE']
   workflow_dispatch:
 
 permissions:

@@ -11,9 +11,8 @@
 //! The distinction is invisible for acyclic patterns and decisive for rings
 //! smaller than the pattern path, which is why an induced search passes most
 //! tests and then silently returns nothing for `CCC` in cyclopropane.
-//! `petgraph::algo::subgraph_isomorphisms_iter` is documented as
-//! node-*induced* and offers no monomorphic variant, so the search is written
-//! out here.
+//! The VF2 searches graph libraries usually offer are node-*induced*, so the
+//! search is written out here.
 //!
 //! Everything about what *matches* is left to the caller's closures, so the
 //! same search serves exact structure queries (label equality) and SMARTS

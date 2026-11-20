@@ -902,6 +902,10 @@ fn is_conjugatable_under<M: Molecule + ?Sized>(
                 heavy + hydrogens <= 3
             }
         }
+        // Silicon is never an endpoint, but an aromatic one carries a pi
+        // bond like carbon. Left out, whichever Kekule partner localization
+        // gave it was frozen into the key, and that depends on atom order.
+        14 => heavy + hydrogens <= 3,
         7 | 8 => heavy <= 3,
         15 | 33 | 51 | 16 | 34 | 52 => heavy <= 4,
         _ => false,

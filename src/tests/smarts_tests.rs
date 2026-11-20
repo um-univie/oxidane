@@ -98,8 +98,7 @@ fn an_aliphatic_atom_before_an_aromatic_one_is_two_atoms() {
 ///
 /// `CCC` is a three-atom chain and occurs in cyclopropane six ways, even
 /// though its two ends are bonded there and the pattern says nothing about
-/// that. A node-induced search — which is what petgraph provides, and what
-/// this used to call — rejects all six.
+/// that. A node-induced search rejects all six.
 #[test]
 fn matching_is_monomorphism_not_induced_isomorphism() {
     assert_eq!(count("CCC", "C1CC1"), 6);

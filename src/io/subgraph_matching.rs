@@ -396,9 +396,7 @@ fn total_hydrogens(molecule: &MolecularGraph, atom: usize) -> usize {
 }
 
 /// A SMARTS pattern bound to one molecule, ready to search.
-///
-/// The name is historical: it no longer uses petgraph.
-pub struct PetgraphSMARTSMatcher<'a> {
+pub struct SMARTSMatcher<'a> {
     pattern: &'a CxSMARTSPattern,
     molecule: &'a MolecularGraph,
     ring_info: std::borrow::Cow<'a, RingInfo>,
@@ -414,7 +412,7 @@ pub struct PetgraphSMARTSMatcher<'a> {
     /// per molecule answers it for every atom at once.
     recursive_roots: std::cell::RefCell<HashMap<String, Vec<bool>>>,
     /// Per pattern atom, whether its expression asks about chirality, which
-    /// the search then leaves to [`PetgraphSMARTSMatcher::stereo_matches`].
+    /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
     /// Worked out once here rather than for every candidate atom, where
     /// walking the expression tree was a sixth of a MACCS fingerprint.
     atom_stereo: Vec<bool>,
@@ -443,7 +441,7 @@ fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
     })
 }
 
-impl<'a> PetgraphSMARTSMatcher<'a> {
+impl<'a> SMARTSMatcher<'a> {
     /// Binds `pattern` to `molecule`.
     pub fn new(pattern: &'a CxSMARTSPattern, molecule: &'a MolecularGraph) -> Self {
         Self::build(
@@ -454,7 +452,7 @@ impl<'a> PetgraphSMARTSMatcher<'a> {
         )
     }
 
-    /// [`PetgraphSMARTSMatcher::new`] against an analysis the caller already has.
+    /// [`SMARTSMatcher::new`] against an analysis the caller already has.
     pub fn with_context(
         pattern: &'a CxSMARTSPattern,
         molecule: &'a MolecularGraph,
@@ -497,7 +495,7 @@ impl<'a> PetgraphSMARTSMatcher<'a> {
             // every key built on it into a bit that is always set.
             return vec![false; self.molecule.number_of_atoms()];
         };
-        let inner = PetgraphSMARTSMatcher::build(
+        let inner = SMARTSMatcher::build(
             &pattern,
             self.molecule,
             std::borrow::Cow::Borrowed(&self.ring_info),
@@ -514,9 +512,9 @@ impl<'a> PetgraphSMARTSMatcher<'a> {
     /// Every way the pattern can be laid over the molecule, as
     /// `pattern atom -> molecule atom`.
     ///
-    /// SMARTS matching is subgraph monomorphism; see
-    /// `crate::graph_algorithms::monomorphism` for why that is not what
-    /// petgraph's `subgraph_isomorphisms_iter` provides.
+    /// SMARTS matching is subgraph monomorphism, not the node-induced
+    /// subgraph isomorphism a generic graph library offers; see
+    /// `crate::graph_algorithms::monomorphism`.
     pub fn find_all_matches(&self) -> Vec<HashMap<usize, usize>> {
         let mut matches = Vec::new();
         self.monomorphism().run(&mut |assignment| {
@@ -878,12 +876,12 @@ pub fn find_smarts_matches(
     pattern: &CxSMARTSPattern,
     molecule: &MolecularGraph,
 ) -> Vec<HashMap<usize, usize>> {
-    let matcher = PetgraphSMARTSMatcher::new(pattern, molecule);
+    let matcher = SMARTSMatcher::new(pattern, molecule);
     matcher.find_all_matches()
 }
 
 pub fn smarts_matches(pattern: &CxSMARTSPattern, molecule: &MolecularGraph) -> bool {
-    let matcher = PetgraphSMARTSMatcher::new(pattern, molecule);
+    let matcher = SMARTSMatcher::new(pattern, molecule);
     matcher.has_match()
 }
 
@@ -894,7 +892,7 @@ pub fn find_smarts_matches_with(
     molecule: &MolecularGraph,
     context: &MoleculeMatchContext,
 ) -> Vec<HashMap<usize, usize>> {
-    PetgraphSMARTSMatcher::with_context(pattern, molecule, context).find_all_matches()
+    SMARTSMatcher::with_context(pattern, molecule, context).find_all_matches()
 }
 
 /// [`smarts_matches`] against an analysis the caller already has.
@@ -903,20 +901,7 @@ pub fn smarts_matches_with(
     molecule: &MolecularGraph,
     context: &MoleculeMatchContext,
 ) -> bool {
-    PetgraphSMARTSMatcher::with_context(pattern, molecule, context).has_match()
-}
-
-/// The same as [`find_smarts_matches`]; the name is historical.
-pub fn find_smarts_matches_petgraph(
-    pattern: &CxSMARTSPattern,
-    molecule: &MolecularGraph,
-) -> Vec<HashMap<usize, usize>> {
-    find_smarts_matches(pattern, molecule)
-}
-
-/// The same as [`smarts_matches`]; the name is historical.
-pub fn smarts_matches_petgraph(pattern: &CxSMARTSPattern, molecule: &MolecularGraph) -> bool {
-    smarts_matches(pattern, molecule)
+    SMARTSMatcher::with_context(pattern, molecule, context).has_match()
 }
 
 #[cfg(test)]

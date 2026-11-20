@@ -823,8 +823,8 @@ mod subgraph_isomorphism_tests {
     /// bonds between matched atoms that the pattern does not mention.
     ///
     /// A three-atom chain occurs in cyclopropane six times over, even though
-    /// its two ends are bonded there. petgraph's `subgraph_isomorphisms_iter`
-    /// is node-*induced* and rejected all six; the counts below are RDKit's.
+    /// its two ends are bonded there. A node-*induced* search rejects all
+    /// six; the counts below are RDKit's.
     #[test]
     fn matching_is_monomorphism_not_induced_isomorphism() {
         for (pattern, target, expected) in [

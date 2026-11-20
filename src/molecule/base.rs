@@ -7,7 +7,7 @@ use crate::{
     molecule::{
         bond::{Bond, BondOrder, BondTarget},
         chirality::{ChiralClass, ChiralType},
-        graph::Node,
+        graph::SmilesTree,
         traits::*,
         utils::order_tuple,
     },
@@ -947,75 +947,50 @@ pub(crate) trait CoreInternals: MoleculeCore {
         visited: &mut Vec<bool>,
         ring_closures: &mut Vec<(usize, usize, BondOrder)>,
         traversal_order: &mut Vec<usize>,
-    ) -> Node {
-        /// An atom whose neighbours are still being walked.
-        struct Open {
-            node: Node,
-            bonds: Bonds,
-            next: usize,
-        }
-        let open = |index: usize,
-                    bond_type: BondOrder,
-                    parent: Option<usize>,
-                    visited: &mut Vec<bool>,
-                    traversal_order: &mut Vec<usize>| {
-            visited[index] = true;
-            traversal_order.push(index);
+    ) -> SmilesTree {
+        visited[start_index] = true;
+        traversal_order.push(start_index);
+        let mut tree = SmilesTree::new(parent_index, start_index, bond_type);
+        let sorted_bonds = |index: usize| {
             let mut bonds = self.atom_bonds()[index];
             bonds.sort_by_key(|bond| bond.target());
-            Open {
-                node: Node::new(parent, index, bond_type),
-                bonds,
-                next: 0,
-            }
+            bonds
         };
-        let mut stack = vec![open(
-            start_index,
-            bond_type,
-            parent_index,
-            visited,
-            traversal_order,
-        )];
-        loop {
-            let top = stack
-                .last_mut()
-                .expect("the root stays open until it returns");
-            let Some(&neighbor) = top.bonds.get(top.next) else {
-                let done = stack.pop().expect("just looked at it").node;
-                match stack.last_mut() {
-                    Some(parent) => parent.node.add_child(done),
-                    None => return done,
-                }
+        // Per open atom: its entry in the tree, its bonds, the next to look at.
+        let mut stack = vec![(0u32, sorted_bonds(start_index), 0usize)];
+        while let Some((entry, bonds, next)) = stack.last_mut() {
+            let Some(&neighbor) = bonds.get(*next) else {
+                stack.pop();
                 continue;
             };
-            top.next += 1;
-            let current = top.node.index();
-            if Some(neighbor.target()) == top.node.parent() {
+            *next += 1;
+            let entry = *entry;
+            let current = tree.atom(entry);
+            let target = neighbor.target();
+            if Some(target) == tree.parent_atom(entry) {
                 continue;
             }
 
             // The tree, bracket counts and stereo ordering must use the same
             // folding rule: every other hydrogen is emitted exactly once.
-            if self.hydrogen_folds_into_neighbour(neighbor.target()) {
+            if self.hydrogen_folds_into_neighbour(target) {
                 continue;
             }
 
-            if visited[neighbor.target()] {
-                if neighbor.target() < current {
+            if visited[target] {
+                if target < current {
                     continue;
                 }
-                ring_closures.push((current, neighbor.target(), neighbor.bond_order()));
+                ring_closures.push((current, target, neighbor.bond_order()));
             } else {
-                let child = open(
-                    neighbor.target(),
-                    neighbor.bond_order(),
-                    Some(current),
-                    visited,
-                    traversal_order,
-                );
-                stack.push(child);
+                visited[target] = true;
+                traversal_order.push(target);
+                let child = tree.push(entry, target, neighbor.bond_order());
+                stack.push((child, sorted_bonds(target), 0));
             }
         }
+        tree.finish();
+        tree
     }
 
     /// Depth-first from `start`, appending atoms to `path` as they are first

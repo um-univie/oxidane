@@ -203,3 +203,30 @@ fn elements_the_model_never_makes_aromatic_cannot_be_written_aromatic() {
     }
     assert!(MolecularGraph::from_smiles("C[Ge]1=CC2=CC=CC=C2C=C1").is_ok());
 }
+
+#[test]
+fn aromatic_silicon_tautomer_key_ignores_atom_order() {
+    // The tautomer model left silicon out of conjugation, so once silicon
+    // rings were aromatic, the Kekule partner localization happened to give
+    // a ring silicon was frozen into the key, and it changed with atom order.
+    use crate::graph_algorithms::mol_canonization::reorder_molecule;
+    use crate::molecule::tautomer::{TautomerRules, tautomer_key};
+    let rules = TautomerRules::new();
+    for smiles in ["C1=NC=[Si][Si]=C1", "CC[Si]1=[SiH]N=CC=C1"] {
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        let key = tautomer_key(&molecule, &rules);
+        let count = molecule.len();
+        for shift in 1..count {
+            let labeling: Vec<usize> = (0..count)
+                .map(|i| (2 * count - 1 - i + shift) % count)
+                .collect();
+            let mut permuted = molecule.clone();
+            reorder_molecule(&mut permuted, &labeling);
+            assert_eq!(
+                tautomer_key(&permuted, &rules),
+                key,
+                "{smiles} shift {shift}"
+            );
+        }
+    }
+}

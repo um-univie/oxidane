@@ -529,9 +529,12 @@ pub fn plane_of_best_fit(positions: &[Vector3D]) -> f64 {
 
     let spread = gyration_tensor(positions, &vec![1.0; positions.len()]);
     let smallest = symmetric_eigenvalues_sorted(&spread)[0];
-    let Some(normal) = null_space_direction(&spread, smallest) else {
-        return 0.0;
-    };
+    // A tetrahedron or an octahedron spreads the same way in every
+    // direction, and the smallest eigenvalue then has a plane or all of
+    // space for its eigenvectors. Any of them is a best plane's normal, and
+    // reading the missing single one as "flat" called methane flat.
+    let normal = null_space_direction(&spread, smallest)
+        .unwrap_or_else(|| degenerate_null_direction(&spread, smallest));
     positions
         .iter()
         .map(|position| {
@@ -542,6 +545,37 @@ pub fn plane_of_best_fit(positions: &[Vector3D]) -> f64 {
         })
         .sum::<f64>()
         / count
+}
+
+/// A unit vector `v` with `(matrix - eigenvalue * I) v = 0` where the
+/// eigenvalue is repeated: one at right angles to the shifted matrix's
+/// largest row, or any at all where every row vanishes.
+fn degenerate_null_direction(matrix: &[[f64; 3]; 3], eigenvalue: f64) -> Vector3D {
+    let mut shifted = *matrix;
+    for index in 0..3 {
+        shifted[index][index] -= eigenvalue;
+    }
+    let row = shifted
+        .iter()
+        .map(|row| Vector3D::new(row[0], row[1], row[2]))
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or_default();
+    let scale = matrix
+        .iter()
+        .flatten()
+        .fold(0.0f64, |most, value| most.max(value.abs()));
+    if row.length() <= 1e-9 * scale.max(f64::MIN_POSITIVE) {
+        return Vector3D::new(0.0, 0.0, 1.0);
+    }
+    // The axis least along the row, crossed with it.
+    let axis = if row.x.abs() <= row.y.abs() && row.x.abs() <= row.z.abs() {
+        Vector3D::new(1.0, 0.0, 0.0)
+    } else if row.y.abs() <= row.z.abs() {
+        Vector3D::new(0.0, 1.0, 0.0)
+    } else {
+        Vector3D::new(0.0, 0.0, 1.0)
+    };
+    row.cross(&axis).normalize()
 }
 
 /// A unit vector `v` with `(matrix - eigenvalue * I) v = 0`.

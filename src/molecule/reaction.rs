@@ -625,6 +625,11 @@ fn can_be_tetrahedral(molecule: &MolecularGraph, atom: usize) -> bool {
 /// [`can_be_tetrahedral`]), a three-coordinate carbon or nitrogen — planar,
 /// or inverting too fast to hold a configuration — and a centre two of whose
 /// neighbours are equivalent, which colour refinement of the graph finds.
+///
+/// Equivalent neighbours that are the centre's two ways round a ring are the
+/// exception, where the ring holds another centre: the two together are the
+/// ring's cis/trans stereo, as in a 1,4-disubstituted cyclohexane, whose
+/// centres each see two identical halves of the ring. RDKit keeps those too.
 fn clear_false_stereocentres(molecule: &mut MolecularGraph) {
     let Some(classes) = molecule.chiral_classes() else {
         return;
@@ -636,21 +641,42 @@ fn clear_false_stereocentres(molecule: &mut MolecularGraph) {
         return;
     }
     let colours = refined_colours(molecule);
+    let ring_system = ring_systems(molecule);
+    let neighbours_of = |atom: usize| -> Vec<usize> {
+        molecule.atom_bonds()[atom]
+            .iter()
+            .map(|bond| bond.target())
+            .collect()
+    };
+    let possible: Vec<usize> = centres
+        .iter()
+        .copied()
+        .filter(|&atom| {
+            let planar_or_inverting =
+                neighbours_of(atom).len() == 3 && matches!(molecule.atomic_numbers()[atom], 6 | 7);
+            can_be_tetrahedral(molecule, atom) && !planar_or_inverting
+        })
+        .collect();
     let false_centres: Vec<usize> = centres
         .into_iter()
         .filter(|&atom| {
-            let neighbours: Vec<usize> = molecule.atom_bonds()[atom]
-                .iter()
-                .map(|bond| bond.target())
-                .collect();
-            let planar_or_inverting =
-                neighbours.len() == 3 && matches!(molecule.atomic_numbers()[atom], 6 | 7);
-            let equivalent = neighbours.iter().enumerate().any(|(i, &a)| {
-                neighbours[i + 1..]
+            if !possible.contains(&atom) {
+                return true;
+            }
+            let neighbours = neighbours_of(atom);
+            let system = ring_system[atom];
+            let shares_ring_with_another = system.is_some()
+                && possible
                     .iter()
-                    .any(|&b| colours[a] == colours[b])
-            });
-            !can_be_tetrahedral(molecule, atom) || planar_or_inverting || equivalent
+                    .any(|&other| other != atom && ring_system[other] == system);
+            neighbours.iter().enumerate().any(|(i, &a)| {
+                neighbours[i + 1..].iter().any(|&b| {
+                    let round_the_ring = shares_ring_with_another
+                        && ring_system[a] == system
+                        && ring_system[b] == system;
+                    colours[a] == colours[b] && !round_the_ring
+                })
+            })
         })
         .collect();
     if let Some(classes) = molecule.chiral_classes_mut() {
@@ -658,6 +684,30 @@ fn clear_false_stereocentres(molecule: &mut MolecularGraph) {
             classes[atom] = ChiralClass::None;
         }
     }
+}
+
+/// Each atom's ring system -- the atoms joined by ring bonds -- numbered, or
+/// `None` for an atom in no ring.
+fn ring_systems(molecule: &MolecularGraph) -> Vec<Option<usize>> {
+    let count = molecule.atomic_numbers().len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    fn root(parent: &mut [usize], mut atom: usize) -> usize {
+        while parent[atom] != atom {
+            parent[atom] = parent[parent[atom]];
+            atom = parent[atom];
+        }
+        atom
+    }
+    let mut in_ring = vec![false; count];
+    molecule.walk_cyclic_bonds(|first, second| {
+        in_ring[first] = true;
+        in_ring[second] = true;
+        let (a, b) = (root(&mut parent, first), root(&mut parent, second));
+        parent[a] = b;
+    });
+    (0..count)
+        .map(|atom| in_ring[atom].then(|| root(&mut parent, atom)))
+        .collect()
 }
 
 /// A colour per atom, equal for atoms colour refinement cannot tell apart:
@@ -1690,6 +1740,7 @@ impl ReactionSmarts {
                     });
                 }
                 carry_cis_trans(molecule, &mut product, &final_of);
+                self.set_template_cis_trans(&mut product, &atom_of_index, &final_of);
                 // As RDKit sanitizes a product, though leniently: a product
                 // with no Kekulé structure is still returned, as RDKit's
                 // `RunReactants` returns it unsanitized.
@@ -1699,6 +1750,7 @@ impl ReactionSmarts {
             }
             Semantics::Dpo => {
                 carry_cis_trans(molecule, &mut product, &final_of);
+                self.set_template_cis_trans(&mut product, &atom_of_index, &final_of);
                 normalize_product(&mut product, &survivors)?
             }
         }
@@ -1804,8 +1856,16 @@ impl ReactionSmarts {
             };
             let mut after = index_sorted_neighbors(&*product, atom);
             let stored = product.get_chiral_class(atom);
-            let determined =
-                right_tag.and_then(|tag| self.tag_from_product(product, atom_of_index, right, tag));
+            // The product template's tag is the atom's configuration only
+            // where the reactant template says nothing. Where both sides tag
+            // the atom, the pair says invert or retain, relative to the
+            // molecule's own configuration, as RDKit reads it: the reactant
+            // tag is not matched against, so reading the product tag as
+            // absolute gave each way the template's other atoms matched
+            // its own enantiomer.
+            let determined = right_tag
+                .filter(|_| left_tag.is_none())
+                .and_then(|tag| self.tag_from_product(product, atom_of_index, right, tag));
             if determined.is_none()
                 && !(left_tag.is_some() && right_tag.is_none())
                 && matches!(stored, ChiralClass::TH(_))
@@ -1865,6 +1925,105 @@ impl ReactionSmarts {
             }
         }
         detached
+    }
+
+    /// Gives each double bond the product template writes with a direction
+    /// on both ends the geometry it writes, whatever the reactant's was: as
+    /// RDKit does, `[C:1]/[C:2]=[C:3]/[C:4]>>[C:1]/[C:2]=[C:3]\[C:4]` makes
+    /// the cis isomer of either.
+    fn set_template_cis_trans(
+        &self,
+        product: &mut MolecularGraph,
+        atom_of_index: &HashMap<usize, usize>,
+        final_of: &[Option<usize>],
+    ) {
+        let pattern = &self.products.pattern;
+        let in_product = |template_atom: usize| -> Option<usize> {
+            let atom = *atom_of_index.get(&self.products.map_index_of[template_atom])?;
+            final_of.get(atom).copied().flatten()
+        };
+        // Whether the bond from `end` towards `neighbour` points up, as read
+        // in that direction: a bond written the other way round reads the
+        // opposite way.
+        let points_up = |end: usize, neighbour: usize| -> Option<bool> {
+            pattern.bonds.iter().find_map(|(a, b, expression)| {
+                let up = match expression {
+                    BondExpression::DirectionalUp => true,
+                    BondExpression::DirectionalDown => false,
+                    _ => return None,
+                };
+                match (*a, *b) {
+                    pair if pair == (end, neighbour) => Some(up),
+                    pair if pair == (neighbour, end) => Some(!up),
+                    _ => None,
+                }
+            })
+        };
+        // A directed substituent of `end` other than `other`.
+        let directed = |end: usize, other: usize| -> Option<(usize, bool)> {
+            pattern.bonds.iter().find_map(|&(a, b, _)| {
+                let neighbour = match (a == end, b == end) {
+                    (true, _) => b,
+                    (_, true) => a,
+                    _ => return None,
+                };
+                (neighbour != other)
+                    .then(|| points_up(end, neighbour).map(|up| (neighbour, up)))
+                    .flatten()
+            })
+        };
+        let mut settings = Vec::new();
+        for &(b, c, ref expression) in &pattern.bonds {
+            if *expression != BondExpression::Double {
+                continue;
+            }
+            let (Some((i, i_up)), Some((j, j_up))) = (directed(b, c), directed(c, b)) else {
+                continue;
+            };
+            let (Some(b), Some(c), Some(i), Some(j)) =
+                (in_product(b), in_product(c), in_product(i), in_product(j))
+            else {
+                continue;
+            };
+            if bond_order_in(product, b, c) != Some(BondOrder::Double)
+                || bond_order_in(product, b, i).is_none()
+                || bond_order_in(product, c, j).is_none()
+            {
+                continue;
+            }
+            // `F/C=C\F` is cis: both bonds point the same way read outwards.
+            let mut cis = i_up == j_up;
+            let reference = |end: usize, other: usize| {
+                product.atom_bonds()[end]
+                    .iter()
+                    .find(|bond| bond.bond_order() != BondOrder::Double && bond.target() != other)
+                    .map(|bond| bond.target())
+            };
+            let (Some(reference_b), Some(reference_c)) = (reference(b, c), reference(c, b)) else {
+                continue;
+            };
+            // The tags are read against each end's first other neighbour;
+            // naming the other substituent at an end swaps the sides.
+            cis ^= reference_b != i;
+            cis ^= reference_c != j;
+            settings.push((b, c, cis));
+        }
+        if settings.is_empty() {
+            return;
+        }
+        if product.chiral_classes().is_none() {
+            product.initialize_chiral_classes();
+        }
+        if let Some(classes) = product.chiral_classes_mut() {
+            for (b, c, cis) in settings {
+                classes[b] = ChiralClass::CisTransClockwise;
+                classes[c] = if cis {
+                    ChiralClass::CisTransClockwise
+                } else {
+                    ChiralClass::CisTransCounterclockwise
+                };
+            }
+        }
     }
 
     /// The tag a product template's `@` or `@@` gives `atom`, re-expressed

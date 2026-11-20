@@ -150,7 +150,8 @@ impl BondOrder {
             "1" => Ok(BondOrder::Single),
             "2" => Ok(BondOrder::Double),
             "3" => Ok(BondOrder::Triple),
-            "4" => Ok(BondOrder::Quadruple),
+            // V2000 type 4 is aromatic; a molfile has no quadruple bond.
+            "4" => Ok(BondOrder::Aromatic),
             _ => Err(format!("Invalid bond order: {}", slice)),
         }
     }

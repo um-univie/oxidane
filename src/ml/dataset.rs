@@ -240,15 +240,25 @@ impl Dataset {
         }
 
         self.features.push(features);
+        // A target that is not a finite number, or not one a 32-bit float
+        // holds, is not a measurement: it is
+        // stored as missing. Kept as one, a single NaN made the target mean
+        // NaN, every scaled target NaN and every training step skipped.
+        let measured = |target: &Option<f64>| {
+            target.filter(|&value| value.is_finite() && (value as f32).is_finite())
+        };
         for target in targets {
+            let target = measured(target);
             self.targets.push(target.unwrap_or(0.0) as f32);
             self.mask.push(target.is_some());
         }
         for target in atom_targets {
+            let target = measured(target);
             self.atom_targets.push(target.unwrap_or(0.0) as f32);
             self.atom_mask.push(target.is_some());
         }
         for target in bond_targets {
+            let target = measured(target);
             self.bond_targets.push(target.unwrap_or(0.0) as f32);
             self.bond_mask.push(target.is_some());
         }

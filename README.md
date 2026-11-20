@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="oxidane" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/logo.svg" alt="oxidane" width="320">
   </picture>
 </p>
 
@@ -33,12 +33,17 @@ without it.
 ### Python
 
 ```sh
-uv pip install "oxidane @ git+https://github.com/um-univie/oxidane#subdirectory=bindings/python"
+uv pip install oxidane          # or: pip install oxidane
 ```
 
-This compiles the extension, so you need a Rust toolchain. Prebuilt wheels for
-Linux, macOS and Windows are produced by the "Build the Python wheels" workflow
-under Actions.
+PyPI has prebuilt wheels for Linux (x86-64 and ARM64, glibc and musl), macOS
+(Intel and Apple silicon) and Windows (x64 and ARM64), for every Python from
+3.9 on. To build the latest development version from source instead, which
+needs a Rust toolchain:
+
+```sh
+uv pip install "oxidane @ git+https://github.com/um-univie/oxidane#subdirectory=bindings/python"
+```
 
 The main functions work on a single SMILES or on a whole column:
 
@@ -52,7 +57,7 @@ df["parent"] = ox.parent_compound(df["smiles"])
 
 There is also a command-line tool, `oxidane-normalize`, that adds these
 columns to a CSV, TSV or SMILES file. See the
-[Python README](bindings/python/README.md) for everything else, including
+[Python README](https://github.com/um-univie/oxidane/blob/main/bindings/python/README.md) for everything else, including
 molecule objects, SMARTS, reactions and drawing molecules in Jupyter.
 
 ## A first example
@@ -109,7 +114,7 @@ assert_eq!(
 Molecules can also be drawn as SVG:
 
 <p align="center">
-  <img src="assets/readme/molecules.svg" alt="Caffeine, aspirin, (S)-ibuprofen and serotonin, drawn by oxidane" width="100%">
+  <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/readme/molecules.svg" alt="Caffeine, aspirin, (S)-ibuprofen and serotonin, drawn by oxidane" width="100%">
 </p>
 
 ## Molecules with and without coordinates
@@ -151,7 +156,7 @@ assert!(literal[0].atomic_numbers().len() <= molecules[0].atomic_numbers().len()
 ## Substructures and reactions
 
 <p align="center">
-  <img src="assets/readme/reaction.svg" alt="Acetic acid and ethanol giving ethyl acetate and water, as applied by oxidane" width="90%">
+  <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/readme/reaction.svg" alt="Acetic acid and ethanol giving ethyl acetate and water, as applied by oxidane" width="90%">
 </p>
 
 ```rust
@@ -180,7 +185,7 @@ starting from acetic acid, ethanol and glycine. Among the products are the
 glycine peptides:
 
 <p align="center">
-  <img src="assets/readme/peptides.svg" alt="Glycine growing into diglycine and tetraglycine over two rounds" width="100%">
+  <img src="https://raw.githubusercontent.com/um-univie/oxidane/main/assets/readme/peptides.svg" alt="Glycine growing into diglycine and tetraglycine over two rounds" width="100%">
 </p>
 
 ```rust

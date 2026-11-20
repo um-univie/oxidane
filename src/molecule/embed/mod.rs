@@ -223,6 +223,11 @@ pub enum EmbedError {
     /// No trial embedding converged to an acceptable bounds-violation energy
     /// within `max_attempts`.
     MaxAttemptsExceeded,
+    /// Every trial, the extra ones drawn when the first `max_attempts` all
+    /// had stereocentres or double bonds the wrong way round included, still
+    /// had this many. The input asks for a configuration the embedder could
+    /// not build -- often one that cannot exist, as RDKit also refuses.
+    StereoUnsatisfied(usize),
 }
 
 impl std::fmt::Display for EmbedError {
@@ -235,6 +240,10 @@ impl std::fmt::Display for EmbedError {
             EmbedError::MaxAttemptsExceeded => {
                 write!(f, "no embedding trial converged within max_attempts")
             }
+            EmbedError::StereoUnsatisfied(mismatches) => write!(
+                f,
+                "every embedding trial had {mismatches} or more stereo elements the wrong way round"
+            ),
         }
     }
 }
@@ -467,6 +476,15 @@ pub(super) fn minimize_to_convergence<E: crate::molecule::minimize::Energy + ?Si
 /// hundred more changes nothing measurable, and three hundred fewer gives
 /// back most of what the change bought.
 const EXTRA_REFINEMENT_ITERATIONS: usize = 300;
+
+/// How many times `max_attempts` trials an embedding may draw, at most,
+/// while every trial so far has a stereo element the wrong way round.
+const STEREO_TRIALS_FACTOR: usize = 4;
+
+/// The fewest trials an embedding draws before refusing over stereo: a
+/// single-attempt configuration gets this many, not four. On bridged
+/// bicyclics one fast trial in three comes out inverted.
+const MIN_STEREO_TRIALS: usize = 8;
 
 /// Force threshold for relaxation, matching the `GRADIENT_TOLERANCE` in
 /// [`crate::molecule::forcefield`], which is the number a caller minimising
@@ -806,33 +824,6 @@ fn embed_connected(working: &Molecule3D, config: &EmbedConfig) -> Result<Vec<Vec
         Some((positions, mismatches, energy))
     };
 
-    // Trials in parallel, because they share nothing: each draws its own
-    // distances from its own seed and refines its own copy of the
-    // coordinates. `collect` keeps them in order, so which trial wins is
-    // still decided by the same comparison in the same sequence as before
-    // and the answer does not depend on how the work was spread.
-    //
-    // Only when there is more than one, so that a single-trial embedding --
-    // `EmbedConfig::fast`, half a millisecond on a small molecule -- never
-    // pays to enter a thread pool it has no use for.
-    let screened: Vec<(Vec<Vector3D>, usize, f64)> = if config.max_attempts > 1 {
-        use rayon::prelude::*;
-        (0..config.max_attempts)
-            .into_par_iter()
-            .filter_map(trial_from)
-            .collect()
-    } else {
-        (0..config.max_attempts).filter_map(trial_from).collect()
-    };
-
-    if screened.is_empty() {
-        return Err(EmbedError::MaxAttemptsExceeded);
-    }
-
-    // The same argument for the second stage, which is the expensive one:
-    // every survivor gets a touch-up and a force-field relaxation, and
-    // those are independent too. The winner is chosen afterwards, from the
-    // finished list, in order.
     let relax_trial = |(mut positions, mismatches, mut energy): (Vec<Vector3D>, usize, f64)|
         -> Option<(Vec<Vector3D>, usize, f64)> {
         // Last-resort fallback: the energy term alone didn't flip every
@@ -887,24 +878,66 @@ fn embed_connected(working: &Molecule3D, config: &EmbedConfig) -> Result<Vec<Vec
         Some((positions, mismatches, energy))
     };
 
-    let relaxed: Vec<(Vec<Vector3D>, usize, f64)> = if screened.len() > 1 {
-        use rayon::prelude::*;
-        screened.into_par_iter().filter_map(relax_trial).collect()
-    } else {
-        screened.into_iter().filter_map(relax_trial).collect()
-    };
-
+    // Trials in parallel, because they share nothing: each draws its own
+    // distances from its own seed and refines its own copy of the
+    // coordinates. `collect` keeps them in order, so which trial wins is
+    // still decided by the same comparison in the same sequence as before
+    // and the answer does not depend on how the work was spread.
+    //
+    // Only when there is more than one, so that a single-trial embedding --
+    // `EmbedConfig::fast`, half a millisecond on a small molecule -- never
+    // pays to enter a thread pool it has no use for.
+    // The same argument for the second stage, which is the expensive one:
+    // every survivor gets a touch-up and a force-field relaxation, and
+    // those are independent too. The winner is chosen afterwards, from the
+    // finished list, in order.
+    //
+    // A winner with a stereocentre or double bond still the wrong way round
+    // is no answer, and is not returned as one. More trials are drawn, from
+    // the seeds after the ones already used, up to [`STEREO_TRIALS_FACTOR`]
+    // times as many and at least [`MIN_STEREO_TRIALS`] in all; only if
+    // every one of them is wrong somewhere is the embedding refused.
+    let trial_limit = (config.max_attempts * STEREO_TRIALS_FACTOR).max(MIN_STEREO_TRIALS);
     let mut best: Option<(Vec<Vector3D>, usize, f64)> = None;
-    for (positions, mismatches, energy) in relaxed {
-        let is_better = best.as_ref().is_none_or(|(_, best_mismatches, best_energy)| {
-            (mismatches, energy) < (*best_mismatches, *best_energy)
-        });
-        if is_better {
-            best = Some((positions, mismatches, energy));
+    let mut first = 0;
+    let batch = config.max_attempts.max(1);
+    loop {
+        let attempts = first..first + batch;
+        let screened: Vec<(Vec<Vector3D>, usize, f64)> = if batch > 1 {
+            use rayon::prelude::*;
+            attempts.into_par_iter().filter_map(trial_from).collect()
+        } else {
+            attempts.filter_map(trial_from).collect()
+        };
+        let relaxed: Vec<(Vec<Vector3D>, usize, f64)> = if screened.len() > 1 {
+            use rayon::prelude::*;
+            screened.into_par_iter().filter_map(relax_trial).collect()
+        } else {
+            screened.into_iter().filter_map(relax_trial).collect()
+        };
+        for (positions, mismatches, energy) in relaxed {
+            let is_better = best
+                .as_ref()
+                .is_none_or(|(_, best_mismatches, best_energy)| {
+                    (mismatches, energy) < (*best_mismatches, *best_energy)
+                });
+            if is_better {
+                best = Some((positions, mismatches, energy));
+            }
+        }
+        first += batch;
+        let settled = best
+            .as_ref()
+            .is_some_and(|(_, mismatches, _)| *mismatches == 0);
+        if settled || first >= trial_limit || (best.is_none() && first >= batch) {
+            break;
         }
     }
 
-    let (mut positions, _, energy) = best.ok_or(EmbedError::MaxAttemptsExceeded)?;
+    let (mut positions, mismatches, energy) = best.ok_or(EmbedError::MaxAttemptsExceeded)?;
+    if mismatches > 0 {
+        return Err(EmbedError::StereoUnsatisfied(mismatches));
+    }
 
     // Only the trial that won, not every trial: the search costs about as
     // much as an embedding does on a large flexible molecule, and running it

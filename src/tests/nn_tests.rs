@@ -2366,9 +2366,11 @@ fn a_prior_sample_is_the_shape_the_decoder_reads() {
     assert_eq!(model.decode(&prior, &vocabulary, 0.8, 4).unwrap().len(), 3);
 }
 
-/// A batch whose loss is NaN must not reach the weights. AdamW would write the
-/// NaN into every weight it steps and keep it in its moment estimates, so one
-/// bad target used to make the whole model NaN for good.
+/// A batch whose loss is not finite must not reach the weights. AdamW would
+/// write the NaN into every weight it steps and keep it in its moment
+/// estimates, so one bad batch used to make the whole model NaN for good. A
+/// NaN target is now dropped as unmeasured when it is pushed; a target whose
+/// square overflows a 32-bit float still makes such a batch.
 #[test]
 fn a_non_finite_gradient_is_skipped_rather_than_stepped() {
     let device = Device::Cpu;
@@ -2391,7 +2393,7 @@ fn a_non_finite_gradient_is_skipped_rather_than_stepped() {
     let mut dataset = Dataset::new(1);
     for (index, smiles) in TRAINING_SET.iter().enumerate() {
         let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
-        let target = if index == 3 { f64::NAN } else { index as f64 };
+        let target = if index == 3 { 1e38 } else { index as f64 };
         dataset.push(&molecule, &[Some(target)]);
     }
     let split = Split {
@@ -2805,4 +2807,56 @@ fn sum_and_mean_pooling_side_by_side_is_both_of_them() {
         model.forward(&graph, false).unwrap().graph.unwrap().dims(),
         &[3, 1]
     );
+}
+
+/// A validation split with no measured target measures nothing. Its loss came
+/// out zero, the first epoch counted as best, early stopping fired and the
+/// model went back to its first epoch's weights.
+#[test]
+fn a_validation_split_without_targets_does_not_stop_training() {
+    let device = Device::Cpu;
+    let varmap = VarMap::new();
+    let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
+    let model = MolecularNet::new(
+        ModelConfig {
+            encoder: EncoderConfig {
+                hidden: 16,
+                depth: 2,
+                ..small_encoder()
+            },
+            graph_head: vec![16, 1],
+            ..Default::default()
+        },
+        vb,
+    )
+    .unwrap();
+    let mut dataset = Dataset::new(1);
+    for (index, smiles) in TRAINING_SET.iter().enumerate() {
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        let target = (index < 6).then_some(index as f64);
+        dataset.push(&molecule, &[target]);
+    }
+    let split = Split {
+        train: (0..6).collect(),
+        valid: (6..dataset.len()).collect(),
+        ..Default::default()
+    };
+    seed_weights(&varmap, 1);
+    let mut trainer = Trainer::new(
+        &model,
+        &varmap,
+        TrainConfig {
+            epochs: 6,
+            batch_size: 8,
+            patience: Some(2),
+            seed: 1,
+            ..Default::default()
+        },
+        &device,
+    )
+    .unwrap();
+    let history = trainer.fit(&dataset, &split).unwrap();
+    assert!(!history.stopped_early);
+    assert_eq!(history.best_epoch, 5);
+    assert_eq!(history.train_loss.len(), 6);
 }

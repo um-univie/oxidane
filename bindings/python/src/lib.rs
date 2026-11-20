@@ -4,8 +4,8 @@ use oxidane::graph_algorithms::mol_canonization::{
     canonicalize_and_sort_smiles, canonize_mol, canonize_mol_inplace,
 };
 use oxidane::io::{
-    CxSMARTSPattern, SDFParseError, SMILESParseError, SMILESParser, SmilesParseOptions, ToSMILES,
-    parse_cxsmarts,
+    CxSMARTSPattern, MOLParseError, SDFParseError, SMILESParseError, SMILESParser,
+    SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
 use oxidane::molecule::base::MoleculeCore;
 use oxidane::molecule::draw::Draw;
@@ -233,7 +233,8 @@ impl MolParser {
     }
 
     /// Read SDF or counted XYZ frames. I/O errors raise OSError, malformed input ValueError.
-    fn parse_file(&self, file_path: PathBuf) -> PyResult<Vec<PyMolecule3D>> {
+    /// Other Python threads run while the file is read.
+    fn parse_file(&self, py: Python<'_>, file_path: PathBuf) -> PyResult<Vec<PyMolecule3D>> {
         let extension = file_path
             .extension()
             .and_then(|value| value.to_str())
@@ -241,10 +242,16 @@ impl MolParser {
             .to_ascii_lowercase();
         let molecules = match extension.as_str() {
             "xyz" => parse_xyz(&std::fs::read_to_string(file_path)?)?,
-            "sdf" => Molecule3D::from_sdf(file_path).map_err(|error| match error {
-                SDFParseError::IoError(error) => PyErr::from(error),
-                other => value_error(other),
-            })?,
+            "sdf" => {
+                py.detach(|| Molecule3D::from_sdf(file_path))
+                    .map_err(|error| match error {
+                        SDFParseError::IoError(error)
+                        | SDFParseError::MOLParseError(MOLParseError::IoError(error)) => {
+                            PyErr::from(error)
+                        }
+                        other => value_error(other),
+                    })?
+            }
             _ => {
                 return Err(PyValueError::new_err(
                     "supported file extensions are .xyz and .sdf",

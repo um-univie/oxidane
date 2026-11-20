@@ -25,7 +25,41 @@ pub const WILDCARD_ATOMIC_NUMBER: u8 = 0;
 /// The symbol a wildcard atom is written with.
 pub const WILDCARD_SYMBOL: &str = "*";
 
-/// Exact mass for a written nuclide, when present in the constants table.
+/// Radionuclides and labels that turn up in structures but in no table of
+/// natural abundances: tritium, the PET and SPECT tracers, the labels of
+/// metabolism studies. Masses from the 2020 Atomic Mass Evaluation.
+const LABEL_NUCLIDES: &[(u8, u16, f64)] = &[
+    (1, 3, 3.016_049_28),
+    (6, 11, 11.011_432_6),
+    (6, 14, 14.003_241_99),
+    (7, 13, 13.005_738_61),
+    (8, 15, 15.003_065_62),
+    (9, 18, 18.000_937_33),
+    (15, 32, 31.973_907_64),
+    (15, 33, 32.971_725_7),
+    (16, 35, 34.969_032_31),
+    (17, 36, 35.968_306_82),
+    (29, 64, 63.929_764_34),
+    (31, 67, 66.928_202_5),
+    (31, 68, 67.927_980_08),
+    (35, 76, 75.924_542),
+    (37, 82, 81.918_208_6),
+    (40, 89, 88.908_880_1),
+    (43, 99, 98.906_249_68),
+    (49, 111, 110.905_107_8),
+    (53, 123, 122.905_588_6),
+    (53, 124, 123.906_209),
+    (53, 125, 124.904_630_2),
+    (53, 131, 130.906_126_3),
+    (81, 201, 200.970_823),
+];
+
+/// Exact mass for a written nuclide.
+///
+/// From the constants table where it has the nuclide, and from
+/// [`LABEL_NUCLIDES`] for the common radiolabels it does not -- `[3H]` and
+/// `[18F]` used to come out NaN. A nuclide in neither has no mass, rather
+/// than a guessed one.
 /// The isotope field on a wildcard is a fragment label, not a nuclide.
 pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
     if atomic_number == WILDCARD_ATOMIC_NUMBER {
@@ -38,8 +72,16 @@ pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
     }
     // Elements without stable isotopes have a conventional nuclide mass even
     // when they have no natural-abundance isotope entries.
-    atomic_number.monoisotopic_mass()
+    if let Some(mass) = atomic_number
+        .monoisotopic_mass()
         .filter(|&mass| mass > 0.0 && mass.round() as u16 == mass_number)
+    {
+        return Some(mass);
+    }
+    LABEL_NUCLIDES
+        .iter()
+        .find(|&&(element, number, _)| element == atomic_number && number == mass_number)
+        .map(|&(_, _, mass)| mass)
 }
 
 #[derive(Default, Debug, Clone, PartialEq)]
@@ -119,8 +161,11 @@ impl Atom {
     }
 
     pub fn from_xyz_line(line: &str) -> Result<Atom, XYZParserError> {
+        // Columns past the coordinates -- charges, forces, velocities in an
+        // extended XYZ -- are not ours to read, and do not make the atom
+        // any less of one.
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() == 4 {
+        if parts.len() >= 4 {
             let atomic_number = parts[0]
                 .atomic_number()
                 .ok_or(XYZParserError::InvalidAtom(parts[0].to_string()))?;

@@ -969,7 +969,9 @@ fn assemble(
     let mut molecule = MolecularGraph::default();
     for atom in 0..atoms {
         let mut built = Atom::new(component.elements[atom]);
-        built.charge = solved.charges[atom] as i8;
+        built.charge = i8::try_from(solved.charges[atom]).map_err(|_| {
+            InChIError::Unsupported(format!("a charge of {} on one atom", solved.charges[atom]))
+        })?;
         built.radical_state = solved.radicals[atom] as u8;
         molecule.add_atom(built);
     }
@@ -1006,7 +1008,11 @@ fn assemble(
     for isotope in &component.isotopes {
         if let Some(shift) = isotope.mass_shift {
             let reference = element(component.elements[isotope.atom]).map_or(0, |data| data.mass);
-            isotopes[isotope.atom] = (i32::from(reference) + shift).max(1) as u16;
+            let mass = i32::from(reference) + shift;
+            isotopes[isotope.atom] = u16::try_from(mass)
+                .ok()
+                .filter(|&mass| mass > 0)
+                .ok_or_else(|| InChIError::Inconsistent(format!("an isotope of mass {mass}")))?;
         }
         let mut available = hydrogens_of[isotope.atom].iter().copied();
         for (slot, &count) in isotope.hydrogens.iter().enumerate() {

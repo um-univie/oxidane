@@ -343,9 +343,12 @@ impl MolecularFormula {
     /// Calculates the isotopic pattern of the molecular formula.
     ///
     /// Returns `max_mass_difference * resolution` `(mass, abundance)` pairs,
-    /// one per bin of `1 / resolution` daltons, starting at the monoisotopic
-    /// mass rounded to whole daltons, with the abundances normalized to sum
-    /// to one over that window.
+    /// one per bin of `1 / resolution` daltons, starting at the mass of the
+    /// lightest isotope of every atom rounded to whole daltons, with the
+    /// abundances normalized to sum to one over that window. For most
+    /// organic formulas that is the monoisotopic mass; for an element whose
+    /// most abundant isotope is not its lightest -- selenium, iron, tin --
+    /// it starts below, where the lighter isotopes are.
     ///
     /// # Arguments
     /// * `max_mass_difference` - The maximum mass difference between the monoisotopic peak and the
@@ -373,10 +376,6 @@ impl MolecularFormula {
     ) -> Vec<(f64, f64)> {
         let resolution_f64 = resolution as f64;
         let bin = |mass: f64| (mass * resolution_f64).round() as usize;
-        // The window to report, in mass bins.
-        let window_start = (self.monoisotopic_mass().round() as usize) * resolution;
-        let window_end = window_start + max_mass_difference * resolution;
-
         // Each element's isotopes as offsets from its lightest one, so every
         // offset is non-negative: a combination already past the window's
         // end stays past it whatever is added, and can be dropped. That keeps
@@ -405,6 +404,11 @@ impl MolecularFormula {
             elements.push((offsets, count));
         }
         let lightest_total = bin(lightest_mass);
+        // The window to report, in mass bins. Starting at the monoisotopic
+        // mass, which for selenium is its most abundant isotope, cut off the
+        // 74 to 78 that make up two fifths of it.
+        let window_start = (lightest_mass.round() as usize) * resolution;
+        let window_end = window_start + max_mass_difference * resolution;
         let length = window_end.saturating_sub(lightest_total);
 
         let mut total = vec![0.0; length.min(1)];

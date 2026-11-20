@@ -1,0 +1,171 @@
+//! Inputs that used to crash the process: each now parses, or is refused
+//! with an error.
+
+use crate::atom::Atom;
+use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+use crate::io::{InChIError, parse_sdf_file, to_dot_file};
+use crate::molecule::Molecule3D;
+use crate::molecule::base::MoleculeCore;
+use crate::molecule::molecular_graph::SplitError;
+use crate::molecule::reaction::ReactionSmarts;
+use crate::molecule::rule_algebra::ExactRuleError;
+use crate::prelude::*;
+use std::io::Cursor;
+
+#[test]
+fn a_property_line_with_a_huge_count_is_read_without_reserving_it() {
+    let pentene = std::fs::read_to_string("tests/pentene.sdf").unwrap();
+    let hostile = pentene.replacen("M  END", "M  CHG 99999999999999999\nM  END", 1);
+    assert_eq!(parse_sdf_file(Cursor::new(hostile)).unwrap().len(), 1);
+}
+
+#[test]
+fn a_five_coordinate_atom_with_no_axis_is_not_chiral_and_does_not_panic() {
+    let pentene = std::fs::read_to_string("tests/pentene.sdf").unwrap();
+    let five = pentene.replacen("\n  2  8  1  0", "\n  1  8  1  0", 1);
+    assert_ne!(five, pentene);
+    assert_eq!(parse_sdf_file(Cursor::new(five)).unwrap().len(), 1);
+}
+
+#[test]
+fn hostile_inchis_are_errors() {
+    for inchi in [
+        "InChI=1S/CH4/é",
+        "InChI=1S/CH4/h99999999999*1H4",
+        "InChI=1S/CH4/h1H4/p+2000000000",
+        "InChI=1S/999999999999C",
+        "InChI=1S/C4000000000",
+        "InChI=1S/C2H2/c1-2/h1H4294967295,2H4294967295",
+        "InChI=1S/H4294967295H1",
+        "InChI=1S/CH4/h1H4/i1D4294967295D1",
+        "InChI=1S/CH4/h1H4/i1T4294967296",
+        "InChI=1S/CH4/h1H4/q+200",
+        "InChI=1S/CH4/h1H4/i1+99999999999",
+        "InChI=1S/CH4/h1H4/i1-20",
+        "InChI=1S/CH4/h1H4/i1+70000",
+    ] {
+        assert!(MolecularGraph::from_inchi(inchi).is_err(), "{inchi}");
+    }
+    // Within the limits, the same layers still read.
+    assert!(MolecularGraph::from_inchi("InChI=1S/CH4/h1H4/i1D4").is_ok());
+    assert!(MolecularGraph::from_inchi("InChI=1S/CH4/h1H4/i1+1").is_ok());
+    assert!(matches!(
+        MolecularGraph::from_inchi("InChI=1S/C40000"),
+        Err(InChIError::Unsupported(_))
+    ));
+}
+
+/// A GML rule with one node labelled `label`.
+fn rule_with_label(label: &str) -> String {
+    format!(
+        r#"rule [ ruleID "r" left [ node [ id 1 label "{label}" ] ] right [ node [ id 1 label "{label}" ] ] ]"#
+    )
+}
+
+#[test]
+fn hostile_gml_rules_are_errors() {
+    for label in ["Cé", "C-128-", "C-1-", "C+-1", "é"] {
+        assert!(
+            ReactionSmarts::from_gml(&rule_with_label(label)).is_err(),
+            "{label}"
+        );
+    }
+    assert!(ReactionSmarts::from_gml(&rule_with_label("O-")).is_ok());
+    assert!(ReactionSmarts::from_gml(&rule_with_label("Fe2+")).is_ok());
+    assert!(ReactionSmarts::from_gml(&"a [ ".repeat(200_000)).is_err());
+}
+
+#[test]
+fn long_chains_write_and_drop_on_a_small_stack() {
+    // rayon's and std's default thread stack; the writer used to recurse
+    // once per atom and overflowed this at about 4000.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let chain = "C".repeat(30_000);
+            let molecule = MolecularGraph::from_smiles_single(&chain).unwrap();
+            assert_eq!(molecule.to_smiles(), chain);
+            assert_eq!(molecule.get_smiles_path().len(), 30_000);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_ring_closure_between_bonded_atoms_is_an_error() {
+    for smiles in ["C1C1", "C1[C@@H]1F", "F[C@@H]1C1", "C1[C@@H]1C", "C=1CC#1"] {
+        assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+    }
+    // Directional marks read opposite ways at the two ends of one bond.
+    assert!(MolecularGraph::from_smiles("C/1=C/CCCC/1").is_ok());
+    assert!(MolecularGraph::from_smiles("C=1CCC=1").is_ok());
+}
+
+#[test]
+fn a_ring_bond_across_a_dot_is_added_once() {
+    for (smiles, expected) in [
+        ("C1CC.C1", "CCCC"),
+        ("C1CCC.C1", "CCCCC"),
+        ("CC1.C1", "CCC"),
+        ("C1.C1", "CC"),
+    ] {
+        assert_eq!(
+            canonicalize_and_sort_smiles(smiles, false).unwrap(),
+            canonicalize_and_sort_smiles(expected, false).unwrap(),
+            "{smiles}"
+        );
+    }
+}
+
+#[test]
+fn composing_past_the_step_limit_gives_up_instead_of_running_for_hours() {
+    // An eight-ring rule with its own inverse ran past two minutes. The
+    // limit is checked here with a small budget so the test stays fast in a
+    // debug build; the default allows seven times what a six-ring needs.
+    let ring = "[C:1]1-[C:2]-[C:3]-[C:4]-[C:5]-[C:6]-[C:7]-[C:8]-1";
+    let smarts = ReactionSmarts::parse_dpo(&format!("{ring}>>{ring}")).unwrap();
+    let rule = smarts.to_exact().unwrap();
+    let inverse = smarts.inverse().unwrap().to_exact().unwrap();
+    assert!(matches!(
+        rule.compose_within(&inverse, 2_000),
+        Err(ExactRuleError::TooManyOverlaps)
+    ));
+    let small = ReactionSmarts::parse_dpo("[C:1]1-[C:2]-[C:3]-1>>[C:1]1-[C:2]-[C:3]-1").unwrap();
+    let forth = small.to_exact().unwrap();
+    let back = small.inverse().unwrap().to_exact().unwrap();
+    assert!(forth.compose_within(&back, 2_000).is_ok());
+}
+
+#[test]
+fn a_dot_file_that_cannot_be_written_is_an_error() {
+    let molecule = MolecularGraph::from_smiles_single("F/C=C/F").unwrap();
+    assert!(to_dot_file(&molecule, Some("/nonexistent-directory/x.dot")).is_err());
+}
+
+#[test]
+fn a_missing_xyz_file_is_an_error() {
+    assert!(Molecule3D::from_xyz("tests/no-such-file.xyz").is_err());
+}
+
+#[test]
+fn coordinates_past_the_grid_still_bond() {
+    let carbon = |x: f64| Atom::new(6).with_position((x, 0.0, 0.0));
+    let molecule =
+        Molecule3D::from_atoms(&[carbon(3e19), carbon(3e19 + 1.0), carbon(0.0), carbon(1.5)]);
+    assert_eq!(molecule.atom_bonds()[2].len(), 1);
+}
+
+#[test]
+fn subgraph_refuses_atoms_out_of_range_or_named_twice() {
+    let molecule = MolecularGraph::from_smiles_single("F[C@](Cl)(Br)I").unwrap();
+    assert!(matches!(
+        molecule.subgraph(&[0, 99]),
+        Err(SplitError::InvalidAtomIndex(99))
+    ));
+    assert!(matches!(
+        molecule.subgraph(&[0, 0, 1]),
+        Err(SplitError::OverlappingGroups(0))
+    ));
+    assert!(molecule.subgraph(&[1, 0]).is_ok());
+}

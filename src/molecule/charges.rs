@@ -69,6 +69,7 @@ const QEQ_DAMPING_IMPROVEMENT: f64 = 0.9;
 const QEQ_MIN_PIVOT: f64 = 1e-12;
 
 use crate::molecule::base::MoleculeCore;
+use crate::molecule::bond::BondOrder;
 use crate::molecule::descriptors::MolecularDescriptors;
 use crate::molecule::featurize::{Hybridization, hybridization};
 use crate::vector::Vector3D;
@@ -418,6 +419,68 @@ fn gasteiger_hybridization(mode: Hybridization) -> chemistry_consts::Hybridizati
     }
 }
 
+/// Hydrogen's electronegativity as a cation, in [`gasteiger_charges`].
+const HYDROGEN_CATION_CHI: f64 = 20.02;
+
+/// Each atom's formal charge, a charge on one of several equivalent atoms
+/// around one centre spread evenly over them, as RDKit does: a
+/// carboxylate's two oxygens, a nitro group's, a guanidinium's nitrogens.
+/// Which of them a structure happened to draw the charge on is an accident
+/// of its resonance form, and the charges would otherwise depend on it.
+///
+/// Equivalent here is the same element and the same number of bonds, around
+/// a carbon or nitrogen centre double-bonded to one of them. RDKit leaves a
+/// phosphate's or sulfonate's charges where they are drawn, and so does
+/// this.
+fn shared_formal_charges<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<f64> {
+    let atom_count = molecule.len();
+    let mut charges: Vec<f64> = (0..atom_count)
+        .map(|atom| molecule.get_atom_charge(atom) as f64)
+        .collect();
+    for atom in 0..atom_count {
+        let formal = molecule.get_atom_charge(atom);
+        if formal == 0 {
+            continue;
+        }
+        let bonds = molecule.get_atom_bonds(atom).unwrap_or_default();
+        let degree = bonds.len();
+        let element = molecule.get_atomic_number(atom);
+        let Some(centre) = bonds.iter().map(|bond| bond.target()).find(|&centre| {
+            matches!(molecule.get_atomic_number(centre), 6 | 7)
+                && molecule
+                    .get_atom_bonds(centre)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|bond| {
+                        bond.bond_order() == BondOrder::Double
+                            && molecule.get_atomic_number(bond.target()) == element
+                    })
+        }) else {
+            continue;
+        };
+        let group: Vec<usize> = molecule
+            .get_atom_bonds(centre)
+            .unwrap_or_default()
+            .iter()
+            .map(|bond| bond.target())
+            .filter(|&other| {
+                molecule.get_atomic_number(other) == element
+                    && molecule.get_atom_bonds(other).unwrap_or_default().len() == degree
+                    && (other == atom || molecule.get_atom_charge(other) == 0)
+            })
+            .collect();
+        if group.len() < 2 {
+            continue;
+        }
+        let share = f64::from(formal) / group.len() as f64;
+        charges[atom] -= f64::from(formal);
+        for other in group {
+            charges[other] += share;
+        }
+    }
+    charges
+}
+
 /// Gasteiger-Marsili partial charges, one per atom, in elementary charge
 /// units.
 ///
@@ -441,12 +504,10 @@ fn gasteiger_hybridization(mode: Hybridization) -> chemistry_consts::Hybridizati
 /// [`crate::molecule::crippen`]'s log P.
 pub fn gasteiger_charges<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<f64> {
     let atom_count = molecule.len();
-    let mut charges: Vec<f64> = (0..atom_count)
-        .map(|atom| molecule.get_atom_charge(atom) as f64)
-        .collect();
     if atom_count == 0 {
-        return charges;
+        return Vec::new();
     }
+    let mut charges = shared_formal_charges(molecule);
 
     let params: Vec<Option<(f64, f64, f64)>> = (0..atom_count)
         .map(|atom| {
@@ -457,9 +518,17 @@ pub fn gasteiger_charges<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<f64> {
         .collect();
     // `chi` at q=+1: the classical PEOE normaliser, "the electronegativity of
     // the corresponding cation" of whichever atom in a bond is donating.
+    // Hydrogen's is the exception, as in Gasteiger and Marsili's paper and
+    // RDKit: 20.02 rather than its a + b + c of 12.85, without which every
+    // charge in a molecule with hydrogens came out off.
     let cation_chi: Vec<f64> = params
         .iter()
-        .map(|p| p.map_or(0.0, |(a, b, c)| a + b + c))
+        .enumerate()
+        .map(|(atom, p)| match p {
+            Some(_) if molecule.get_atomic_number(atom) == 1 => HYDROGEN_CATION_CHI,
+            Some((a, b, c)) => a + b + c,
+            None => 0.0,
+        })
         .collect();
 
     let mut damp = GASTEIGER_INITIAL_DAMPING;

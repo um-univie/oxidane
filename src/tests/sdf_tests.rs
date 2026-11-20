@@ -477,7 +477,7 @@ mod perception {
         let atoms: Vec<String> = (0..101)
             .map(|index| atom(index as f64, 0.0, "C"))
             .collect();
-        let mut bonds: Vec<String> = (1..101)
+        let mut bonds: Vec<String> = (1..100)
             .map(|index| format!("{index:>3}{:>3}  1  0", index + 1))
             .collect();
         bonds.push("100101  1  0".to_string()); // already the natural spelling

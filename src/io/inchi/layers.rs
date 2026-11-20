@@ -8,6 +8,12 @@
 use super::InChIError;
 use chemistry_consts::ElementProperties;
 
+/// The most atoms, hydrogens included, a record may describe: the InChI
+/// software's own limit. Every count the string gives -- of atoms, hydrogens,
+/// components, charges and protons -- is held to it, so a hostile string fails
+/// with an error instead of asking for memory it then fills.
+pub const MAX_ATOMS: usize = 32_766;
+
 /// An InChI read into its layers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InChI {
@@ -147,7 +153,7 @@ pub fn parse_inchi(inchi: &str) -> Result<InChI, InChIError> {
         let Some(letter) = layer.chars().next() else {
             continue;
         };
-        let content = &layer[1..];
+        let content = &layer[letter.len_utf8()..];
         let error = |message: &str| InChIError::Syntax {
             layer: letter,
             message: message.to_string(),
@@ -293,13 +299,11 @@ pub fn parse_inchi(inchi: &str) -> Result<InChI, InChIError> {
         let atoms = component.elements.len();
         component.hydrogens.resize(atoms, 0);
         let numbered_hydrogen = u32::from(component.elements == [1]);
-        let held: u32 = component.hydrogens.iter().sum::<u32>()
-            + component
-                .mobile_groups
-                .iter()
-                .map(|group| group.hydrogens)
-                .sum::<u32>()
-            + numbered_hydrogen;
+        let held = component
+            .hydrogens
+            .iter()
+            .chain(component.mobile_groups.iter().map(|group| &group.hydrogens))
+            .fold(numbered_hydrogen, |held, &count| held.saturating_add(count));
         if held != component.formula_hydrogens {
             return Err(InChIError::Inconsistent(format!(
                 "component {} has {} hydrogens in its formula and {held} in its layers",
@@ -321,6 +325,7 @@ fn parse_formula(formula: &str) -> Result<Vec<InChIComponent>, InChIError> {
         message,
     };
     let mut components = Vec::new();
+    let mut total = 0;
     for part in formula.split('.') {
         let digits = part.bytes().take_while(u8::is_ascii_digit).count();
         let multiplier: usize = if digits == 0 {
@@ -330,6 +335,9 @@ fn parse_formula(formula: &str) -> Result<Vec<InChIComponent>, InChIError> {
                 .parse()
                 .map_err(|_| error(format!("bad multiplier in {part}")))?
         };
+        if multiplier > MAX_ATOMS {
+            return Err(too_many_atoms());
+        }
         let mut component = InChIComponent::default();
         let bytes = part.as_bytes();
         let mut at = digits;
@@ -349,7 +357,7 @@ fn parse_formula(formula: &str) -> Result<Vec<InChIComponent>, InChIError> {
             while end < bytes.len() && bytes[end].is_ascii_digit() {
                 end += 1;
             }
-            let count: u32 = if end == at {
+            let count: usize = if end == at {
                 1
             } else {
                 part[at..end]
@@ -360,12 +368,18 @@ fn parse_formula(formula: &str) -> Result<Vec<InChIComponent>, InChIError> {
             let atomic_number = symbol
                 .atomic_number()
                 .ok_or_else(|| InChIError::UnknownElement(symbol.to_string()))?;
+            if count > MAX_ATOMS
+                || component.elements.len() + component.formula_hydrogens as usize + count
+                    > MAX_ATOMS
+            {
+                return Err(too_many_atoms());
+            }
             if atomic_number == 1 {
-                component.formula_hydrogens += count;
+                component.formula_hydrogens += count as u32;
             } else {
                 component
                     .elements
-                    .extend(std::iter::repeat_n(atomic_number, count as usize));
+                    .extend(std::iter::repeat_n(atomic_number, count));
             }
         }
         if component.elements.is_empty() {
@@ -374,11 +388,20 @@ fn parse_formula(formula: &str) -> Result<Vec<InChIComponent>, InChIError> {
             }
             component.elements.push(1);
         }
+        let size = (component.elements.len() + component.formula_hydrogens as usize) * multiplier;
+        total += size;
+        if total > MAX_ATOMS {
+            return Err(too_many_atoms());
+        }
         for _ in 0..multiplier {
             components.push(component.clone());
         }
     }
     Ok(components)
+}
+
+fn too_many_atoms() -> InChIError {
+    InChIError::Unsupported(format!("more than {MAX_ATOMS} atoms"))
 }
 
 /// A layer's per-component segments: separated by `;`, a segment written
@@ -393,6 +416,12 @@ fn segments(content: &str, count: usize, layer: char) -> Result<Vec<&str>, InChI
                 layer,
                 message: format!("bad multiplier in {segment}"),
             })?;
+            if repeat > count.min(MAX_ATOMS).saturating_sub(expanded.len()) {
+                return Err(InChIError::Syntax {
+                    layer,
+                    message: format!("more segments than components in {segment}"),
+                });
+            }
             expanded.extend(std::iter::repeat_n(&segment[digits + 1..], repeat));
         } else {
             expanded.push(segment);
@@ -439,6 +468,17 @@ fn isotopic_segments(
                 message: format!("bad repeat in {segment}"),
             })
         };
+        let room = count.saturating_sub(expanded.len());
+        let repeat = |digits: usize| -> Result<usize, InChIError> {
+            let repeat = repeat(digits)?;
+            if repeat > room {
+                return Err(InChIError::Syntax {
+                    layer,
+                    message: format!("{} segments for {count} components", count - room + repeat),
+                });
+            }
+            Ok(repeat)
+        };
         match &segment[digits..] {
             "m" => expanded.extend((0..repeat(digits)?).map(|_| Copied::Main)),
             "e" => expanded.extend((0..repeat(digits)?).map(|_| Copied::Empty)),
@@ -464,7 +504,8 @@ fn parse_signed(text: &str) -> Option<i32> {
         b'-' => (-1, &text[1..]),
         _ => return None,
     };
-    digits.parse::<i32>().ok().map(|value| sign * value)
+    let value = digits.parse::<i32>().ok()?;
+    (value as usize <= MAX_ATOMS).then_some(sign * value)
 }
 
 /// A reader over the ASCII of one segment.
@@ -503,6 +544,17 @@ impl<'a> Cursor<'a> {
             .ok()?
             .parse()
             .ok()
+    }
+
+    /// A count: `None` when no digits follow, an error past [`MAX_ATOMS`].
+    fn count(&mut self) -> Result<Option<u32>, String> {
+        let start = self.at;
+        match self.number() {
+            Some(count) if count <= MAX_ATOMS => Ok(Some(count as u32)),
+            Some(_) => Err(format!("count past {MAX_ATOMS} at {start}")),
+            None if self.at > start => Err(format!("count past {MAX_ATOMS} at {start}")),
+            None => Ok(None),
+        }
     }
 
     fn done(&self) -> bool {
@@ -579,11 +631,11 @@ fn parse_hydrogens(segment: &str, atoms: usize) -> Result<(Vec<u32>, Vec<MobileG
                 return Err("a mobile group starts with H".into());
             }
             let mut group = MobileGroup {
-                hydrogens: cursor.number().unwrap_or(1) as u32,
+                hydrogens: cursor.count()?.unwrap_or(1),
                 ..MobileGroup::default()
             };
             if cursor.eat(b'-') {
-                group.negative_charges = cursor.number().unwrap_or(1) as u32;
+                group.negative_charges = cursor.count()?.unwrap_or(1);
             }
             while cursor.eat(b',') {
                 let first = atom(&mut cursor, atoms)?;
@@ -621,7 +673,7 @@ fn parse_hydrogens(segment: &str, atoms: usize) -> Result<(Vec<u32>, Vec<MobileG
         if !cursor.eat(b'H') {
             return Err(format!("expected H at {}", cursor.at));
         }
-        let count = cursor.number().unwrap_or(1) as u32;
+        let count = cursor.count()?.unwrap_or(1);
         for atom in listed {
             hydrogens[atom] = count;
         }
@@ -676,7 +728,7 @@ fn parse_centres(segment: &str, atoms: usize) -> Result<Vec<StereoCentre>, Strin
 }
 
 /// `D2T` and the like: how many of some hydrogens are each isotope.
-fn hydrogen_isotopes(cursor: &mut Cursor) -> [u32; 3] {
+fn hydrogen_isotopes(cursor: &mut Cursor) -> Result<[u32; 3], String> {
     let mut counts = [0u32; 3];
     loop {
         let slot = match cursor.peek() {
@@ -686,9 +738,9 @@ fn hydrogen_isotopes(cursor: &mut Cursor) -> [u32; 3] {
             _ => break,
         };
         cursor.at += 1;
-        counts[slot] += cursor.number().unwrap_or(1) as u32;
+        counts[slot] = counts[slot].saturating_add(cursor.count()?.unwrap_or(1));
     }
-    counts
+    Ok(counts)
 }
 
 /// `/i`: `1+1,2D3,5-1T`.
@@ -708,10 +760,10 @@ fn parse_isotopes(segment: &str, atoms: usize) -> Result<Vec<IsotopicAtom>, Stri
         };
         if let Some(sign) = sign {
             cursor.at += 1;
-            let shift = cursor.number().ok_or("a mass shift needs digits")?;
+            let shift = cursor.count()?.ok_or("a mass shift needs digits")?;
             isotope.mass_shift = Some(sign * shift as i32);
         }
-        isotope.hydrogens = hydrogen_isotopes(&mut cursor);
+        isotope.hydrogens = hydrogen_isotopes(&mut cursor)?;
         if isotope.mass_shift.is_none() && isotope.hydrogens == [0; 3] {
             return Err(format!("atom {} has no isotope", atom + 1));
         }
@@ -726,7 +778,7 @@ fn parse_isotopes(segment: &str, atoms: usize) -> Result<Vec<IsotopicAtom>, Stri
 /// The isotopic layer's `/h`: `D2` or `T`.
 fn parse_hydrogen_isotopes(content: &str) -> Result<[u32; 3], String> {
     let mut cursor = Cursor::new(content);
-    let counts = hydrogen_isotopes(&mut cursor);
+    let counts = hydrogen_isotopes(&mut cursor)?;
     if !cursor.done() {
         return Err(format!("unexpected text at {}", cursor.at));
     }

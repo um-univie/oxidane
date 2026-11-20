@@ -471,6 +471,12 @@ impl MolecularGraph {
     /// left behind keeps whatever valence that gives it. The caller is saying
     /// which atoms it wants to reason about, not that the rest were never
     /// there.
+    ///
+    /// # Errors
+    ///
+    /// [`SplitError::EmptyGroups`] for no atoms,
+    /// [`SplitError::InvalidAtomIndex`] for an atom the molecule does not
+    /// have, and [`SplitError::OverlappingGroups`] for an atom named twice.
     pub fn subgraph(&self, atoms: &[usize]) -> Result<Self, SplitError> {
         self.create_molecule_from_atoms(atoms)
     }
@@ -496,6 +502,15 @@ impl MolecularGraph {
     ) -> Result<MolecularGraph, SplitError> {
         if atom_indices.is_empty() {
             return Err(SplitError::EmptyGroups);
+        }
+        let mut seen = BitSet::with_capacity(self.atomic_numbers.len());
+        for &atom in atom_indices {
+            if atom >= self.atomic_numbers.len() {
+                return Err(SplitError::InvalidAtomIndex(atom));
+            }
+            if !seen.insert(atom) {
+                return Err(SplitError::OverlappingGroups(atom));
+            }
         }
 
         let mut old_to_new = IntMap::default();

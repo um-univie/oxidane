@@ -1145,10 +1145,10 @@ impl ChiralClassifier for Molecule3D {
         // Identify axial and equatorial ligands
         let (axial_indices, equatorial_indices) =
             self.identify_axial_equatorial(&vectors_and_indices);
-        let is_ordered = axial_indices[0].1 < axial_indices[1].1;
         if axial_indices.len() != 2 || equatorial_indices.len() != 3 {
             return ChiralClass::None;
         }
+        let is_ordered = axial_indices[0].1 < axial_indices[1].1;
         let axial_indices = [axial_indices[0].0, axial_indices[1].0];
         let equatorial_indices = [
             equatorial_indices[0],

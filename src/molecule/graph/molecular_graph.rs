@@ -254,7 +254,8 @@ impl std::cmp::Eq for AtomLabelImplicitHydrogens {}
 
 impl std::cmp::PartialOrd for AtomLabelImplicitHydrogens {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(other.cmp(self))
+        // The same order as `Ord`: reversed, `sort` and `<` disagreed.
+        Some(self.cmp(other))
     }
 }
 

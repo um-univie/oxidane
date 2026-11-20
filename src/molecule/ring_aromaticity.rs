@@ -84,7 +84,8 @@
 
 use crate::molecule::aromaticity::AromaticityFlag;
 use crate::molecule::base::MoleculeCore;
-use rustc_hash::{FxHashMap, FxHashSet};
+use crate::molecule::bond::BondSet;
+use rustc_hash::FxHashMap;
 
 /// The largest ring a Hückel count is taken over, unless the caller says
 /// otherwise.
@@ -284,7 +285,7 @@ pub struct RingFinder {
     counted_bond: Vec<bool>,
     /// The bonds a scored ring may be built from: cyclic, π-capable, and
     /// between atoms with electrons to contribute.
-    scoring_bonds: FxHashSet<(usize, usize)>,
+    scoring_bonds: BondSet,
     /// The smallest cycle known so far through each bond, which bounds how far
     /// that bond's own search has to go.
     best: Vec<u32>,
@@ -316,7 +317,7 @@ impl RingFinder {
     pub fn perceive<M: MoleculeCore + ?Sized>(
         &mut self,
         molecule: &M,
-        cyclic_bonds: &FxHashSet<(usize, usize)>,
+        cyclic_bonds: &BondSet,
         max_size: usize,
     ) {
         // The molecule's own ring bonds are a ring system already; nothing
@@ -334,7 +335,7 @@ impl RingFinder {
     fn perceive_scorable<M: MoleculeCore + ?Sized>(
         &mut self,
         molecule: &M,
-        cyclic_bonds: &FxHashSet<(usize, usize)>,
+        cyclic_bonds: &BondSet,
         max_size: usize,
         perceive_rings: bool,
         scorable: impl Fn(usize, usize) -> bool,
@@ -530,7 +531,7 @@ impl RingFinder {
     /// ring family.
     ///
     /// `flags` is the per-atom electron contribution the model's tables give,
-    /// as [`crate::molecule::aromaticity::MoleculeAromaticity::handle_aromatic_atom`]
+    /// as `handle_aromatic_atom` in [`crate::molecule::aromaticity`]
     /// computes it; `cyclic_bonds` is the molecule's ring bonds and
     /// `conjugated_bonds` the π-capable subset of them from
     /// [`crate::molecule::pi_system::conjugated_ring_bonds`]. A ring takes part
@@ -548,10 +549,10 @@ impl RingFinder {
         &mut self,
         molecule: &M,
         flags: &[AromaticityFlag],
-        cyclic_bonds: &FxHashSet<(usize, usize)>,
-        conjugated_bonds: &FxHashSet<(usize, usize)>,
+        cyclic_bonds: &BondSet,
+        conjugated_bonds: &BondSet,
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
     ) {
         // The ring-size limit is chemistry rather than effort -- see
         // [`MAX_RING_SIZE`] -- and zero means the caller has taken it off.
@@ -740,7 +741,7 @@ impl RingFinder {
         root: u32,
         flags: &[AromaticityFlag],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
     ) {
         self.subset.clear();
         self.subset.push(root);
@@ -776,7 +777,7 @@ impl RingFinder {
         size: usize,
         flags: &[AromaticityFlag],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
     ) {
         // Nothing this branch can reach belongs to another system, so a system
         // with everything already marked ends the branch wherever it is met.
@@ -824,7 +825,7 @@ impl RingFinder {
         &mut self,
         flags: &[AromaticityFlag],
         aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut FxHashSet<(usize, usize)>,
+        aromatic_bonds: &mut BondSet,
     ) {
         let mut electrons = 0usize;
         for position in 0..self.subset.len() {
@@ -1047,7 +1048,7 @@ impl CyclicGraph {
     fn build<M: MoleculeCore + ?Sized>(
         &mut self,
         molecule: &M,
-        cyclic_bonds: &FxHashSet<(usize, usize)>,
+        cyclic_bonds: &BondSet,
         perceive_rings: bool,
     ) {
         self.atoms.clear();

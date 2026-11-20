@@ -1,10 +1,10 @@
+use crate::molecule::bond::Bonds;
 use crate::{
     molecule::bond::{BondOrder, BondTarget},
     molecule::chirality::ChiralClass,
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
-use tinyvec::ArrayVec;
 
 /// How many bonds an atom's inline bond list holds before it overflows.
 ///
@@ -66,7 +66,7 @@ pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
         return Some(0.0);
     }
     if let Some(isotopes) = atomic_number.isotopes() {
-        if let Some(isotope) = isotopes.into_iter().find(|i| i.mass.round() as u16 == mass_number) {
+        if let Some(isotope) = isotopes.into_iter().find(|i| i.mass_number == mass_number) {
             return Some(isotope.mass);
         }
     }
@@ -96,7 +96,7 @@ pub struct Atom {
     pub atom_class: Option<usize>,
     pub position_vector: Option<Vector3D>,
     pub partial_charge: Option<f64>,
-    pub bonds: ArrayVec<[BondTarget; BOND_CAPACITY]>,
+    pub bonds: Bonds,
     pub is_complex: bool,
 }
 
@@ -150,7 +150,7 @@ impl Atom {
         self
     }
 
-    pub fn with_bonds(mut self, bonds: ArrayVec<[BondTarget; 10]>) -> Self {
+    pub fn with_bonds(mut self, bonds: Bonds) -> Self {
         self.bonds = bonds;
         self
     }
@@ -209,7 +209,7 @@ impl Atom {
         self.electronegativity().cmp(&other.electronegativity())
     }
 
-    pub fn bonds(&self) -> &ArrayVec<[BondTarget; 10]> {
+    pub fn bonds(&self) -> &Bonds {
         &self.bonds
     }
 

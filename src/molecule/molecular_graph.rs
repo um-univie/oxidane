@@ -1,4 +1,7 @@
+use crate::bitset::BitSet;
+use crate::int_map::IntMap;
 use crate::io::{SMILESParseError, SMILESParser, SmilesParseOptions};
+use crate::molecule::bond::Bonds;
 use crate::{
     atom::Atom,
     molecule::{
@@ -8,10 +11,7 @@ use crate::{
         traits::*,
     },
 };
-use bit_set::BitSet;
-use nohash_hasher::IntMap;
 use std::fmt;
-use tinyvec::ArrayVec;
 
 impl ToSMILES for MolecularGraph {}
 impl MoleculeChirality for MolecularGraph {}
@@ -78,7 +78,7 @@ pub struct MolecularGraph {
     pub isotopes: Option<Vec<u16>>,
     pub partial_charges: Option<Vec<f64>>,
     pub radical_states: Vec<u8>,
-    atom_bonds: Vec<ArrayVec<[BondTarget; 10]>>,
+    atom_bonds: Vec<Bonds>,
 }
 
 impl MoleculeCore for MolecularGraph {
@@ -105,10 +105,10 @@ impl MoleculeCore for MolecularGraph {
         }
     }
 
-    fn atom_bonds(&self) -> &Vec<ArrayVec<[BondTarget; 10]>> {
+    fn atom_bonds(&self) -> &Vec<Bonds> {
         &self.atom_bonds
     }
-    fn atom_bonds_mut(&mut self) -> &mut Vec<ArrayVec<[BondTarget; 10]>> {
+    fn atom_bonds_mut(&mut self) -> &mut Vec<Bonds> {
         &mut self.atom_bonds
     }
     fn atom_classes(&self) -> &Option<Vec<usize>> {
@@ -233,7 +233,7 @@ impl MolecularGraph {
         isotopes: Option<Vec<u16>>,
         partial_charges: Option<Vec<f64>>,
         radical_states: Vec<u8>,
-        atom_bonds: Vec<ArrayVec<[BondTarget; 10]>>,
+        atom_bonds: Vec<Bonds>,
     ) -> Self {
         MolecularGraph {
             atomic_numbers,
@@ -552,7 +552,7 @@ impl MolecularGraph {
             .as_ref()
             .map(|charges| atom_indices.iter().map(|&idx| charges[idx]).collect());
 
-        let mut atom_bonds = vec![ArrayVec::new(); atom_indices.len()];
+        let mut atom_bonds = vec![Bonds::new(); atom_indices.len()];
 
         for (new_idx, &old_idx) in atom_indices.iter().enumerate() {
             for bond in &self.atom_bonds[old_idx] {

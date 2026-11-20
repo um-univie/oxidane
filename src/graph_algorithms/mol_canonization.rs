@@ -1,4 +1,5 @@
 use crate::io::SMILESParseError;
+use crate::io::SmilesInternals;
 use crate::molecule::aromaticity::{Aromatizer, default_aromaticity_model};
 use crate::molecule::chirality::*;
 use crate::molecule::graph::AtomInvariant;

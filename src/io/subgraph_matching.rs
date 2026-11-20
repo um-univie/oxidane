@@ -1,8 +1,9 @@
 /*!
 # Subgraph Isomorphism for SMARTS Pattern Matching
 
-This module implements SMARTS pattern matching using petgraph's efficient subgraph
-isomorphism algorithms. It handles the special requirements of SMARTS including:
+This module implements SMARTS pattern matching as subgraph monomorphism, with
+the search in [`crate::graph_algorithms::monomorphism`]. It handles the special
+requirements of SMARTS including:
 
 - Logical atom expressions (AND, OR, NOT)
 - Wildcard atoms and bonds
@@ -14,11 +15,10 @@ isomorphism algorithms. It handles the special requirements of SMARTS including:
 
 ## Algorithm Overview
 
-Uses petgraph's `subgraph_isomorphisms_iter` with custom node and edge matching logic:
-1. Convert SMARTS pattern and molecule to petgraph UnGraph
-2. Define node matching function for SMARTS atom expressions
-3. Define edge matching function for SMARTS bond expressions
-4. Use petgraph's optimized isomorphism detection
+1. Precompute the molecule's ring and aromaticity information
+2. Define node matching for SMARTS atom expressions
+3. Define edge matching for SMARTS bond expressions
+4. Search for every injective, edge-preserving mapping of pattern onto molecule
 5. Return all valid mappings
 
 ## SMARTS-Specific Features
@@ -29,13 +29,14 @@ Uses petgraph's `subgraph_isomorphisms_iter` with custom node and edge matching 
 - **Performance optimizations** with IntMap and FxHashSet
 */
 
+use crate::bitset::BitSet;
 use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::graph_algorithms::monomorphism::Monomorphism;
+use crate::int_map::IntMap;
 use crate::molecule::bond::BondOrder;
+use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::traits::*;
-use bit_set::BitSet;
-use nohash_hasher::IntMap;
 use rustc_hash::FxHashSet;
 use std::collections::{HashMap, HashSet};
 
@@ -221,7 +222,7 @@ pub struct RingInfo {
     /// All ring sizes for each atom
     pub atom_ring_sizes: IntMap<usize, FxHashSet<usize>>,
     /// Bonds that are part of a ring, stored as ordered (min, max) atom pairs
-    pub cyclic_bonds: FxHashSet<(usize, usize)>,
+    pub cyclic_bonds: BondSet,
     /// Atoms that lie on a ring. Exact for any ring size, unlike
     /// [`RingInfo::atom_ring_count`], which is derived from enumerating simple
     /// cycles and so stops at `MAX_RING_SIZE`.
@@ -234,7 +235,7 @@ pub struct AromaticityInfo {
     /// Whether each atom is aromatic
     pub is_aromatic: IntMap<usize, bool>,
     /// Whether each bond is aromatic
-    pub aromatic_bonds: FxHashSet<(usize, usize)>,
+    pub aromatic_bonds: BondSet,
 }
 
 /// What the matcher needs to know about a molecule before it looks at a
@@ -313,7 +314,7 @@ fn compute_ring_info(molecule: &MolecularGraph) -> RingInfo {
 /// used when the molecule is processed normally.
 fn compute_aromaticity_info(molecule: &MolecularGraph) -> AromaticityInfo {
     let mut is_aromatic = IntMap::default();
-    let mut aromatic_bonds = FxHashSet::default();
+    let mut aromatic_bonds = BondSet::new();
 
     // Read the molecule as it stands rather than perceiving again.
     //
@@ -394,7 +395,9 @@ fn total_hydrogens(molecule: &MolecularGraph, atom: usize) -> usize {
     molecule.number_of_bonded_element(atom, 1)
 }
 
-/// Simplified SMARTS matcher using petgraph
+/// A SMARTS pattern bound to one molecule, ready to search.
+///
+/// The name is historical: it no longer uses petgraph.
 pub struct PetgraphSMARTSMatcher<'a> {
     pattern: &'a CxSMARTSPattern,
     molecule: &'a MolecularGraph,
@@ -441,7 +444,7 @@ fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
 }
 
 impl<'a> PetgraphSMARTSMatcher<'a> {
-    /// Create a new petgraph-based SMARTS matcher
+    /// Binds `pattern` to `molecule`.
     pub fn new(pattern: &'a CxSMARTSPattern, molecule: &'a MolecularGraph) -> Self {
         Self::build(
             pattern,
@@ -903,17 +906,16 @@ pub fn smarts_matches_with(
     PetgraphSMARTSMatcher::with_context(pattern, molecule, context).has_match()
 }
 
-/// New petgraph-based API functions (placeholder for now)
+/// The same as [`find_smarts_matches`]; the name is historical.
 pub fn find_smarts_matches_petgraph(
     pattern: &CxSMARTSPattern,
     molecule: &MolecularGraph,
 ) -> Vec<HashMap<usize, usize>> {
-    // For now, fall back to the original implementation until we fix the petgraph API
     find_smarts_matches(pattern, molecule)
 }
 
+/// The same as [`smarts_matches`]; the name is historical.
 pub fn smarts_matches_petgraph(pattern: &CxSMARTSPattern, molecule: &MolecularGraph) -> bool {
-    // For now, fall back to the original implementation until we fix the petgraph API
     smarts_matches(pattern, molecule)
 }
 

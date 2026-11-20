@@ -325,6 +325,72 @@ pub trait MolecularDescriptors: MoleculeCore {
         count
     }
 
+    /// The topological polar surface area, in square angstroms.
+    ///
+    /// Ertl's sum over nitrogen and oxygen, which stands in for how much of the
+    /// molecule a membrane has to strip of water. Sulfur and phosphorus were
+    /// fitted too but are left out by convention, since the values they were
+    /// fitted against are the ones every published threshold assumes.
+    fn topological_polar_surface_area(&self) -> f64 {
+        self.polar_surface_area(false)
+    }
+
+    /// [`MolecularDescriptors::topological_polar_surface_area`], with the
+    /// option of counting sulfur and phosphorus as Ertl also tabulated them.
+    fn polar_surface_area(&self, include_sulfur_and_phosphorus: bool) -> f64 {
+        let mut total = 0.0;
+        for atom in 0..self.len() {
+            total += match self.get_atomic_number(atom) {
+                7 | 8 => self.polar_contribution(atom),
+                15 | 16 if include_sulfur_and_phosphorus => self.polar_contribution(atom),
+                _ => 0.0,
+            };
+        }
+        total
+    }
+
+    /// The Wildman-Crippen log P and molar refractivity, as `(log P, MR)`.
+    ///
+    /// Both are sums of per-atom contributions; see
+    /// [`crate::molecule::crippen`] for what an atom is classified as and why
+    /// the classification is order-dependent.
+    ///
+    /// # Examples
+    /// ```
+    /// use oxidane::molecule::MolecularGraph;
+    /// use oxidane::molecule::descriptors::MolecularDescriptors;
+    /// let caffeine =
+    ///     MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
+    /// let (log_p, refractivity) = caffeine.crippen_descriptors();
+    /// assert!((log_p + 1.0293).abs() < 1e-3);
+    /// assert!((refractivity - 51.196).abs() < 1e-3);
+    /// ```
+    fn crippen_descriptors(&self) -> (f64, f64) {
+        crate::molecule::crippen::crippen_descriptors(self)
+    }
+
+    /// The Wildman-Crippen log P on its own.
+    fn crippen_log_p(&self) -> f64 {
+        self.crippen_descriptors().0
+    }
+
+    /// The Wildman-Crippen molar refractivity on its own.
+    fn crippen_molar_refractivity(&self) -> f64 {
+        self.crippen_descriptors().1
+    }
+
+    /// Gasteiger-Marsili partial charges, one per atom. See
+    /// [`crate::molecule::charges::gasteiger_charges`] -- this is topology
+    /// only, unlike the geometry-dependent
+    /// [`crate::molecule::charges::qeq_charges`], which needs positions and
+    /// so isn't a method here.
+    fn gasteiger_charges(&self) -> Vec<f64> {
+        crate::molecule::charges::gasteiger_charges(self)
+    }
+}
+
+/// The helpers behind [`MolecularDescriptors`], kept out of the public API.
+pub(crate) trait DescriptorInternals: MolecularDescriptors {
     /// Whether an atom is one that a bond to it cannot usefully turn about:
     /// a terminal atom, one carrying a triple bond, or a symmetric top.
     fn is_rotation_anchor(&self, atom: usize) -> bool {
@@ -371,7 +437,7 @@ pub trait MolecularDescriptors: MoleculeCore {
     fn is_conjugated_amide_end(
         &self,
         atom: usize,
-        cyclic_bonds: &rustc_hash::FxHashSet<(usize, usize)>,
+        cyclic_bonds: &crate::molecule::bond::BondSet,
     ) -> bool {
         let is_carbonyl = |candidate: usize| {
             self.get_atomic_number(candidate) == 6
@@ -414,30 +480,6 @@ pub trait MolecularDescriptors: MoleculeCore {
             .iter()
             .filter(|bond| self.get_atomic_number(bond.target()) != 1)
             .count()
-    }
-
-    /// The topological polar surface area, in square angstroms.
-    ///
-    /// Ertl's sum over nitrogen and oxygen, which stands in for how much of the
-    /// molecule a membrane has to strip of water. Sulfur and phosphorus were
-    /// fitted too but are left out by convention, since the values they were
-    /// fitted against are the ones every published threshold assumes.
-    fn topological_polar_surface_area(&self) -> f64 {
-        self.polar_surface_area(false)
-    }
-
-    /// [`MolecularDescriptors::topological_polar_surface_area`], with the
-    /// option of counting sulfur and phosphorus as Ertl also tabulated them.
-    fn polar_surface_area(&self, include_sulfur_and_phosphorus: bool) -> f64 {
-        let mut total = 0.0;
-        for atom in 0..self.len() {
-            total += match self.get_atomic_number(atom) {
-                7 | 8 => self.polar_contribution(atom),
-                15 | 16 if include_sulfur_and_phosphorus => self.polar_contribution(atom),
-                _ => 0.0,
-            };
-        }
-        total
     }
 
     /// What one atom contributes to the polar surface area.
@@ -520,46 +562,9 @@ pub trait MolecularDescriptors: MoleculeCore {
         }
         false
     }
-
-    /// The Wildman-Crippen log P and molar refractivity, as `(log P, MR)`.
-    ///
-    /// Both are sums of per-atom contributions; see
-    /// [`crate::molecule::crippen`] for what an atom is classified as and why
-    /// the classification is order-dependent.
-    ///
-    /// # Examples
-    /// ```
-    /// use oxidane::molecule::MolecularGraph;
-    /// use oxidane::molecule::descriptors::MolecularDescriptors;
-    /// let caffeine =
-    ///     MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
-    /// let (log_p, refractivity) = caffeine.crippen_descriptors();
-    /// assert!((log_p + 1.0293).abs() < 1e-3);
-    /// assert!((refractivity - 51.196).abs() < 1e-3);
-    /// ```
-    fn crippen_descriptors(&self) -> (f64, f64) {
-        crate::molecule::crippen::crippen_descriptors(self)
-    }
-
-    /// The Wildman-Crippen log P on its own.
-    fn crippen_log_p(&self) -> f64 {
-        self.crippen_descriptors().0
-    }
-
-    /// The Wildman-Crippen molar refractivity on its own.
-    fn crippen_molar_refractivity(&self) -> f64 {
-        self.crippen_descriptors().1
-    }
-
-    /// Gasteiger-Marsili partial charges, one per atom. See
-    /// [`crate::molecule::charges::gasteiger_charges`] -- this is topology
-    /// only, unlike the geometry-dependent
-    /// [`crate::molecule::charges::qeq_charges`], which needs positions and
-    /// so isn't a method here.
-    fn gasteiger_charges(&self) -> Vec<f64> {
-        crate::molecule::charges::gasteiger_charges(self)
-    }
 }
+
+impl<M: MolecularDescriptors + ?Sized> DescriptorInternals for M {}
 
 /// What a nitrogen the table does not cover contributes.
 ///

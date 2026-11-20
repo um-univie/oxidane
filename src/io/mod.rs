@@ -16,5 +16,6 @@ pub use gml_rule::*;
 pub use inchi::*;
 pub use molfile::*;
 pub use sdf::*;
+pub(crate) use smiles::SmilesInternals;
 pub use smiles::*;
 pub use subgraph_matching::*;

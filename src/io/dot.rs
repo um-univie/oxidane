@@ -1,6 +1,6 @@
 use crate::io::ToSMILES;
 use crate::molecule::Molecule;
-use petgraph::dot::Dot;
+use crate::molecule::graph::GraphInternals;
 use std::io::Write;
 
 /// Writes the molecule's graph, with bonds as nodes and implicit hydrogens
@@ -35,6 +35,5 @@ pub fn to_dot_file<T: Molecule + ToSMILES>(
     };
     let graph = mol.to_ungraph_with_edge_nodes_and_implicit_hydrogens();
     let mut output = std::fs::File::create(file_name)?;
-    let dot = Dot::new(&graph);
-    write!(output, "{:?}", dot)
+    output.write_all(graph.to_dot().as_bytes())
 }

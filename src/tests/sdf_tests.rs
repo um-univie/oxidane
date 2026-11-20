@@ -345,7 +345,7 @@ mod perception {
             &[&atom(0.0, 0.0, "C"), &atom(1.0, 0.0, "C"), &atom(2.0, 0.0, "O")],
             &["  1  2  1  0", "  2  3  1  0"],
         ));
-        assert_eq!(molecule.molecular_formula().to_string(), "C2H6O1");
+        assert_eq!(molecule.molecular_formula().to_string(), "C2H6O");
         assert_eq!(molecule.atomic_numbers().len(), 9);
         // Every per-atom vector grows with them, `positions` included: it is
         // indexed directly, and leaving it short made the next question about
@@ -498,7 +498,7 @@ mod perception {
         // Column 48..51 is the valence; 15 is the format's zero.
         potassium.replace_range(48..51, " 15");
         let molecule = read(&block(&[&potassium], &[]));
-        assert_eq!(molecule.molecular_formula().to_string(), "K1");
+        assert_eq!(molecule.molecular_formula().to_string(), "K");
     }
 }
 

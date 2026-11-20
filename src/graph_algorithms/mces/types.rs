@@ -1,7 +1,7 @@
 use super::reconstruct::Resolved;
+use crate::graph_algorithms::ungraph::{NodeIndex, UnGraph};
 use crate::molecule::bond::BondOrder;
 use crate::molecule::graph::AtomLabel;
-use petgraph::graph::{NodeIndex, UnGraph};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
@@ -56,8 +56,8 @@ pub(super) struct LineGraph {
     /// line-graph node -> the two original atom indices (as `NodeIndex` into
     /// `original_graph`) making up that bond, ordered `source < target`.
     pub edge_map: FxHashMap<NodeIndex, (NodeIndex, NodeIndex)>,
-    /// line-graph node -> a stable id for the original bond (its petgraph edge
-    /// index), used to de-duplicate cliques already covered by a larger one.
+    /// line-graph node -> a stable id for the original bond (its edge
+    /// index in `original_graph`), used to de-duplicate cliques already covered by a larger one.
     pub clique_map: FxHashMap<NodeIndex, usize>,
     pub original_graph: Rc<McesGraph>,
     /// Index of this graph within the current n-ary search's `clique_vectors`

@@ -4,8 +4,11 @@
 pub mod cookbook {}
 
 pub mod atom;
+pub mod bitset;
 pub mod consts;
 pub mod graph_algorithms;
+pub mod inline_vec;
+pub mod int_map;
 pub mod io;
 pub mod ml;
 pub mod molecular_formula;

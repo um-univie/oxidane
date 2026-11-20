@@ -20,6 +20,7 @@ mod canonization_stress_tests {
     use crate::graph_algorithms::mol_canonization::{
         canonicalize_and_sort_smiles, canonize_mol, reorder_molecule,
     };
+    use crate::io::SmilesInternals;
     use crate::molecular_formula::MolecularFormula;
     use crate::prelude::*;
     use rand::prelude::*;

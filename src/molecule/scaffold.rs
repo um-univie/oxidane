@@ -127,7 +127,7 @@ pub fn murcko_scaffold_atoms<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<usiz
 ///
 /// let lactam = MolecularGraph::from_smiles_single("O=C1CCCN1C").unwrap();
 /// // The N-methyl goes; the carbonyl oxygen stays.
-/// assert_eq!(murcko_scaffold(&lactam).molecular_formula().to_string(), "C4H7N1O1");
+/// assert_eq!(murcko_scaffold(&lactam).molecular_formula().to_string(), "C4H7NO");
 /// ```
 pub fn murcko_scaffold(molecule: &MolecularGraph) -> MolecularGraph {
     let atoms = murcko_scaffold_atoms(molecule);

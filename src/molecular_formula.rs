@@ -4,7 +4,7 @@ use core::{
     fmt::{Display, Formatter},
     str::FromStr,
 };
-use nohash_hasher::IntMap;
+use std::collections::BTreeMap;
 use crate::molecule::forcefield::lanes::{self, LANES, Lanes, LanesOp};
 
 // TODO: make this a parameter
@@ -12,26 +12,47 @@ const PRECISION: f64 = 1000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MolecularFormula {
-    elements: IntMap<u8, usize>,
+    elements: BTreeMap<u8, usize>,
 }
 
 impl Default for MolecularFormula {
     fn default() -> Self {
-        Self::new(IntMap::default())
+        Self::new(BTreeMap::new())
     }
 }
 
+/// Hill notation: carbon first and hydrogen second when there is carbon,
+/// every other element in alphabetical order of its symbol, a count only
+/// where it is more than one -- `C2H6O`, `CH3Br`, `ClH`. A wildcard atom is
+/// `*`.
 impl Display for MolecularFormula {
-    // TODO make this more efficient
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let mut elements = self
+        let symbol = |atom: u8| -> String {
+            if atom == crate::atom::WILDCARD_ATOMIC_NUMBER {
+                crate::atom::WILDCARD_SYMBOL.to_string()
+            } else {
+                atom.atomic_symbol().unwrap_or("?").to_string()
+            }
+        };
+        let mut elements: Vec<(String, usize)> = self
             .elements
             .iter()
-            .map(|(&atom, &count)| (atom.atomic_symbol().unwrap().into(), count))
-            .collect::<Vec<(String, usize)>>();
-        elements.sort_by(|(atom1, _), (atom2, _)| atom1.cmp(atom2));
-        for (atom, count) in elements {
-            write!(f, "{}{}", atom, count)?;
+            .filter(|&(_, &count)| count > 0)
+            .map(|(&atom, &count)| (symbol(atom), count))
+            .collect();
+        let has_carbon = self.elements.get(&6).is_some_and(|&count| count > 0);
+        let rank = |symbol: &str| match symbol {
+            "C" if has_carbon => 0,
+            "H" if has_carbon => 1,
+            _ => 2,
+        };
+        elements.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0)));
+        for (symbol, count) in elements {
+            if count == 1 {
+                write!(f, "{symbol}")?;
+            } else {
+                write!(f, "{symbol}{count}")?;
+            }
         }
         Ok(())
     }
@@ -77,7 +98,7 @@ impl FromStr for MolecularFormula {
         // Reject unsupported syntax rather than silently changing its meaning.
         let bytes = s.as_bytes();
         let mut cursor = 0;
-        let mut elements: IntMap<u8, usize> = IntMap::default();
+        let mut elements: BTreeMap<u8, usize> = BTreeMap::new();
         if bytes.is_empty() {
             return Err(ParseFormulaError);
         }
@@ -114,23 +135,23 @@ impl FromStr for MolecularFormula {
 
 #[derive(Debug, Clone, Default)]
 pub struct IsotopicPattern {
-    pub buckets: IntMap<usize, (f64, f64)>,
+    pub buckets: BTreeMap<usize, (f64, f64)>,
 }
 
 impl IsotopicPattern {
     pub fn new(abundances: &[f64], masses: &[f64]) -> Self {
-        let mut buckets = IntMap::default();
+        let mut buckets = BTreeMap::new();
         for (&intensity, &mass) in abundances.iter().zip(masses.iter()) {
             let mass_index = (PRECISION * mass).round() as usize;
             match buckets.entry(mass_index) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
                     let bucket: &mut (f64, f64) = entry.get_mut();
                     let mass_sum = mass * intensity + bucket.0 * bucket.1;
                     let intensity_sum = intensity + bucket.1;
                     bucket.0 = mass_sum / intensity_sum;
                     bucket.1 += intensity;
                 }
-                std::collections::hash_map::Entry::Vacant(entry) => {
+                std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert((mass, intensity));
                 }
             }
@@ -217,7 +238,7 @@ impl IsotopicPattern {
     }
 
     pub fn shift(&mut self, shift: f64) {
-        let mut new_buckets = IntMap::default();
+        let mut new_buckets = BTreeMap::new();
         for bucket in self.buckets.values_mut() {
             let mass = bucket.0 + shift;
             let mass_index = (PRECISION * mass).round() as usize;
@@ -249,7 +270,7 @@ impl From<[f64; 2]> for Isotope {
 }
 
 impl MolecularFormula {
-    pub fn new(elements: IntMap<u8, usize>) -> Self {
+    pub fn new(elements: BTreeMap<u8, usize>) -> Self {
         Self { elements }
     }
 
@@ -261,7 +282,8 @@ impl MolecularFormula {
         formula
     }
 
-    pub fn elements(&self) -> &IntMap<u8, usize> {
+    /// How many atoms of each element, by atomic number.
+    pub fn elements(&self) -> &BTreeMap<u8, usize> {
         &self.elements
     }
     /// Merges two molecular formulas.
@@ -388,11 +410,23 @@ impl MolecularFormula {
         let mut lightest_mass = 0.0;
         let mut elements = Vec::new();
         for (atomic_number, &count) in &self.elements {
-            let Some(isotopes) = atomic_number.isotopes() else {
-                continue;
-            };
-            let isotopes: Vec<(f64, f64)> =
-                isotopes.map(|isotope| (isotope.mass, isotope.abundance)).collect();
+            let mut isotopes: Vec<(f64, f64)> = atomic_number
+                .isotopes()
+                .map(|isotopes| {
+                    isotopes
+                        .map(|isotope| (isotope.mass, isotope.abundance))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // An element with no natural isotopes -- technetium, the
+            // actinides past uranium -- is its conventional nuclide.
+            if isotopes.is_empty() {
+                let Some(mass) = atomic_number.monoisotopic_mass().filter(|&mass| mass > 0.0)
+                else {
+                    continue;
+                };
+                isotopes.push((mass, 1.0));
+            }
             let Some(lightest) = isotopes.iter().map(|&(mass, _)| mass).min_by(f64::total_cmp) else {
                 continue;
             };

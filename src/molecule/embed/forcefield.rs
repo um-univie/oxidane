@@ -16,13 +16,14 @@ const MIN_ANGLE_BOND_LENGTH: f64 = 1e-8;
 
 use super::bounds::{Geometry, angle_bounds_for_triple};
 use super::torsion_preferences::TORSION_PREFERENCES;
+use crate::bitset::BitSet;
 use crate::io::{AtomExpression, LogicalOperator};
 use crate::io::{CxSMARTSPattern, find_smarts_matches, parse_cxsmarts};
+use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::utils::order_tuple;
 use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
 use crate::vector::Vector3D;
-use bit_set::BitSet;
 use chemistry_consts::ElementProperties;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -497,7 +498,7 @@ pub(super) const MIN_MACROCYCLE_SIZE: usize = 9;
 fn ring_bookkeeping<T: MoleculeCore>(mol: &T) -> Rings {
     let rings = crate::molecule::topology::smallest_rings(mol);
     let ring_sizes: FxHashSet<usize> = rings.iter().map(|ring| ring.len()).collect();
-    let ring_bonds: Vec<FxHashSet<(usize, usize)>> = rings
+    let ring_bonds: Vec<BondSet> = rings
         .iter()
         .map(|ring| {
             (0..ring.len())
@@ -506,7 +507,7 @@ fn ring_bookkeeping<T: MoleculeCore>(mol: &T) -> Rings {
         })
         .collect();
 
-    let mut excluded = FxHashSet::default();
+    let mut excluded = BondSet::new();
     let mut memberships: FxHashMap<(usize, usize), usize> = FxHashMap::default();
     for bonds in &ring_bonds {
         for &bond in bonds {
@@ -535,8 +536,8 @@ fn ring_bookkeeping<T: MoleculeCore>(mol: &T) -> Rings {
             }
         }
     }
-    let mut in_macrocycle = FxHashSet::default();
-    let mut in_small_ring = FxHashSet::default();
+    let mut in_macrocycle = BondSet::new();
+    let mut in_small_ring = BondSet::new();
     for (ring, bonds) in rings.iter().zip(&ring_bonds) {
         let side = if ring.len() >= MIN_MACROCYCLE_SIZE {
             &mut in_macrocycle
@@ -556,11 +557,11 @@ fn ring_bookkeeping<T: MoleculeCore>(mol: &T) -> Rings {
 /// What the torsion rules need to know about a molecule's rings.
 struct Rings {
     /// Bonds of fused or bridged small rings, which no rule may touch.
-    excluded: FxHashSet<(usize, usize)>,
+    excluded: BondSet,
     /// Every ring size present, for deciding which rule sets can match.
     sizes: FxHashSet<usize>,
-    in_macrocycle: FxHashSet<(usize, usize)>,
-    in_small_ring: FxHashSet<(usize, usize)>,
+    in_macrocycle: BondSet,
+    in_small_ring: BondSet,
 }
 
 impl Rings {
@@ -576,11 +577,11 @@ impl Rings {
 
 fn rule_candidate_bonds<T: MoleculeCore>(
     mol: &T,
-    cyclic_bonds: &FxHashSet<(usize, usize)>,
+    cyclic_bonds: &BondSet,
     rings: &Rings,
     small_rings: bool,
-) -> FxHashSet<(usize, usize)> {
-    let mut candidates = FxHashSet::default();
+) -> BondSet {
+    let mut candidates = BondSet::new();
     for b in 0..mol.len() {
         for bond in mol.get_atom_bonds(b).unwrap_or_default() {
             let c = bond.target();
@@ -626,7 +627,7 @@ fn rule_candidate_bonds<T: MoleculeCore>(
 fn experimental_torsions_by_bond(
     graph: &MolecularGraph,
     patterns: &[&CompiledPreference],
-    candidates: &FxHashSet<(usize, usize)>,
+    candidates: &BondSet,
 ) -> FxHashMap<(usize, usize), Vec<Torsion>> {
     let mut by_bond: FxHashMap<(usize, usize), Vec<Torsion>> = FxHashMap::default();
     for (pattern, terms, _) in patterns.iter().copied() {

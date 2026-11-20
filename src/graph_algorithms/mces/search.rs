@@ -1,7 +1,6 @@
 use super::types::{AlgorithmState, Clique, ModularProductGraph};
-use bit_set::BitSet;
-use petgraph::graph::NodeIndex;
-use petgraph::visit::{Dfs, Walker};
+use crate::bitset::BitSet;
+use crate::graph_algorithms::ungraph::NodeIndex;
 use std::rc::Rc;
 
 /// Connected components of a modular product graph (only counting the
@@ -14,10 +13,10 @@ fn find_connected_components(graph: &ModularProductGraph) -> Vec<Vec<NodeIndex>>
         if visited[start.index()] {
             continue;
         }
-        let component: Vec<NodeIndex> = Dfs::new(&graph.graph, start)
-            .iter(&graph.graph)
-            .inspect(|node| visited[node.index()] = true)
-            .collect();
+        let component = graph.graph.depth_first(start);
+        for node in &component {
+            visited[node.index()] = true;
+        }
         if !component.is_empty() {
             components.push(component);
         }
@@ -170,12 +169,12 @@ impl CliqueIterator {
             mut excluded,
         }) = self.stack.pop()
         {
-            if candidates.count() + clique.count() < state.maximum {
+            if candidates.len() + clique.len() < state.maximum {
                 continue;
             }
 
             if candidates.is_empty() && excluded.is_empty() {
-                if clique.count() < state.maximum {
+                if clique.len() < state.maximum {
                     continue;
                 }
                 // A 3-vertex clique's *actual* matched-bond count can end up
@@ -186,8 +185,8 @@ impl CliqueIterator {
                 // never affected by that ambiguity and is safe to use
                 // immediately, which is what lets pruning kick in during the
                 // same search pass instead of only on the next one.
-                if !state.enumerate_all && clique.count() > state.maximum && clique.count() != 3 {
-                    state.maximum = clique.count();
+                if !state.enumerate_all && clique.len() > state.maximum && clique.len() != 3 {
+                    state.maximum = clique.len();
                 }
                 return Some(clique.iter().map(NodeIndex::new).collect());
             }
@@ -230,7 +229,7 @@ impl CliqueIterator {
             .iter()
             .chain(excluded.iter())
             .map(NodeIndex::new)
-            .max_by_key(|&u| self.neighbors_within(candidates, u).count())
+            .max_by_key(|&u| self.neighbors_within(candidates, u).len())
     }
 
     /// Inserts a branch keeping the stack sorted by clique size (ascending),
@@ -239,7 +238,7 @@ impl CliqueIterator {
     fn push_stack(&mut self, value: Triple) {
         let pos = self
             .stack
-            .binary_search_by(|x| x.clique.count().cmp(&value.clique.count()))
+            .binary_search_by(|x| x.clique.len().cmp(&value.clique.len()))
             .unwrap_or_else(|pos| pos);
         self.stack.insert(pos, value);
     }
@@ -286,7 +285,7 @@ pub(super) fn greedy_clique_lower_bound(graph: &ModularProductGraph) -> usize {
     }
 
     let mut by_degree: Vec<usize> = (0..n).collect();
-    by_degree.sort_by_key(|&v| std::cmp::Reverse(adjacency[v].count()));
+    by_degree.sort_by_key(|&v| std::cmp::Reverse(adjacency[v].len()));
 
     let mut best = 0;
     for &start in by_degree.iter().take(n.min(8)) {
@@ -300,7 +299,7 @@ pub(super) fn greedy_clique_lower_bound(graph: &ModularProductGraph) -> usize {
             next = candidates.iter().max_by_key(|&idx| {
                 let mut degree_within = candidates.clone();
                 degree_within.intersect_with(&adjacency[idx]);
-                degree_within.count()
+                degree_within.len()
             });
         }
         best = best.max(size);

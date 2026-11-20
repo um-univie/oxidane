@@ -1,8 +1,8 @@
 use super::types::{Clique, McesGraph, ModularProductGraph, MolGraphType};
+use crate::bitset::BitSet;
+use crate::graph_algorithms::ungraph::NodeIndex;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::graph::AtomLabel;
-use bit_set::BitSet;
-use petgraph::graph::NodeIndex;
 use rustc_hash::FxHashMap;
 
 /// One matched bond of the common subgraph, in each input molecule's own atom

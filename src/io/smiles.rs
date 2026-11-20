@@ -1,7 +1,9 @@
+use crate::molecule::base::CoreInternals;
 use std::fmt::Write as _;
 
 use crate::atom::Atom;
 use crate::atom::{BOND_CAPACITY, WILDCARD_ATOMIC_NUMBER, WILDCARD_SYMBOL};
+pub use crate::int_map::IntMap;
 use crate::molecule::aromaticity::{AromaticityModel, default_aromaticity_model};
 use crate::molecule::graph::Node;
 pub use crate::{
@@ -11,7 +13,6 @@ pub use crate::{
     molecule::traits::*,
 };
 pub use chemistry_consts::ElementProperties;
-pub use nohash_hasher::IntMap;
 
 #[derive(Debug, Clone)]
 pub enum SMILESParseError {
@@ -1227,6 +1228,25 @@ impl<'a> SMILESParser<'a> {
             }
         }
 
+        // Lower case is for the elements the aromaticity model knows: the
+        // OpenSMILES set, and tellurium and silicon as RDKit adds them. Any
+        // other element is never aromatic here, so `[ge]` could only be read
+        // by guessing a Kekule structure for it, and which one the guess
+        // picked then showed in the canonical form. RDKit refuses it too.
+        if self
+            .element_buffer
+            .starts_with(|c: char| c.is_ascii_lowercase())
+            && !matches!(
+                self.element_buffer.as_str(),
+                "b" | "c" | "n" | "o" | "p" | "s" | "se" | "as" | "te" | "si"
+            )
+        {
+            return Err(SMILESParseError::InvalidAromatic(format!(
+                "[{}] cannot be aromatic",
+                self.element_buffer
+            )));
+        }
+
         *position += 1;
         let start_position = *position;
 
@@ -1916,6 +1936,94 @@ pub trait ToSMILES: Molecule {
         relabel_smiles_numbers(&smiles)
     }
 
+    fn to_smiles_with_implicit_hydrogens(&self) -> String {
+        if self.atomic_numbers().is_empty() {
+            return String::new();
+        }
+        let mut smiles = String::new();
+        let components = self.get_components();
+
+        for component in components {
+            let rings = &mut Vec::new();
+            let mut visited = vec![false; self.atomic_numbers().len()];
+            // Track traversal order of atoms
+            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
+
+            let root_index = component
+                .iter()
+                .find(|&&x| self.atomic_numbers()[x] != 1)
+                .unwrap_or(&component[0]);
+
+            let root = self.build_smiles_tree(
+                *root_index,
+                BondOrder::Single,
+                None,
+                &mut visited,
+                rings,
+                &mut traversal_order,
+            );
+
+            // Sort rings based on when their first atom was encountered in traversal
+            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
+                IntMap::default();
+            let mut ring_number = 1;
+
+            // Process rings in order of first appearance in traversal, and an
+            // atom opening several of them in the order its partners are
+            // reached -- see the canonical writer above.
+            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
+            for (place, &atom_index) in traversal_order.iter().enumerate() {
+                if atom_index < position.len() {
+                    position[atom_index] = place;
+                }
+            }
+            for &atom_idx in &traversal_order {
+                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
+                    .iter()
+                    .filter(|(start, _, _)| *start == atom_idx)
+                    .collect();
+                opening
+                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
+                for (start, end, bond_order) in opening {
+                    ring_closures
+                        .entry(*start)
+                        .or_default()
+                        .push((*end, ring_number, *bond_order));
+                    ring_closures
+                        .entry(*end)
+                        .or_default()
+                        .push((*start, ring_number, *bond_order));
+                    ring_number += 1;
+                }
+            }
+
+            // The digits an atom carries are written in ascending order, and
+            // they are the numbers the string will actually show -- see
+            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
+            // lists, so the neighbour ordering a tag is written against moves
+            // with the digits and the stereochemistry says what it always said.
+            settle_ring_labels(&root, self.atomic_numbers().len(), &mut ring_closures);
+
+            if !smiles.is_empty() {
+                smiles.push('.');
+            }
+
+            let directional_marks = self.directional_bond_marks(&root);
+            let allene_orders = self.allene_emission_orders(&root, &ring_closures);
+            self.construct_smiles(
+                &mut smiles,
+                &root,
+                &ring_closures,
+                &directional_marks,
+                &allene_orders,
+            )
+        }
+        relabel_smiles_numbers(&smiles)
+    }
+}
+
+/// The helpers behind [`ToSMILES`], kept out of the public API.
+pub(crate) trait SmilesInternals: ToSMILES {
     /// Computes the directional single bonds (`/`, `\`) that express cis/trans
     /// double-bond stereochemistry, keyed by the child atom of the bond that
     /// carries the mark (the child's parent bond is the directional one).
@@ -2504,7 +2612,7 @@ pub trait ToSMILES: Molecule {
     ///
     /// # Example
     ///
-    /// ```rust
+    /// ```text
     /// use oxidane::prelude::*;
     ///
     /// let molecule = MolecularGraph::from_smiles("c1ccccc1").unwrap();
@@ -3061,92 +3169,9 @@ pub trait ToSMILES: Molecule {
         }
         orders
     }
-
-    fn to_smiles_with_implicit_hydrogens(&self) -> String {
-        if self.atomic_numbers().is_empty() {
-            return String::new();
-        }
-        let mut smiles = String::new();
-        let components = self.get_components();
-
-        for component in components {
-            let rings = &mut Vec::new();
-            let mut visited = vec![false; self.atomic_numbers().len()];
-            // Track traversal order of atoms
-            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
-
-            let root_index = component
-                .iter()
-                .find(|&&x| self.atomic_numbers()[x] != 1)
-                .unwrap_or(&component[0]);
-
-            let root = self.build_smiles_tree(
-                *root_index,
-                BondOrder::Single,
-                None,
-                &mut visited,
-                rings,
-                &mut traversal_order,
-            );
-
-            // Sort rings based on when their first atom was encountered in traversal
-            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
-                IntMap::default();
-            let mut ring_number = 1;
-
-            // Process rings in order of first appearance in traversal, and an
-            // atom opening several of them in the order its partners are
-            // reached -- see the canonical writer above.
-            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
-            for (place, &atom_index) in traversal_order.iter().enumerate() {
-                if atom_index < position.len() {
-                    position[atom_index] = place;
-                }
-            }
-            for &atom_idx in &traversal_order {
-                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
-                    .iter()
-                    .filter(|(start, _, _)| *start == atom_idx)
-                    .collect();
-                opening
-                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
-                for (start, end, bond_order) in opening {
-                    ring_closures
-                        .entry(*start)
-                        .or_default()
-                        .push((*end, ring_number, *bond_order));
-                    ring_closures
-                        .entry(*end)
-                        .or_default()
-                        .push((*start, ring_number, *bond_order));
-                    ring_number += 1;
-                }
-            }
-
-            // The digits an atom carries are written in ascending order, and
-            // they are the numbers the string will actually show -- see
-            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
-            // lists, so the neighbour ordering a tag is written against moves
-            // with the digits and the stereochemistry says what it always said.
-            settle_ring_labels(&root, self.atomic_numbers().len(), &mut ring_closures);
-
-            if !smiles.is_empty() {
-                smiles.push('.');
-            }
-
-            let directional_marks = self.directional_bond_marks(&root);
-            let allene_orders = self.allene_emission_orders(&root, &ring_closures);
-            self.construct_smiles(
-                &mut smiles,
-                &root,
-                &ring_closures,
-                &directional_marks,
-                &allene_orders,
-            )
-        }
-        relabel_smiles_numbers(&smiles)
-    }
 }
+
+impl<M: ToSMILES + ?Sized> SmilesInternals for M {}
 
 pub trait FromSMILES {
     fn from_smiles(smiles: &str) -> Result<Vec<Self>, SMILESParseError>

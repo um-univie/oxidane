@@ -1,9 +1,9 @@
 use super::CipConfigs;
+use crate::bitset::BitSet;
 use crate::molecule::base::Molecule;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::cip::CipConfig;
 use crate::molecule::graph::AtomLabel;
-use bit_set::BitSet;
 use rustc_hash::FxHashMap;
 
 /// Stereochemistry that CIP does not describe.
@@ -193,6 +193,6 @@ impl super::search::McsplitGraph for Graph {
     }
 
     fn degree(&self, index: usize) -> usize {
-        self.adjacency[index].count()
+        self.adjacency[index].len()
     }
 }

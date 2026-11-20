@@ -49,6 +49,7 @@
 //! assert!(products.iter().any(|p| p.to_smiles() == "CC=O"));
 //! ```
 
+use crate::molecule::base::CoreInternals;
 use std::collections::HashMap;
 
 use crate::atom::Atom;

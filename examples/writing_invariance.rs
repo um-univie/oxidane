@@ -11,6 +11,7 @@
 //!   disagree      two writings of the same formula give different canonical SMILES
 use oxidane::graph_algorithms::mol_canonization::{canonicalize_and_sort_smiles, reorder_molecule};
 use oxidane::molecular_formula::MolecularFormula;
+use oxidane::molecule::tautomer::{TautomerRules, normalized_smiles, tautomer_key_from_smiles};
 use oxidane::prelude::*;
 use rayon::prelude::*;
 use std::io::{BufRead, Write};
@@ -96,6 +97,26 @@ fn check(id: &str, given: &[(String, String)]) -> String {
         }
         if c != c0 {
             return format!("{id}\tdisagree\t{kind}\t{w}\t{c0}\t{c}");
+        }
+    }
+    // With NORMALIZED=1, the normalized tautomer must not depend on the
+    // writing either, must be idempotent, and must share the input's key.
+    if std::env::var("NORMALIZED").is_ok_and(|v| v != "0") {
+        let rules = TautomerRules::new();
+        let Ok(n0) = normalized_smiles(orig, &rules) else { return format!("{id}\tnorm_error\t{orig}") };
+        let k0 = tautomer_key_from_smiles(orig, &rules).unwrap_or_default();
+        for (kind, w) in writings {
+            match normalized_smiles(w, &rules) {
+                Ok(n) if n == n0 => {}
+                n => return format!("{id}\tnorm_disagree\t{kind}\t{w}\t{n0}\t{n:?}"),
+            }
+        }
+        match normalized_smiles(&n0, &rules) {
+            Ok(again) if again == n0 => {}
+            again => return format!("{id}\tnorm_idempotence\t{n0}\t{again:?}"),
+        }
+        if tautomer_key_from_smiles(&n0, &rules).unwrap_or_default() != k0 {
+            return format!("{id}\tnorm_key\t{n0}");
         }
     }
     format!("{id}\tok\t{c0}")

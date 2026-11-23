@@ -4977,8 +4977,10 @@ fn set_bond_order<M: Molecule + ?Sized>(
 ///
 /// Under rules that pool the whole record (the default), a salt's protons are
 /// first handed back from its cations to its anions, so `C[NH3+].[Cl-]`
-/// normalizes to the `Cl.NC` it shares a key with; see
-/// [`pair_off_salt_protons`].
+/// normalizes to the `Cl.NC` it shares a key with. Only where every cation
+/// holding a proton pairs off with an anion in another component; otherwise
+/// which proton stays would depend on the order of the writing, and nothing
+/// is moved.
 ///
 /// ```
 /// use oxidane::molecule::tautomer::{normalized_smiles, TautomerRules};

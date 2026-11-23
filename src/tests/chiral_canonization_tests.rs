@@ -677,4 +677,34 @@ mod chiral_canonization_tests {
             &["S[As@TB1](F)(Cl)(Br)N", "S[As@TB2](F)(Cl)(Br)N"],
         );
     }
+
+    /// A geometry whose one end carries only a hydrogen the writer folds into
+    /// its atom cannot be written, and must not steer the rest of the
+    /// canonical form either. RDKit issue 7759.
+    #[test]
+    fn unwritable_geometry_does_not_steer_the_canonical_form() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        for smiles in [
+            "[H]/[O+]=C1/[C@H]2C[C@H](C2)[C@]12CC2",
+            "[OH+]=C1[C@H]2C[C@H](C2)[C@@]13CC3",
+            "[H]/N=C(/C)CC",
+        ] {
+            let molecule = MolecularGraph::from_smiles_single(smiles).expect("parses");
+            let written = canonize_mol(&molecule).to_smiles();
+            let reread = MolecularGraph::from_smiles_single(&written).expect("reads back");
+            assert_eq!(canonize_mol(&reread).to_smiles(), written, "{smiles}");
+        }
+        let one = MolecularGraph::from_smiles_single("[H]/[O+]=C1/[C@H]2C[C@H](C2)[C@]12CC2")
+            .expect("parses");
+        let other = MolecularGraph::from_smiles_single("[OH+]=C1[C@H]2C[C@H](C2)[C@@]13CC3")
+            .expect("parses");
+        assert_eq!(
+            canonize_mol(&one).to_smiles(),
+            canonize_mol(&other).to_smiles()
+        );
+        // A deuterium is written as an atom, so its geometry stays.
+        let deuterated = MolecularGraph::from_smiles_single("[2H]/N=C(/C)CC").expect("parses");
+        assert!(canonize_mol(&deuterated).to_smiles().contains('/'));
+    }
 }

@@ -1106,8 +1106,8 @@ pub fn perceive<M: Molecule + ?Sized>(molecule: &M, rules: &TautomerRules) -> Ta
 /// A group of one alone in its component has nobody to trade with, and
 /// erasing it only frees its charge from the bonds that hold it: a
 /// phosphinine oxide's `[O-]` came back as `P(=O)`, which is the writing
-/// [`with_centre_charges_moved`] exists to avoid. Nor is a site beside a
-/// charged atom one: it is the centre's own charge separation.
+/// [`with_centre_charges_moved`] exists to avoid. Nor is a lone site on a
+/// hub one: it is the hub's own charge separation.
 fn perceive_for<M: Molecule + ?Sized>(
     molecule: &M,
     rules: &TautomerRules,
@@ -1176,14 +1176,17 @@ fn perceive_for<M: Molecule + ?Sized>(
         for &class in &classes {
             *groups_in.entry(component[class]).or_default() += 1;
         }
-        // A site beside a charged atom is that centre's charge separation, as
-        // the `[O-]` of a phosphinine's `[P+]`, and no proton site.
+        // A lone site on a hub is the hub's own charge separation, as the
+        // `[O-]` of a phosphinine's `[P+]`, and no proton site. Read from the
+        // hub rather than from where the charge is written: asking whether a
+        // neighbour was charged pooled the oxygen of an arsine oxide written
+        // `[As]=[O+]` and not the same oxygen written `[As+][O]`, so the
+        // structure normalization returned normalized to another. PubChem CIDs
+        // 101475296 and 101475298.
         let held_by_a_centre = |atom: usize| {
-            molecule.get_atom_bonds(atom).is_some_and(|bonds| {
-                bonds
-                    .iter()
-                    .any(|bond| molecule.get_atom_charge(bond.target()) != 0)
-            })
+            molecule
+                .get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.iter().any(|bond| is_hub(molecule, bond.target())))
         };
         classes.retain(|class| {
             let endpoints = &endpoints_of[class];

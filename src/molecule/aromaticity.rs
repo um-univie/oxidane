@@ -776,9 +776,14 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         bonds_in_ring: &BondSet,
     ) -> AromaticityFlag {
         let atomic_number = self.get_atomic_number(atom_index);
+        // Heavier members of a group count their π electrons as the lightest
+        // member with a handler does: the count depends on the valence shell,
+        // the charge and the bonds, which a group shares. Leaving them out
+        // made an aluminabenzene keep whichever Kekule form it was written in,
+        // so two writings canonized to two strings.
         let index = match atomic_number {
-            5 =>
-            // Boron
+            5 | 13 | 31 | 49 =>
+            // Boron, aluminium, gallium, indium
             {
                 self.handle_boron_aromaticity(atom_index)
             }
@@ -786,8 +791,8 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             // silabenzene is aromatic. Leaving it out made `[si]` rings
             // localize, and the Kekule form the reader happened to pick for
             // a fused system leaked into the canonical form.
-            6 | 14 =>
-            // Carbon
+            6 | 14 | 32 | 50 =>
+            // Carbon, silicon, germanium, tin
             {
                 self.handle_carbon_aromaticity(atom_index, bonds_in_ring)
             }
@@ -811,8 +816,8 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             {
                 self.handle_sulfur_aromaticity(atom_index, bonds_in_ring)
             }
-            33 =>
-            // Arsenic
+            33 | 51 | 83 =>
+            // Arsenic, antimony, bismuth
             {
                 self.handle_arsenic_aromaticity(atom_index)
             }
@@ -822,7 +827,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 self.handle_selenium_aromaticity(atom_index, bonds_in_ring)
             }
             // Tellurium
-            52 => self.handle_tellurium_aromaticity(atom_index),
+            52 | 84 => self.handle_tellurium_aromaticity(atom_index),
             _ => 0,
         };
         Self::lookup_model(index as usize, aromaticity_model)

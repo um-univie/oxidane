@@ -779,3 +779,23 @@ fn semipolar_bonds_canonize_one_way() {
         }
     }
 }
+
+/// A ring holding a heavier member of an aromatic element's group is
+/// perceived as the lighter one would be, so its Kekule writings agree; it is
+/// written Kekule, since `[al]` is no SMILES other readers accept.
+#[test]
+fn heavier_group_members_are_aromatic_like_the_lighter_ones() {
+    use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+    for writings in [
+        &["OC1=[Al]C=CC=C1", "OC1=CC=CC=[Al]1"][..],
+        &["C1=CC=[Ge]C=C1", "C1C=CC=C[Ge]=1"][..],
+    ] {
+        let first = canonicalize_and_sort_smiles(writings[0], true).expect("reads");
+        assert!(!first.contains("[al]") && !first.contains("[ge]"), "{first}");
+        for smiles in writings {
+            let canonical = canonicalize_and_sort_smiles(smiles, true).expect("reads");
+            assert_eq!(canonical, first, "{smiles}");
+            assert_eq!(canonicalize_and_sort_smiles(&canonical, true).unwrap(), canonical);
+        }
+    }
+}

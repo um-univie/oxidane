@@ -1771,8 +1771,35 @@ fn settle_ring_labels(
     }
 }
 
-pub trait ToSMILES: Molecule {
+pub trait ToSMILES: Molecule + Clone {
+    /// The molecule as SMILES, in its current atom order.
+    ///
+    /// Lower case exists only for the elements the reader accepts in it (the
+    /// OpenSMILES set, silicon and tellurium). A molecule with an aromatic atom
+    /// of any other element -- an aluminabenzene, a germabenzene, perceived
+    /// aromatic as their lighter group members are -- is written in Kekule
+    /// form instead, localized in the current atom order, which for a
+    /// canonical molecule is the canonical order. Read back, it is perceived
+    /// aromatic again, so the canonical form of the canonical form is the
+    /// canonical form, and RDKit, which refuses `[al]`, can still read it.
     fn to_smiles(&self) -> String {
+        let unwritable = (0..self.len()).any(|atom| {
+            !matches!(self.atomic_numbers()[atom], 5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52)
+                && self
+                    .get_atom_bonds(atom)
+                    .is_some_and(|bonds| bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic))
+        });
+        if unwritable {
+            let mut kekule = self.clone();
+            if kekule.localize_aromatic_bonds().is_ok() {
+                return kekule.write_smiles_as_stored();
+            }
+        }
+        self.write_smiles_as_stored()
+    }
+
+    /// The molecule as SMILES with every bond order as stored.
+    fn write_smiles_as_stored(&self) -> String {
         if self.atomic_numbers().is_empty() {
             return String::new();
         }

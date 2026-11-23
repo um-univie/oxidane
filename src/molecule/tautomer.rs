@@ -1106,7 +1106,8 @@ pub fn perceive<M: Molecule + ?Sized>(molecule: &M, rules: &TautomerRules) -> Ta
 /// A group of one alone in its component has nobody to trade with, and
 /// erasing it only frees its charge from the bonds that hold it: a
 /// phosphinine oxide's `[O-]` came back as `P(=O)`, which is the writing
-/// [`with_centre_charges_moved`] exists to avoid.
+/// [`with_centre_charges_moved`] exists to avoid. Nor is a site beside a
+/// charged atom one: it is the centre's own charge separation.
 fn perceive_for<M: Molecule + ?Sized>(
     molecule: &M,
     rules: &TautomerRules,
@@ -1175,8 +1176,20 @@ fn perceive_for<M: Molecule + ?Sized>(
         for &class in &classes {
             *groups_in.entry(component[class]).or_default() += 1;
         }
-        classes
-            .retain(|class| endpoints_of[class].len() >= 2 || groups_in[&component[*class]] >= 2);
+        // A site beside a charged atom is that centre's charge separation, as
+        // the `[O-]` of a phosphinine's `[P+]`, and no proton site.
+        let held_by_a_centre = |atom: usize| {
+            molecule.get_atom_bonds(atom).is_some_and(|bonds| {
+                bonds
+                    .iter()
+                    .any(|bond| molecule.get_atom_charge(bond.target()) != 0)
+            })
+        };
+        classes.retain(|class| {
+            let endpoints = &endpoints_of[class];
+            endpoints.len() >= 2
+                || (groups_in[&component[*class]] >= 2 && !held_by_a_centre(endpoints[0]))
+        });
     }
     classes.sort_unstable();
     if classes.is_empty() {

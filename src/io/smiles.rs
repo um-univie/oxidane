@@ -458,8 +458,12 @@ impl<'a> SMILESParser<'a> {
                         parser.check_aromatic_atoms_are_in_rings()?;
                         let mut molecule = MolecularGraph::from_atoms(&parser.atoms);
                         assign_radicals(&parser.atoms, &mut molecule);
-                        molecules.push(molecule);
-                        write_orders.push(parser.resolve_write_orders());
+                        push_components(
+                            &mut molecules,
+                            &mut write_orders,
+                            molecule,
+                            parser.resolve_write_orders(),
+                        );
                         parser.reset();
                     }
                 }
@@ -578,8 +582,12 @@ impl<'a> SMILESParser<'a> {
 
         let mut molecule = MolecularGraph::from_atoms(&parser.atoms);
         assign_radicals(&parser.atoms, &mut molecule);
-        molecules.push(molecule);
-        write_orders.push(parser.resolve_write_orders());
+        push_components(
+            &mut molecules,
+            &mut write_orders,
+            molecule,
+            parser.resolve_write_orders(),
+        );
 
         Ok((molecules, write_orders))
     }
@@ -3206,6 +3214,56 @@ impl FromSMILES for MolecularGraph {
     ) -> Result<Vec<MolecularGraph>, SMILESParseError> {
         let molecules = SMILESParser::parse_smiles(smiles)?;
         Ok(molecules)
+    }
+}
+
+/// Adds what was read since the last flush as one molecule per connected
+/// component.
+///
+/// Ring closures open across a `.` hold back the flush until they close, so
+/// the atoms read in the meantime come out together. They need not all be
+/// joined: `[C]1.[C]1.[O]2.[O]2` is ethane's skeleton and dioxygen's, and
+/// returning them as one molecule left a "molecule" whose canonical SMILES
+/// held a `.`, which read back as two.
+fn push_components(
+    molecules: &mut Vec<MolecularGraph>,
+    write_orders: &mut Vec<IntMap<usize, SmilesWriteOrder>>,
+    molecule: MolecularGraph,
+    orders: IntMap<usize, SmilesWriteOrder>,
+) {
+    let components = molecule.get_components();
+    if components.len() <= 1 {
+        molecules.push(molecule);
+        write_orders.push(orders);
+        return;
+    }
+    let mut position = vec![0usize; molecule.atomic_numbers().len()];
+    for component in &components {
+        for (new, &old) in component.iter().enumerate() {
+            position[old] = new;
+        }
+    }
+    for component in &components {
+        let part = molecule
+            .subgraph(component)
+            .expect("a component is a nonempty set of distinct atoms");
+        let part_orders = component
+            .iter()
+            .filter_map(|&old| {
+                orders.get(&old).map(|order| {
+                    (
+                        position[old],
+                        SmilesWriteOrder {
+                            has_from: order.has_from,
+                            neighbors: order.neighbors.iter().map(|&n| position[n]).collect(),
+                            ring_closures: order.ring_closures,
+                        },
+                    )
+                })
+            })
+            .collect();
+        molecules.push(part);
+        write_orders.push(part_orders);
     }
 }
 

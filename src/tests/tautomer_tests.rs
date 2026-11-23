@@ -2026,3 +2026,42 @@ fn a_radical_on_a_hub_normalizes_once() {
         assert_eq!(once, twice, "{smiles}");
     }
 }
+
+/// The normalized form is one structure per key: every writing gives it, it
+/// is its own normalization, and it keeps the key of what was normalized.
+#[test]
+fn normalization_is_one_structure_per_key() {
+    use crate::molecule::tautomer::tautomer_key_from_smiles;
+    let rules = TautomerRules::new();
+    for writings in [
+        // A lone hydroxyl on a ring the aromaticity model leaves Kekule: the
+        // key erases its bond orders, so normalization must place them.
+        &["OC1=[Al]C=CC=C1", "OC1=CC=CC=[Al]1"][..],
+        // A salt whose cation carries its charge on the nitrogen without the
+        // proton: pairing off read from the writing moved nothing the first
+        // time and the proton the second.
+        &["CCCC[N+]1=CNCC1.COS(=O)(=O)[O-]", "CCCC[NH+]1CCN=C1.COS(=O)(=O)[O-]"][..],
+    ] {
+        let first = normalized_smiles(writings[0], &rules).expect("normalizes");
+        for smiles in writings {
+            let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+            assert_eq!(normal, first, "{smiles}");
+            assert_eq!(normalized_smiles(&normal, &rules).expect("again"), normal, "{smiles}");
+            assert_eq!(
+                tautomer_key_from_smiles(&normal, &rules).unwrap(),
+                tautomer_key_from_smiles(smiles, &rules).unwrap(),
+                "{smiles}"
+            );
+        }
+    }
+    // A pairing the key does not recognise is not made: the proton of the
+    // ammonium stays put rather than moving onto a two-coordinate chlorine.
+    for smiles in ["[NH4+].[Cl-](Br)Br", "C[SH+](=O)C.[I-]"] {
+        let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+        assert_eq!(
+            tautomer_key_from_smiles(&normal, &rules).unwrap(),
+            tautomer_key_from_smiles(smiles, &rules).unwrap(),
+            "{smiles}"
+        );
+    }
+}

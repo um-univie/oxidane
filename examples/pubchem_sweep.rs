@@ -16,7 +16,8 @@
 //! * normalizing it again changes nothing,
 //! * it shares a tautomer key with what it came from,
 //! * ordinary canonical SMILES preserves formula, reparses and is idempotent,
-//! * one CID-seeded atom permutation preserves ordinary canonical SMILES,
+//! * one CID-seeded atom permutation, written out and read back, preserves
+//!   ordinary canonical SMILES,
 //!   normalized tautomer SMILES and tautomer keys for every component,
 //! * the canonical SMILES, read back, has the key its input had,
 //! * a record of several components, keyed as one molecule the way the default
@@ -50,7 +51,7 @@
 //! Failures are written to stderr with their CID so they can be looked up.
 
 use oxidane::graph_algorithms::mol_canonization::{
-    canonicalize_and_sort_smiles, canonize_mol, canonize_mol_perceived, reorder_molecule,
+    canonicalize_and_sort_smiles, canonize_mol_perceived, reorder_molecule,
 };
 use oxidane::molecular_formula::MolecularFormula;
 use oxidane::molecule::mass_spec::{ParentOptions, parent_components, parent_smiles};
@@ -380,7 +381,14 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
                 eprintln!("canonical_reparse\t{cid}\t{smiles}\t{canonical_smiles}");
             }
         }
-        let permuted_canonical = canonize_mol(&permuted).to_smiles();
+        // The permuted molecule is written out and read back, so aromaticity,
+        // hydrogens and stereo are perceived again from a different writing,
+        // not only labelled again: reordering the parsed graph tests the
+        // labelling alone.
+        let permuted_canonical = match MolecularGraph::from_smiles_single(&permuted.to_smiles()) {
+            Ok(reread) => canonize_mol_perceived(&reread).to_smiles(),
+            Err(_) => String::from("<written permutation did not read back>"),
+        };
         if permuted_canonical != canonical_smiles {
             counts.canonical_permutation.fetch_add(1, Ordering::Relaxed);
             eprintln!(

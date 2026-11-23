@@ -750,3 +750,32 @@ mod canonization_stress_tests {
         }
     }
 }
+
+/// A semipolar bond canonizes the same whichever way it is drawn: charge-
+/// separated for nitrogen, a neutral double bond for the heavier elements.
+#[test]
+fn semipolar_bonds_canonize_one_way() {
+    use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+    for writings in [
+        &["[O-]Cl(=O)(=O)=O", "[O-][Cl+3]([O-])([O-])[O-]"][..],
+        &["OCl(=O)=O", "O[Cl+2]([O-])[O-]"][..],
+        &["CS(C)=O", "C[S+](C)[O-]"][..],
+        &["CS(=O)(=O)C", "C[S+2]([O-])([O-])C"][..],
+        &["CP(C)(C)=O", "C[P+](C)(C)[O-]"][..],
+        &["C[Se](C)=O", "C[Se+](C)[O-]"][..],
+        &["CN(=O)=O", "C[N+](=O)[O-]"][..],
+        &["CN=N#N", "CN=[N+]=[N-]"][..],
+        // A ring the centre is conjugated through is left to the ring, written
+        // aromatic or Kekule.
+        &["[O-][S+]1C=CC=C1", "[s+]1([O-])cccc1"][..],
+    ] {
+        let first = canonicalize_and_sort_smiles(writings[0], true).expect("reads");
+        for smiles in writings {
+            assert_eq!(
+                canonicalize_and_sort_smiles(smiles, true).expect("reads"),
+                first,
+                "{smiles}"
+            );
+        }
+    }
+}

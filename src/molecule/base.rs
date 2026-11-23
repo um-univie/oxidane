@@ -1025,68 +1025,195 @@ pub(crate) trait CoreInternals: MoleculeCore {
     /// molecule.add_hydrogens();
     /// assert_eq!(molecule.number_of_bonded_element(0, 1), 4);
     /// ```
-    /// Rewrites a neutral hypervalent nitrogen's double bond to a terminal
-    /// chalcogen as the charge-separated pair it stands for.
+    /// Writes every semipolar bond one way, whichever way the input drew it.
     ///
-    /// `c1ccn(=O)cc1` and `CN(C)=O` both put four bonds on a neutral nitrogen,
-    /// which nitrogen does not have. What is meant is the N-oxide,
-    /// `[n+]([O-])`, and until it is written that way the ring cannot be
-    /// kekulized at all -- pyridine N-oxide's five carbons have nothing to
-    /// pair the odd one with, because the nitrogen is offering no p orbital.
+    /// A bond between a centre and a terminal oxygen, sulfur, selenium or
+    /// nitrogen can be drawn as a double bond or as a charge-separated single
+    /// one, `S=O` or `[S+][O-]`. The two are one Lewis structure with its
+    /// formal charges counted differently, and nothing else about the molecule
+    /// tells them apart, so canonical SMILES must not either. One rule, read
+    /// off the centre's period, picks the form:
     ///
-    /// The transform is the one RDKit's normaliser applies, and it is not a
-    /// guess: a neutral tetravalent nitrogen has no other reading.
+    /// * **Period 2.** Nitrogen has no valence above three, so a neutral
+    ///   nitrogen with more bonds than that, and a double or triple bond to a
+    ///   terminal partner, is charge-separated: `CN(=O)=O` is the nitro group
+    ///   `C[N+](=O)[O-]`, `c1ccn(=O)cc1` the N-oxide, `CN=N#N` the azide
+    ///   `CN=[N+]=[N-]`. That is the only reading such a nitrogen has.
+    /// * **Period 3 and below.** Phosphorus, arsenic, antimony, sulfur,
+    ///   selenium, tellurium, chlorine, bromine and iodine have the higher
+    ///   valences, so a positive centre with a single bond to a negative
+    ///   terminal partner takes the neutral double bond, one pair at a time
+    ///   while the centre is still positive and the element has the valence:
+    ///   `C[S+](C)[O-]` is `CS(C)=O`, perchlorate `[O-][Cl+3]([O-])([O-])[O-]`
+    ///   is `[O-]Cl(=O)(=O)=O`. That is how both PubChem and this crate's
+    ///   valence model write them, and RDKit's clean-up writes the halogens the
+    ///   other way, so data from both would otherwise disagree.
     ///
-    /// ```text
-    /// use oxidane::prelude::*;
-    ///
-    /// // Written as a hypervalent nitrogen, read as the N-oxide.
-    /// let oxide = MolecularGraph::from_smiles_single("c1ccn(=O)cc1").unwrap();
-    /// assert_eq!(oxide.formal_charge(), 0);
-    /// assert_eq!(oxide.molecular_formula().to_string(), "C5H5NO");
-    /// ```
-    fn charge_separate_hypervalent_nitrogen(&mut self) {
-        let mut changes: Vec<(usize, usize)> = Vec::new();
-        for atom in 0..self.len() {
-            if self.get_atomic_number(atom) != 7 || self.get_atom_charge(atom) != 0 {
-                continue;
-            }
-            let Some(bonds) = self.get_atom_bonds(atom) else {
-                continue;
-            };
-            if self.actual_valency(atom) <= 3 {
-                continue;
-            }
-            // Only a *terminal* chalcogen: a double bond to anything that
-            // carries further bonds is part of a larger system, and moving its
-            // electrons would be a claim about that system rather than about
-            // this nitrogen.
-            let partner = bonds.iter().find(|bond| {
-                bond.bond_order() == BondOrder::Double
-                    && matches!(self.get_atomic_number(bond.target()), 8 | 16)
-                    && self.get_atom_charge(bond.target()) == 0
-                    && self
-                        .get_atom_bonds(bond.target())
-                        .is_some_and(|other| other.len() == 1)
-            });
-            if let Some(bond) = partner {
-                changes.push((atom, bond.target()));
-            }
-        }
-
-        for (nitrogen, chalcogen) in changes {
-            for (first, second) in [(nitrogen, chalcogen), (chalcogen, nitrogen)] {
-                if let Some(bonds) = self.get_atom_bonds_mut(first) {
+    /// Aromatic centres are left as they are; their bonds are decided by the
+    /// ring. Which of several equivalent partners takes the bond does not
+    /// matter, the results being isomorphic; between different partners the
+    /// lighter element, then the lighter isotope, goes first, which depends
+    /// on the atoms alone.
+    fn normalize_semipolar_bonds(&mut self) {
+        let terminal_partner = |molecule: &Self, atom: usize| {
+            matches!(molecule.get_atomic_number(atom), 7 | 8 | 16 | 34)
+                && molecule
+                    .get_atom_bonds(atom)
+                    .is_some_and(|bonds| bonds.len() == 1)
+        };
+        let isotope = |molecule: &Self, atom: usize| {
+            molecule
+                .isotopes()
+                .and_then(|isotopes| isotopes.get(atom).copied())
+                .unwrap_or(0)
+        };
+        let set_order = |molecule: &mut Self, a: usize, b: usize, order: BondOrder| {
+            for (first, second) in [(a, b), (b, a)] {
+                if let Some(bonds) = molecule.get_atom_bonds_mut(first) {
                     for bond in bonds.iter_mut() {
                         if bond.target() == second {
-                            bond.bond_order = BondOrder::Single;
+                            bond.bond_order = order;
                         }
                     }
                 }
             }
-            self.set_atom_charge(nitrogen, 1);
-            self.set_atom_charge(chalcogen, -1);
+        };
+        for centre in 0..self.len() {
+            let element = self.get_atomic_number(centre);
+            if element == 7 {
+                if self.get_atom_charge(centre) != 0 || self.actual_valency(centre) <= 3 {
+                    continue;
+                }
+                let Some(bonds) = self.get_atom_bonds(centre) else {
+                    continue;
+                };
+                let partner = bonds
+                    .iter()
+                    .filter(|bond| {
+                        matches!(bond.bond_order(), BondOrder::Double | BondOrder::Triple)
+                            && self.get_atom_charge(bond.target()) == 0
+                            && terminal_partner(self, bond.target())
+                    })
+                    .map(|bond| (bond.target(), bond.bond_order()))
+                    .min_by_key(|&(target, _)| {
+                        (
+                            // A chalcogen before a nitrogen, as the oxide
+                            // before the azide's far end.
+                            self.get_atomic_number(target) == 7,
+                            self.get_atomic_number(target),
+                            isotope(self, target),
+                        )
+                    });
+                if let Some((partner, order)) = partner {
+                    let lower = if order == BondOrder::Triple {
+                        BondOrder::Double
+                    } else {
+                        BondOrder::Single
+                    };
+                    set_order(self, centre, partner, lower);
+                    self.set_atom_charge(centre, 1);
+                    self.set_atom_charge(partner, -1);
+                }
+                continue;
+            }
+            let highest = match element {
+                15 | 33 | 51 => 5,
+                16 | 34 | 52 => 6,
+                17 | 35 | 53 => 7,
+                _ => continue,
+            };
+            if self.is_atom_aromatic(centre)
+                || self.carries_a_double_bond_inward(centre)
+                || self.sits_in_a_conjugated_ring(centre)
+            {
+                continue;
+            }
+            while self.get_atom_charge(centre) > 0 && self.actual_valency(centre) < highest {
+                let Some(bonds) = self.get_atom_bonds(centre) else {
+                    break;
+                };
+                let Some(partner) = bonds
+                    .iter()
+                    .filter(|bond| {
+                        bond.bond_order() == BondOrder::Single
+                            && self.get_atom_charge(bond.target()) == -1
+                            && terminal_partner(self, bond.target())
+                    })
+                    .map(|bond| bond.target())
+                    .min_by_key(|&target| (self.get_atomic_number(target), isotope(self, target)))
+                else {
+                    break;
+                };
+                set_order(self, centre, partner, BondOrder::Double);
+                let charge = self.get_atom_charge(centre);
+                self.set_atom_charge(centre, charge - 1);
+                self.set_atom_charge(partner, 0);
+            }
         }
+    }
+
+    /// Whether `atom` has a double or triple bond to a partner that is not
+    /// terminal: the `C=P` of a phosphorus ylide oxide, whose geometry is
+    /// read against the other substituents of the phosphorus and would be
+    /// lost if the oxygen took a second double bond.
+    fn carries_a_double_bond_inward(&self, atom: usize) -> bool {
+        self.get_atom_bonds(atom).is_some_and(|bonds| {
+            bonds.iter().any(|bond| {
+                matches!(bond.bond_order(), BondOrder::Double | BondOrder::Triple)
+                    && self
+                        .get_atom_bonds(bond.target())
+                        .is_some_and(|other| other.len() > 1)
+            })
+        })
+    }
+
+    /// Whether `atom` closes a ring every other atom of which carries a π bond
+    /// (double, triple or aromatic) to some atom other than `atom`.
+    ///
+    /// Asked of the centre of a semipolar bond, it answers the same for a ring
+    /// written aromatic and for the same ring written Kekule -- `[s+]1([O-])cccc1`
+    /// and `[O-][S+]1C=CC=C1` -- which asking whether the centre is aromatic
+    /// does not.
+    fn sits_in_a_conjugated_ring(&self, atom: usize) -> bool {
+        let Some(bonds) = self.get_atom_bonds(atom) else {
+            return false;
+        };
+        let carries_pi = |other: usize| {
+            self.get_atom_bonds(other).is_some_and(|bonds| {
+                bonds.iter().any(|bond| {
+                    bond.target() != atom
+                        && matches!(
+                            bond.bond_order(),
+                            BondOrder::Double | BondOrder::Triple | BondOrder::Aromatic
+                        )
+                })
+            })
+        };
+        let starts: Vec<usize> = bonds
+            .iter()
+            .map(|bond| bond.target())
+            .filter(|&n| carries_pi(n))
+            .collect();
+        for (index, &start) in starts.iter().enumerate() {
+            let mut seen = vec![false; self.len()];
+            seen[atom] = true;
+            seen[start] = true;
+            let mut queue = std::collections::VecDeque::from([start]);
+            while let Some(current) = queue.pop_front() {
+                for bond in self.get_atom_bonds(current).unwrap_or_default() {
+                    let next = bond.target();
+                    if seen[next] || !carries_pi(next) {
+                        continue;
+                    }
+                    if starts[index + 1..].contains(&next) {
+                        return true;
+                    }
+                    seen[next] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+        false
     }
 
     fn check_for_metal_center(&self, system: &BitSet) -> bool {

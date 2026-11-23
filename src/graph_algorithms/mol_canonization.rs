@@ -96,6 +96,94 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
     }
 }
 
+/// Colour-refinement classes of the molecule without its stereo tags.
+///
+/// Atoms start coloured by element, charge, isotope and aromaticity, and each
+/// round recolours an atom by its colour and the sorted colours (with bond
+/// orders) of its neighbours, until the number of classes stops growing. Every
+/// automorphism maps an atom into its own class, so each orbit lies inside one
+/// class; the classes are a cheap, coarser stand-in for the orbits. Hash
+/// collisions can only merge classes, which keeps that true.
+fn refinement_classes<T: Molecule>(molecule: &T) -> Vec<u64> {
+    use std::hash::{Hash, Hasher};
+    let hash = |value: &dyn Fn(&mut rustc_hash::FxHasher)| {
+        let mut hasher = rustc_hash::FxHasher::default();
+        value(&mut hasher);
+        hasher.finish()
+    };
+    let count = molecule.len();
+    let isotopes = molecule.isotopes();
+    let mut colour: Vec<u64> = (0..count)
+        .map(|atom| {
+            hash(&|h| {
+                molecule.atomic_numbers()[atom].hash(h);
+                molecule.charges()[atom].hash(h);
+                isotopes
+                    .and_then(|i| i.get(atom).copied())
+                    .unwrap_or(0)
+                    .hash(h);
+            })
+        })
+        .collect();
+    let classes = |colour: &[u64]| {
+        let mut sorted = colour.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted.len()
+    };
+    let mut number = classes(&colour);
+    loop {
+        let next: Vec<u64> = (0..count)
+            .map(|atom| {
+                let mut around: Vec<(u64, u8)> = molecule.atom_bonds()[atom]
+                    .iter()
+                    .map(|bond| (colour[bond.target()], bond.bond_order() as u8))
+                    .collect();
+                around.sort_unstable();
+                hash(&|h| {
+                    colour[atom].hash(h);
+                    around.hash(h);
+                })
+            })
+            .collect();
+        let grown = classes(&next);
+        colour = next;
+        if grown <= number {
+            return colour;
+        }
+        number = grown;
+    }
+}
+
+/// The size of the smallest ring through the bond `left`-`right`, or `None`
+/// when the bond is in no ring: the shortest path between its ends that does
+/// not use it, plus one. A breadth-first search, so it depends on the graph
+/// alone.
+fn smallest_ring_through_bond<T: Molecule>(
+    molecule: &T,
+    left: usize,
+    right: usize,
+) -> Option<usize> {
+    let mut distance = vec![usize::MAX; molecule.len()];
+    let mut queue = std::collections::VecDeque::new();
+    distance[left] = 0;
+    queue.push_back(left);
+    while let Some(atom) = queue.pop_front() {
+        for bond in &molecule.atom_bonds()[atom] {
+            let next = bond.target();
+            if (atom == left && next == right) || distance[next] != usize::MAX {
+                continue;
+            }
+            distance[next] = distance[atom] + 1;
+            if next == right {
+                return Some(distance[next] + 1);
+            }
+            queue.push_back(next);
+        }
+    }
+    None
+}
+
 /// A terminal hydrogen's isotope (0 for none), or `None` for any other atom.
 fn hydrogen_isotope<T: Molecule>(molecule: &T, atom: usize) -> Option<u16> {
     (molecule.atomic_numbers()[atom] == 1 && molecule.atom_bonds()[atom].len() == 1).then(|| {
@@ -263,6 +351,158 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
+        self.clear_tags_that_are_not_stereogenic(&mut molecule);
+        self.canonize_settled(molecule)
+    }
+
+    /// Takes off every stereo tag that does not make a stereoisomer.
+    ///
+    /// A tag is stereogenic when the molecule with that one tag inverted is a
+    /// different molecule -- when its canonical form changes. That is the
+    /// definition, so it needs no list of the ways a tag can fail to be one:
+    /// two identical substituents of any kind, a double bond whose end carries
+    /// two copies of the same group, a centre whose inversion an automorphism
+    /// undoes, all come out of the same comparison. Dependent stereo stays: in
+    /// cis-1,4-dimethylcyclohexane the two ring neighbours of each centre are
+    /// equivalent, but inverting one centre gives the trans isomer, which is
+    /// another molecule.
+    ///
+    /// Kept, such a tag is read against whichever neighbour the input listed
+    /// first, so one molecule written two ways canonized to two strings.
+    ///
+    /// The test runs on the canonical form, which does not depend on how the
+    /// molecule was written, so which tags go does not either. Tags that are
+    /// not stereogenic in one round are taken off together and the test is
+    /// repeated, since a tag can be stereogenic only relative to one that went.
+    ///
+    /// One convention comes first: a double bond in a ring of fewer than eight
+    /// atoms has no geometry (the ring fixes it), as in InChI.
+    fn clear_tags_that_are_not_stereogenic<T: Molecule + Clone + ToSMILES>(
+        &mut self,
+        molecule: &mut T,
+    ) {
+        let geometry_ends = |molecule: &T| -> Vec<(usize, usize)> {
+            let mut pairs = Vec::new();
+            for atom in 0..molecule.len() {
+                if !matches!(
+                    molecule.get_chiral_class(atom),
+                    ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                ) {
+                    continue;
+                }
+                for bond in &molecule.atom_bonds()[atom] {
+                    let partner = bond.target();
+                    if bond.bond_order() == BondOrder::Double
+                        && atom < partner
+                        && matches!(
+                            molecule.get_chiral_class(partner),
+                            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                        )
+                    {
+                        pairs.push((atom, partner));
+                    }
+                }
+            }
+            pairs
+        };
+        // The ring convention.
+        let small_ring: Vec<usize> = geometry_ends(molecule)
+            .into_iter()
+            .filter(|&(left, right)| {
+                smallest_ring_through_bond(molecule, left, right).is_some_and(|size| size < 8)
+            })
+            .flat_map(|(left, right)| [left, right])
+            .collect();
+        if let Some(classes) = molecule.chiral_classes_mut() {
+            for atom in small_ring {
+                classes[atom] = ChiralClass::None;
+            }
+        }
+        loop {
+            let centres: Vec<usize> = (0..molecule.len())
+                .filter(|&atom| {
+                    matches!(
+                        molecule.get_chiral_class(atom),
+                        ChiralClass::TH(_) | ChiralClass::Clockwise | ChiralClass::Counterclockwise
+                    )
+                })
+                .collect();
+            let bonds = geometry_ends(molecule);
+            if centres.is_empty() && bonds.is_empty() {
+                return;
+            }
+            // An element whose centre (or both of whose ends) is alone in its
+            // class, with its neighbours in distinct classes, is stereogenic
+            // without testing: an isomorphism undoing its inversion would be an
+            // automorphism, which fixes such a centre and each of its
+            // neighbours, and so keeps its parity. Only the rest are tested.
+            let class = refinement_classes(molecule);
+            let mut population: FxHashMap<u64, usize> = FxHashMap::default();
+            for &c in &class {
+                *population.entry(c).or_default() += 1;
+            }
+            let clearly_stereogenic = |ends: &[usize]| -> bool {
+                ends.iter().all(|&end| {
+                    if population[&class[end]] != 1 {
+                        return false;
+                    }
+                    let mut seen: Vec<u64> = molecule.atom_bonds()[end]
+                        .iter()
+                        .map(|bond| bond.target())
+                        .filter(|neighbour| !ends.contains(neighbour))
+                        .map(|neighbour| class[neighbour])
+                        .collect();
+                    let all = seen.len();
+                    seen.sort_unstable();
+                    seen.dedup();
+                    seen.len() == all
+                })
+            };
+            let centres: Vec<usize> = centres
+                .into_iter()
+                .filter(|&centre| !clearly_stereogenic(&[centre]))
+                .collect();
+            let bonds: Vec<(usize, usize)> = bonds
+                .into_iter()
+                .filter(|&(left, right)| !clearly_stereogenic(&[left, right]))
+                .collect();
+            if centres.is_empty() && bonds.is_empty() {
+                return;
+            }
+            let reference = self.canonize_settled(molecule.clone()).to_smiles();
+            let mut doomed: Vec<usize> = Vec::new();
+            let inverted_is_the_same = |this: &mut Self, flip: usize| -> bool {
+                let mut inverted = molecule.clone();
+                if let Some(classes) = inverted.chiral_classes_mut() {
+                    classes[flip] = classes[flip].invert();
+                }
+                this.canonize_settled(inverted).to_smiles() == reference
+            };
+            for centre in centres {
+                if inverted_is_the_same(self, centre) {
+                    doomed.push(centre);
+                }
+            }
+            for (left, right) in bonds {
+                if inverted_is_the_same(self, left) {
+                    doomed.push(left);
+                    doomed.push(right);
+                }
+            }
+            if doomed.is_empty() {
+                return;
+            }
+            if let Some(classes) = molecule.chiral_classes_mut() {
+                for atom in doomed {
+                    classes[atom] = ChiralClass::None;
+                }
+            }
+        }
+    }
+
+    /// The canonical form of a perceived molecule whose stereo tags are all
+    /// stereogenic.
+    fn canonize_settled<T: Molecule + Clone + ToSMILES>(&mut self, molecule: T) -> T {
         // Perception reads the atoms in the order they arrive in, and the
         // canonical order is not that order: a graphene flake's carbonyl ring
         // comes out Kekule from the molecule as written and aromatic from the

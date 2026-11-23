@@ -707,4 +707,77 @@ mod chiral_canonization_tests {
         let deuterated = MolecularGraph::from_smiles_single("[2H]/N=C(/C)CC").expect("parses");
         assert!(canonize_mol(&deuterated).to_smiles().contains('/'));
     }
+
+    /// A tag is kept exactly when inverting it gives another molecule, so a
+    /// tag on a centre or double bond with two equivalent substituents goes,
+    /// whatever the substituents are, and the molecule written with it equals
+    /// the molecule written without it.
+    #[test]
+    fn tags_that_make_no_stereoisomer_are_dropped() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let canonical = |smiles: &str| {
+            canonize_mol(&MolecularGraph::from_smiles_single(smiles).expect("parses")).to_smiles()
+        };
+        for (tagged, plain) in [
+            ("C/C=C(/F)F", "CC=C(F)F"),
+            ("C/C=C(\\F)F", "CC=C(F)F"),
+            ("C/C=[N+](/O)O", "CC=[N+](O)O"),
+            ("C/C(C)=N/C", "CC(C)=NC"),
+            ("C[C@H](C)O", "CC(C)O"),
+            ("F[C@](Cl)(CC)CC", "FC(Cl)(CC)CC"),
+        ] {
+            assert_eq!(canonical(tagged), canonical(plain), "{tagged}");
+        }
+    }
+
+    /// Dependent stereo survives: the substituents of each centre are
+    /// equivalent, but inverting one centre gives a different diastereomer.
+    #[test]
+    fn dependent_stereo_is_kept() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let canonical = |smiles: &str| {
+            canonize_mol(&MolecularGraph::from_smiles_single(smiles).expect("parses")).to_smiles()
+        };
+        for (one, other) in [
+            // cis- and trans-1,4-dimethylcyclohexane
+            ("C[C@H]1CC[C@@H](C)CC1", "C[C@H]1CC[C@H](C)CC1"),
+            // cis- and trans-1,3-dimethylcyclobutane
+            ("C[C@H]1C[C@@H](C)C1", "C[C@H]1C[C@H](C)C1"),
+            // meso- and (R,R)-tartaric acid
+            (
+                "O[C@@H]([C@@H](O)C(O)=O)C(O)=O",
+                "O[C@H]([C@@H](O)C(O)=O)C(O)=O",
+            ),
+            // ribitol and xylitol: C3 is pseudo-asymmetric
+            (
+                "OC[C@H](O)[C@@H](O)[C@H](O)CO",
+                "OC[C@H](O)[C@H](O)[C@H](O)CO",
+            ),
+            // (E)- and (Z)-cyclodecene: rings of eight or more keep geometry
+            ("C1CCC/C=C/CCCC1", "C1CCC/C=C\\CCCC1"),
+        ] {
+            let (a, b) = (canonical(one), canonical(other));
+            assert_ne!(a, b, "{one} vs {other}");
+            assert!(
+                a.contains('@') || a.contains('/') || a.contains('\\'),
+                "{one} lost its stereo"
+            );
+        }
+    }
+
+    /// A double bond in a ring of fewer than eight atoms has no geometry to
+    /// state; a mark on it is dropped.
+    #[test]
+    fn small_ring_double_bonds_carry_no_geometry() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let molecule = MolecularGraph::from_smiles_single("C1C/C=C\\CCC1").expect("parses");
+        let written = canonize_mol(&molecule).to_smiles();
+        assert!(
+            !written.contains('/') && !written.contains('\\'),
+            "{written}"
+        );
+    }
 }

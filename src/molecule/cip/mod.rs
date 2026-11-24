@@ -516,6 +516,14 @@ pub(crate) fn normalize_tetrahedral_references(
         } else {
             raw
         };
+        let raw = if crate::molecule::chirality::lone_pair_written_inverts(
+            written.len(),
+            has_from,
+        ) {
+            3 - raw
+        } else {
+            raw
+        };
         updates.push((center, tetrahedral_tag_for_order(raw, &written, &sorted)));
     }
     if updates.is_empty() {

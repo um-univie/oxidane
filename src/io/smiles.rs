@@ -2918,6 +2918,12 @@ pub(crate) trait SmilesInternals: ToSMILES {
                     ) {
                         tag = 3 - tag;
                     }
+                    if crate::molecule::chirality::lone_pair_written_inverts(
+                        emission.len(),
+                        node.parent().is_some(),
+                    ) {
+                        tag = 3 - tag;
+                    }
                     if tag == 2 {
                         "@@".to_string()
                     } else {

@@ -801,4 +801,30 @@ mod chiral_canonization_tests {
             assert!(marks >= 4, "{smiles} lost its geometry: {once}");
         }
     }
+
+    /// A three-coordinate centre's lone pair stands where an implicit hydrogen
+    /// would: right after the from-atom, or first when the centre starts the
+    /// string, with the atom's own bracket hydrogen after it. Read lone pair
+    /// last, a centre written first meant the mirror image of the same centre
+    /// written later, so RDKit's writings of RDKit issue #8089's
+    /// bis(phosphine) canonized to two molecules.
+    #[test]
+    fn lone_pair_takes_the_implicit_hydrogen_slot() {
+        use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for (first, later) in [
+            ("[S@@](C)(=O)CC", "C[S@](=O)CC"),
+            ("[P@H](C)CC", "C[P@H]CC"),
+            ("[P@@]([H])(C)CC", "C[P@@H]CC"),
+            ("[B@@-](C)(F)Cl", "C[B@-](F)Cl"),
+            ("[N@@](C)(F)Cl", "C[N@](F)Cl"),
+            ("[P@@H](/C(=C\\[P@H]C#N)P=O)C#N", "N#C[P@@H]/C=C(/P=O)[P@@H]C#N"),
+        ] {
+            assert_eq!(canon(first), canon(later), "{first} vs {later}");
+        }
+        // A bracket hydrogen and an explicit one in the same place agree.
+        assert_eq!(canon("C[P@@H]CC"), canon("C[P@@]([H])CC"));
+        // And the two configurations stay two.
+        assert_ne!(canon("[S@](C)(=O)CC"), canon("C[S@](=O)CC"));
+    }
 }

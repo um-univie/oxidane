@@ -447,6 +447,26 @@ pub fn tetrahedral_tag_for_order(stored: u8, reference: &[usize], target: &[usiz
     }
 }
 
+/// Whether a tag written against a three-coordinate centre's listed
+/// neighbours changes parity when its lone pair moves from where SMILES puts
+/// it to where the crate keeps it.
+///
+/// Neither Daylight nor OpenSMILES says where the lone pair of a centre such
+/// as `[S@](=O)`, `[P@@H]` or three-bonded `[B@-]` stands in the neighbour
+/// order. It is read in the slot an implicit hydrogen takes: right after the
+/// from-atom, or first for an atom that starts the string; a bracket hydrogen
+/// of the same atom follows it. That is the one rule the specifications have,
+/// applied to the other unwritten ligand. It makes `[N@@](A)(B)C` the same
+/// shape as `[C@@H](A)(B)C`, and `C[P@@H]C` the same as `C[P@@]([H])C`, which
+/// a hydrogen read before the lone pair would not. The crate keeps the lone
+/// pair last, which is an even permutation of that slot when there is a
+/// from-atom, so only a centre written first changes: there RDKit's reading
+/// of `[P@@H]` and three-bonded `[B@-]` and Open Babel's of `[S@](=O)` agree
+/// with this rule, and the crate's earlier reading agreed with neither.
+pub(crate) fn lone_pair_written_inverts(listed: usize, has_from: bool) -> bool {
+    listed == 3 && !has_from
+}
+
 /// SMILES compatibility convention for a saturated three-coordinate centre
 /// with one written ring closure and no folded H. RDKit applies an extra parity
 /// inversion here in both its parser and writer (`chiralAtomNeedsTagInversion`,

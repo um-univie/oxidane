@@ -110,16 +110,33 @@ fn row_sum(values: &[f64]) -> f64 {
     tail.iter().fold(total, |total, value| total + value)
 }
 
+/// `M x`, each row summed strictly left to right. One row's sum is a chain
+/// of dependent adds, so the rows go four at a time to overlap their
+/// latencies; every row is still added in the same order, so the result is
+/// bit-for-bit the plain loop's.
 fn matvec(m: &SquareMatrix<f64>, x: &[f64]) -> Vec<f64> {
     let n = m.nrows();
-    let mut y = vec![0.0; n];
-    for i in 0..n {
-        let row = m.row(i);
-        let mut sum = 0.0;
-        for j in 0..n {
-            sum += row[j] * x[j];
+    let x = &x[..n];
+    let mut y = Vec::with_capacity(n);
+    let mut i = 0;
+    while i + 4 <= n {
+        let (r0, r1, r2, r3) = (m.row(i), m.row(i + 1), m.row(i + 2), m.row(i + 3));
+        let mut sums = [0.0f64; 4];
+        for ((((&xj, &a0), &a1), &a2), &a3) in x.iter().zip(r0).zip(r1).zip(r2).zip(r3) {
+            sums[0] += a0 * xj;
+            sums[1] += a1 * xj;
+            sums[2] += a2 * xj;
+            sums[3] += a3 * xj;
         }
-        y[i] = sum;
+        y.extend_from_slice(&sums);
+        i += 4;
+    }
+    for row in i..n {
+        let mut sum = 0.0;
+        for (&a, &xj) in m.row(row).iter().zip(x) {
+            sum += a * xj;
+        }
+        y.push(sum);
     }
     y
 }

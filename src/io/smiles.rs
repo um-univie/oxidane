@@ -1784,10 +1784,12 @@ pub trait ToSMILES: Molecule + Clone {
     /// canonical form, and RDKit, which refuses `[al]`, can still read it.
     fn to_smiles(&self) -> String {
         let unwritable = (0..self.len()).any(|atom| {
-            !matches!(self.atomic_numbers()[atom], 5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52)
-                && self
-                    .get_atom_bonds(atom)
-                    .is_some_and(|bonds| bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic))
+            !matches!(
+                self.atomic_numbers()[atom],
+                5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52
+            ) && self
+                .get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic))
         });
         if unwritable {
             let mut kekule = self.clone();

@@ -2085,14 +2085,13 @@ impl ReactionSmarts {
         } else {
             tag
         };
-        let tag = if crate::molecule::chirality::lone_pair_written_inverts(
-            written.len(),
-            insertion == 1,
-        ) {
-            3 - tag
-        } else {
-            tag
-        };
+        let tag =
+            if crate::molecule::chirality::lone_pair_written_inverts(written.len(), insertion == 1)
+            {
+                3 - tag
+            } else {
+                tag
+            };
         Some(tetrahedral_tag_for_order(tag, &written, &sorted))
     }
 

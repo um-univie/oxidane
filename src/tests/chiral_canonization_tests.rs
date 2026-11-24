@@ -780,4 +780,25 @@ mod chiral_canonization_tests {
             "{written}"
         );
     }
+
+    /// Every double bond of an annulene states a geometry, and canonizing the
+    /// canonical form changes nothing. The inversion test compared SMILES, and
+    /// the writer spells a [16]annulene with one bond inverted the same as
+    /// the annulene, so it dropped two stereogenic bonds. PubChem CIDs
+    /// 5382015, 5463130 and 6221721.
+    #[test]
+    fn annulene_geometry_is_kept_and_canonical_twice_is_canonical() {
+        use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+        for smiles in [
+            "COC(=O)/C/1=C(/C=C\\C=C/C=C1)\\C(=O)OC",
+            "C\\1=C/C=C\\C=C\\C=C/C=C/C=C\\C=C\\C=C1",
+            "C\\1=C/C=C\\C=C\\C=C\\C=C/C=C/C=C/C=C1",
+        ] {
+            let once = canonicalize_and_sort_smiles(smiles, true).expect("parses");
+            let twice = canonicalize_and_sort_smiles(&once, true).expect("reparses");
+            assert_eq!(once, twice, "{smiles}");
+            let marks = once.matches(['/', '\\']).count();
+            assert!(marks >= 4, "{smiles} lost its geometry: {once}");
+        }
+    }
 }

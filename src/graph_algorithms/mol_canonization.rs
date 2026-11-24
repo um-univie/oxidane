@@ -104,6 +104,28 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
 /// automorphism maps an atom into its own class, so each orbit lies inside one
 /// class; the classes are a cheap, coarser stand-in for the orbits. Hash
 /// collisions can only merge classes, which keeps that true.
+/// Whether two canonically numbered molecules are the same graph, stereo tags
+/// included: equal atoms, equal neighbour lists in the same order, and equal
+/// tags, which are read against that order.
+fn same_canonical_graph<T: Molecule>(left: &T, right: &T) -> bool {
+    left.len() == right.len()
+        && left.atomic_numbers() == right.atomic_numbers()
+        && left.charges() == right.charges()
+        && left.isotopes() == right.isotopes()
+        && left.radical_states() == right.radical_states()
+        && (0..left.len()).all(|atom| left.get_chiral_class(atom) == right.get_chiral_class(atom))
+        && left
+            .atom_bonds()
+            .iter()
+            .zip(right.atom_bonds())
+            .all(|(l, r)| {
+                l.len() == r.len()
+                    && l.iter().zip(r.iter()).all(|(a, b)| {
+                        a.target() == b.target() && a.bond_order() == b.bond_order()
+                    })
+            })
+}
+
 fn refinement_classes<T: Molecule>(molecule: &T) -> Vec<u64> {
     use std::hash::{Hash, Hasher};
     let hash = |value: &dyn Fn(&mut rustc_hash::FxHasher)| {
@@ -469,14 +491,21 @@ impl Canonizer {
             if centres.is_empty() && bonds.is_empty() {
                 return;
             }
-            let reference = self.canonize_settled(molecule.clone()).to_smiles();
+            // Compared as canonical graphs, tags included, not only as SMILES:
+            // the writer cannot spell every double-bond geometry of a fully
+            // conjugated ring, and wrote a [16]annulene with one bond inverted
+            // as the annulene itself, so the inversion test took a stereogenic
+            // bond for one that is not and dropped it.
+            let reference = self.canonize_settled(molecule.clone());
+            let reference_smiles = reference.to_smiles();
             let mut doomed: Vec<usize> = Vec::new();
             let inverted_is_the_same = |this: &mut Self, flip: usize| -> bool {
                 let mut inverted = molecule.clone();
                 if let Some(classes) = inverted.chiral_classes_mut() {
                     classes[flip] = classes[flip].invert();
                 }
-                this.canonize_settled(inverted).to_smiles() == reference
+                let inverted = this.canonize_settled(inverted);
+                inverted.to_smiles() == reference_smiles && same_canonical_graph(&inverted, &reference)
             };
             for centre in centres {
                 if inverted_is_the_same(self, centre) {

@@ -315,13 +315,14 @@ struct Problem<'a> {
     /// the smallest such value is the next pass's threshold.
     threshold: i64,
     next_threshold: i64,
-    /// Parity of the electron count when every atom has a shell model, which
-    /// the unpaired electrons must share.
-    electron_parity: Option<i32>,
+    /// Parity of the electron count of every charge group, which the group's
+    /// unpaired electrons must share; known when every atom has a shell model
+    /// and no bond joins two groups, else one parity for the whole molecule.
+    electron_parity: Option<Vec<i32>>,
 }
 
 struct Search {
-    unpaired: i32,
+    unpaired: Vec<i32>,
     chosen: Vec<usize>,
     group_sum: Vec<i32>,
     pi_left: Vec<i32>,
@@ -331,6 +332,27 @@ struct Search {
 impl Problem<'_> {
     fn pi_of(&self, atom: usize, chosen: &[usize]) -> Option<u8> {
         (chosen[atom] != usize::MAX).then(|| self.states[atom][chosen[atom]].pi)
+    }
+
+    /// Unpaired electrons still owed: one for every parity group whose
+    /// unpaired electrons so far have the wrong parity.
+    fn parity_debt(&self, search: &Search) -> i64 {
+        self.electron_parity.as_ref().map_or(0, |parity| {
+            parity
+                .iter()
+                .zip(&search.unpaired)
+                .filter(|&(p, u)| (p - u).rem_euclid(2) == 1)
+                .count() as i64
+        })
+    }
+
+    /// The parity group of `atom`: its charge group, or the one group of the
+    /// whole molecule.
+    fn parity_group(&self, atom: usize) -> usize {
+        match &self.electron_parity {
+            Some(parity) if parity.len() > 1 => self.group_of[atom],
+            _ => 0,
+        }
     }
 
     /// How far apart opposite charges are: for every charged atom, the graph
@@ -466,9 +488,7 @@ impl Problem<'_> {
         }
         // Unpaired electrons have the parity of the electron count: if what is
         // left must still supply an odd number, it costs at least one.
-        let parity_debt = self.electron_parity.map_or(0, |parity| {
-            i64::from((parity - search.unpaired).rem_euclid(2) == 1)
-        });
+        let parity_debt = self.parity_debt(search);
         let bound = cost + self.suffix_cost[depth] + W_RADICAL * parity_debt;
         if bound > self.threshold {
             self.next_threshold = self.next_threshold.min(bound);
@@ -511,7 +531,8 @@ impl Problem<'_> {
                 continue;
             }
             search.chosen[atom] = index;
-            search.unpaired += i32::from(state.unpaired);
+            let pg = self.parity_group(atom);
+            search.unpaired[pg] += i32::from(state.unpaired);
             search.group_sum[group] = sum;
             search.pi_left[atom] = i32::from(state.pi);
             let ok = self.locally_feasible(atom, search)
@@ -523,7 +544,7 @@ impl Problem<'_> {
                 self.descend(depth + 1, cost + state.cost, search)?;
             }
             search.chosen[atom] = usize::MAX;
-            search.unpaired -= i32::from(state.unpaired);
+            search.unpaired[pg] -= i32::from(state.unpaired);
             search.group_sum[group] -= i32::from(state.charge);
             search.pi_left[atom] = 0;
             if let Some((best, _, _)) = &search.best
@@ -760,6 +781,33 @@ fn perfect_matching(adjacency: &[Vec<usize>], mate: &mut [usize], work: &mut u64
     true
 }
 
+/// Electron-count parity per charge group (see `Problem::electron_parity`).
+fn electron_parity(
+    atomic_numbers: &[u8],
+    neighbours: &[Vec<usize>],
+    group_of: &[usize],
+    group_target: &[i32],
+) -> Option<Vec<i32>> {
+    let valence: Vec<i32> = atomic_numbers
+        .iter()
+        .map(|&z| shell(z).map(|(v, _)| v))
+        .collect::<Option<_>>()?;
+    let separate = neighbours
+        .iter()
+        .enumerate()
+        .all(|(a, list)| list.iter().all(|&b| group_of[a] == group_of[b]));
+    if separate {
+        let mut electrons: Vec<i32> = group_target.iter().map(|&q| -q).collect();
+        for (a, &v) in valence.iter().enumerate() {
+            electrons[group_of[a]] += v;
+        }
+        Some(electrons.iter().map(|e| e.rem_euclid(2)).collect())
+    } else {
+        let total: i32 = valence.iter().sum::<i32>() - group_target.iter().sum::<i32>();
+        Some(vec![total.rem_euclid(2)])
+    }
+}
+
 fn key(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
@@ -882,7 +930,6 @@ pub fn assign_lewis_structure(
     }
 
     let groups = group_target.len();
-    let group_target_total: i32 = group_target.iter().sum();
     let mut suffix_charge = vec![vec![(0, 0); groups]; n + 1];
     let mut suffix_cost = vec![0i64; n + 1];
     for depth in (0..n).rev() {
@@ -920,6 +967,7 @@ pub fn assign_lewis_structure(
         }
     }
 
+    let parity = electron_parity(&atomic_numbers, &neighbours, &group_of, &group_target);
     let mut problem = Problem {
         neighbours: &neighbours,
         order,
@@ -934,14 +982,11 @@ pub fn assign_lewis_structure(
         nodes: 0,
         threshold: 0,
         next_threshold: i64::MAX,
-        electron_parity: atomic_numbers
-            .iter()
-            .map(|&z| shell(z).map(|(valence, _)| valence))
-            .sum::<Option<i32>>()
-            .map(|electrons| (electrons - group_target_total).rem_euclid(2)),
+        electron_parity: parity,
     };
+    let parity_groups = problem.electron_parity.as_ref().map_or(1, Vec::len);
     let mut search = Search {
-        unpaired: 0,
+        unpaired: vec![0; parity_groups],
         chosen: vec![usize::MAX; n],
         group_sum: vec![0; groups],
         pi_left: vec![0; n],
@@ -954,8 +999,16 @@ pub fn assign_lewis_structure(
     // bound, and walks every cheap but impossible way to place charges.
     // Exact: a pass that finds a structure has explored every node that could
     // beat it.
-    problem.threshold =
-        problem.suffix_cost[0] + W_RADICAL * i64::from(problem.electron_parity.unwrap_or(0));
+    let radicals_forced = problem
+        .electron_parity
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|&x| x == 1));
+    problem.threshold = problem.suffix_cost[0]
+        + W_RADICAL
+            * problem
+                .electron_parity
+                .as_ref()
+                .map_or(0, |p| p.iter().map(|&x| i64::from(x)).sum());
     let result = loop {
         problem.next_threshold = i64::MAX;
         if let Err(e) = problem.descend(0, 0, &mut search) {
@@ -965,7 +1018,19 @@ pub fn assign_lewis_structure(
             break Ok(());
         }
         let next = problem.next_threshold;
-        problem.threshold = next + (W_CHANGE - 1 - next.rem_euclid(W_CHANGE));
+        // Widen to the end of the cost tier the jump reached, at least a
+        // charge's worth: small steps where costs are fine-grained, large
+        // ones when the answer needs another radical or octet hole.
+        // An unpaired electron nearly always leaves an octet short too, which
+        // the bound cannot see; with one forced, step by whole octet tiers.
+        let jump = next - problem.threshold;
+        let floor = if radicals_forced { W_OCTET } else { W_CHARGE };
+        let unit = [W_RADICAL, W_OCTET, W_CHARGE]
+            .into_iter()
+            .find(|&w| jump >= w)
+            .unwrap_or(floor)
+            .max(floor);
+        problem.threshold = next + (unit - 1 - next.rem_euclid(unit));
     };
     result?;
     if problem.nodes > problem.node_limit {
@@ -1073,12 +1138,18 @@ pub fn bonds_from_geometry(
 /// dynamics trajectory, each from the one before: bonds with hysteresis
 /// ([`bonds_from_geometry`]) and electrons with the previous structure as the
 /// tie-breaker ([`assign_lewis_structure`]).
+///
+/// A bond also breaks only after `persistence` consecutive frames beyond the
+/// `keep` cutoff: in a hot trajectory a stretching vibration crosses any
+/// cutoff for a frame or two without the bond being gone.
 #[derive(Debug, Clone)]
 pub struct LewisTracker {
     pub form: f64,
     pub keep: f64,
+    pub persistence: u32,
     pub options: LewisOptions,
     bonds: Option<Vec<(usize, usize)>>,
+    stretched: FxHashMap<(usize, usize), u32>,
     structure: Option<MolecularGraph>,
 }
 
@@ -1087,14 +1158,70 @@ impl Default for LewisTracker {
         Self {
             form: crate::consts::BOND_TOLERANCE,
             keep: 1.35,
+            persistence: 3,
             options: LewisOptions::default(),
             bonds: None,
+            stretched: FxHashMap::default(),
             structure: None,
         }
     }
 }
 
 impl LewisTracker {
+    fn continues(&self, atomic_numbers: &[u8]) -> bool {
+        self.structure
+            .as_ref()
+            .is_some_and(|s| s.atomic_numbers() == atomic_numbers)
+    }
+
+    /// The bonds the next frame would get, and the stretch counters that go
+    /// with them, without perceiving it.
+    fn bonds_and_stretch(
+        &self,
+        atomic_numbers: &[u8],
+        positions: &[[f64; 3]],
+    ) -> (Vec<(usize, usize)>, FxHashMap<(usize, usize), u32>) {
+        let previous = self
+            .bonds
+            .as_deref()
+            .filter(|_| self.continues(atomic_numbers));
+        let mut bonds =
+            bonds_from_geometry(atomic_numbers, positions, previous, self.form, self.keep);
+        let mut stretched = FxHashMap::default();
+        if let Some(previous) = previous {
+            let now: rustc_hash::FxHashSet<(usize, usize)> = bonds.iter().copied().collect();
+            let mut held: Vec<(usize, usize)> = Vec::new();
+            for &bond in previous {
+                if now.contains(&bond) {
+                    continue;
+                }
+                let count = self.stretched.get(&bond).copied().unwrap_or(0) + 1;
+                if count < self.persistence {
+                    stretched.insert(bond, count);
+                    held.push(bond);
+                }
+            }
+            // A held bond of a hydrogen keeps it from taking a new partner.
+            let held_h: rustc_hash::FxHashSet<usize> = held
+                .iter()
+                .flat_map(|&(a, b)| [a, b])
+                .filter(|&x| atomic_numbers[x] == 1)
+                .collect();
+            bonds.retain(|&(a, b)| {
+                !(held_h.contains(&a) || held_h.contains(&b)) || previous.contains(&(a, b))
+            });
+            bonds.extend(held);
+            bonds.sort_unstable();
+            bonds.dedup();
+        }
+        (bonds, stretched)
+    }
+
+    /// The bonds the next frame would get, without perceiving it.
+    pub fn next_bonds(&self, atomic_numbers: &[u8], positions: &[[f64; 3]]) -> Vec<(usize, usize)> {
+        self.bonds_and_stretch(atomic_numbers, positions).0
+    }
+
     /// Perceives the next frame.
     pub fn perceive(
         &mut self,
@@ -1102,18 +1229,7 @@ impl LewisTracker {
         positions: &[[f64; 3]],
         charges: &ChargeSpec,
     ) -> Result<MolecularGraph, LewisError> {
-        let previous_bonds = self.bonds.as_deref().filter(|_| {
-            self.structure
-                .as_ref()
-                .is_some_and(|s| s.atomic_numbers() == atomic_numbers)
-        });
-        let bonds = bonds_from_geometry(
-            atomic_numbers,
-            positions,
-            previous_bonds,
-            self.form,
-            self.keep,
-        );
+        let (bonds, stretched) = self.bonds_and_stretch(atomic_numbers, positions);
         let mut connectivity = MolecularGraph::from_atoms(
             &atomic_numbers
                 .iter()
@@ -1123,13 +1239,13 @@ impl LewisTracker {
         for &(a, b) in &bonds {
             connectivity.add_bond(a, b, BondOrder::Single);
         }
-        let structure = assign_lewis_structure(
-            &connectivity,
-            charges,
-            self.structure.as_ref(),
-            &self.options,
-        )?;
+        let previous = self
+            .structure
+            .as_ref()
+            .filter(|_| self.continues(atomic_numbers));
+        let structure = assign_lewis_structure(&connectivity, charges, previous, &self.options)?;
         self.bonds = Some(bonds);
+        self.stretched = stretched;
         self.structure = Some(structure.clone());
         Ok(structure)
     }
@@ -1146,17 +1262,22 @@ impl LewisTracker {
             .enumerate()
             .map(|(new, &old)| (old, new))
             .collect();
-        let bonds: Vec<(usize, usize)> = bonds
+        let map = |(a, b): (usize, usize)| Some(key(*position.get(&a)?, *position.get(&b)?));
+        let bonds: Vec<(usize, usize)> = bonds.iter().filter_map(|&bond| map(bond)).collect();
+        let stretched = self
+            .stretched
             .iter()
-            .filter_map(|&(a, b)| Some(key(*position.get(&a)?, *position.get(&b)?)))
+            .filter_map(|(&bond, &count)| Some((map(bond)?, count)))
             .collect();
         match structure.subgraph(kept) {
             Ok(sub) => {
                 self.bonds = Some(bonds);
+                self.stretched = stretched;
                 self.structure = Some(sub);
             }
             Err(_) => {
                 self.bonds = None;
+                self.stretched = FxHashMap::default();
                 self.structure = None;
             }
         }

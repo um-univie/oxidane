@@ -477,3 +477,9 @@ fn quadruple_and_coordinate_bonds_are_bond_symbols() {
     assert!(matches("[#26]<-[#7]", &coordinate) > 0);
     assert_eq!(matches("[#7]->[#26]", &quadruple), 0);
 }
+
+#[test]
+fn ring_labels_past_99_are_written_in_parentheses() {
+    assert!(count("C-%(100).C-%(100)", "CC") > 0);
+    assert_eq!(count("C-%(100)C.C%(100)", "CC"), 0);
+}

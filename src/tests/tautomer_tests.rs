@@ -2009,3 +2009,20 @@ fn a_charge_held_by_its_centre_is_not_pooled() {
             .unwrap_or_else(|error| panic!("{smiles} has no normalized answer: {error:?}"));
     }
 }
+
+/// Normalizing a normalized structure changes nothing, also where the
+/// structure is a radical whose charge normalization moves onto a hub's
+/// oxygen. PubChem CIDs 101475296 and 101475298, reduced.
+#[test]
+fn a_radical_on_a_hub_normalizes_once() {
+    use crate::molecule::tautomer::normalized_smiles;
+    let rules = TautomerRules::new();
+    for smiles in [
+        "C[As](=O)(C)CCO[S+](=O)([O])O[NH3+]",
+        "C[As](=O)(C)C[C@@H]1[C@H]([C@H]([C@@H](O1)OC[C@@H](CO[S+](=O)([O])O[NH3+])O)O)O",
+    ] {
+        let once = normalized_smiles(smiles, &rules).expect("normalizes");
+        let twice = normalized_smiles(&once, &rules).expect("normalizes again");
+        assert_eq!(once, twice, "{smiles}");
+    }
+}

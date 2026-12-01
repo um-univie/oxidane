@@ -31,6 +31,18 @@ impl Grid {
 }
 
 type Point = (f64, f64);
+/// Even-odd point-in-polygon test for a ring drawn at `p`.
+fn inside(q: Point, ring: &[usize], p: &[Point]) -> bool {
+    let mut c = false;
+    for k in 0..ring.len() {
+        let (a, b) = (p[ring[k]], p[ring[(k + 1) % ring.len()]]);
+        if (a.1 > q.1) != (b.1 > q.1) && q.0 < a.0 + (q.1 - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+            c = !c;
+        }
+    }
+    c
+}
+
 fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -247,7 +259,18 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                         / distance(v, p[i]).max(1e-6);
                     score += (cos - if linear { -1.0 } else { -0.5 }).powi(2) * 2.0;
                 }
-                score += grid.penalty(q, 1.1, |k| k == i) * 25.0;
+                // Labelled atoms (anything but carbon) need more room than a vertex.
+                let clearance = if m.atomic_numbers()[j] == 6 { 1.1 } else { 1.45 };
+                score += grid.penalty(q, clearance, |k| k == i) * 25.0;
+                // A substituent must not be drawn inside a ring: at a fusion
+                // atom no direction meets every neighbour at 120 degrees, and
+                // the interior is otherwise as free of atoms as the outside.
+                let mid = ((p[i].0 + q.0) / 2.0, (p[i].1 + q.1) / 2.0);
+                if rings.iter().any(|r| {
+                    r.iter().all(|&k| placed[k]) && (inside(mid, r, &p) || inside(q, r, &p))
+                }) {
+                    score += 50.0;
+                }
                 // Prefer horizontal zigzags for the first bond.
                 if neighbors.is_empty() {
                     score += (t - PI / 6.0).abs() * 0.001;
@@ -532,4 +555,23 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn substituents_stay_outside_rings() {
+        // Steroid angular methyls sit on fusion atoms with three ring bonds.
+        let m = MolecularGraph::from_smiles_single(
+            "C[C@H](CCC(=O)O)[C@H]1CC[C@H]2[C@@H]3CC[C@@H]4C[C@H](O)CC[C@]4(C)[C@H]3C[C@H](O)[C@]12C",
+        )
+        .unwrap();
+        let p = m.get_2d_coordinates();
+        let rings = crate::molecule::topology::smallest_rings(&m);
+        for i in 0..m.len() {
+            if m.atomic_numbers()[i] == 1 || rings.iter().any(|r| r.contains(&i)) {
+                continue;
+            }
+            for r in &rings {
+                assert!(!super::inside(p[i], r, &p), "atom {i} drawn inside ring {r:?}");
+            }
+        }
+    }
+
 }

@@ -150,8 +150,11 @@ pub struct TautomerRules {
     /// their own, since those are where such a proton goes. A metal cation has
     /// no proton to give and keeps its charge. A bare `[H+]` is a proton not
     /// yet on any site, and joins the pool: `CC(=O)O.[H+]` and `CC(=[OH+])O`,
-    /// or `CN.[H+].[Cl-]` and `CN.Cl`, are one record. Only the key reads it;
-    /// [`normalize`] works one component at a time.
+    /// or `CN.[H+].[Cl-]` and `CN.Cl`, are one record. [`normalize`] works one
+    /// component at a time and pools each component's ionizable sites;
+    /// [`normalized_smiles`] first hands a salt's protons back from its
+    /// cations to its anions, so every writing of the record comes back as
+    /// one structure.
     pub whole_record: bool,
     /// Whether the key counts a proton gained or lost as no change at all, so
     /// that acetic acid and acetate, and an amine and its ammonium ion, share
@@ -276,15 +279,15 @@ impl TautomerRules {
         if self.ionizable() { 1 } else { 2 }
     }
 
-    /// The rules [`normalize`] works under. Pooling the whole record and
-    /// reducing charges are properties of the key alone: a structure is
-    /// normalized one component at a time and keeps the charges it was given.
-    /// So the default normalizes heteroatom tautomers, and only an explicit
-    /// [`TautomerRules::ionizable_endpoints`] or charge reduction asks for the
-    /// ionizable rules.
+    /// The rules [`normalize`] works under: the key's, one component at a
+    /// time. Wherever the key pools ionizable sites, so does the structure, so
+    /// glycine and its zwitterion, which share a key, also share a normalized
+    /// form. Moving protons between components is left to
+    /// [`normalized_smiles`], and reducing charges is the key's alone: a
+    /// structure keeps the formula it was given.
     fn for_structures(&self) -> Self {
         Self {
-            ionizable_endpoints: self.ionizable_endpoints || self.charge_reduced,
+            ionizable_endpoints: self.ionizable(),
             whole_record: false,
             charge_reduced: false,
             ..*self
@@ -314,6 +317,30 @@ impl TautomerRules {
     fn is_endpoint<M: Molecule + ?Sized>(&self, molecule: &M, atom: usize) -> bool {
         self.is_endpoint_element(molecule.atomic_numbers()[atom]) && !is_hub(molecule, atom)
     }
+}
+
+/// The connected component of every atom, numbered by its lowest atom.
+fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
+    let atom_count = molecule.atomic_numbers().len();
+    let mut component = vec![usize::MAX; atom_count];
+    let mut stack = Vec::new();
+    for start in 0..atom_count {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        component[start] = start;
+        stack.push(start);
+        while let Some(atom) = stack.pop() {
+            for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+                let next = bond.target();
+                if next < atom_count && component[next] == usize::MAX {
+                    component[next] = start;
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    component
 }
 
 fn is_halogen(atomic_number: u8) -> bool {
@@ -1065,6 +1092,27 @@ fn is_hub_bond<M: Molecule + ?Sized>(molecule: &M, first: usize, second: usize) 
 /// assert!(perceive(&benzene, &TautomerRules::new()).is_empty());
 /// ```
 pub fn perceive<M: Molecule + ?Sized>(molecule: &M, rules: &TautomerRules) -> TautomericGroups {
+    perceive_for(molecule, rules, false)
+}
+
+/// [`perceive`], or with `for_a_structure` the groups [`normalize`] places
+/// its totals on.
+///
+/// Under ionizable rules a site with no partner in its own conjugated system
+/// is a group of one, because the pool it exchanges with is the component's.
+/// A structure only has such a pool where the component holds a second group
+/// for the proton to go to: glycine's amine beside its carboxyl, which is what
+/// lets `[NH3+]CC(=O)[O-]` normalize to the `NCC(=O)O` it shares a key with.
+/// A group of one alone in its component has nobody to trade with, and
+/// erasing it only frees its charge from the bonds that hold it: a
+/// phosphinine oxide's `[O-]` came back as `P(=O)`, which is the writing
+/// [`with_centre_charges_moved`] exists to avoid. Nor is a lone site on a
+/// hub one: it is the hub's own charge separation.
+fn perceive_for<M: Molecule + ?Sized>(
+    molecule: &M,
+    rules: &TautomerRules,
+    for_a_structure: bool,
+) -> TautomericGroups {
     let atom_count = molecule.atomic_numbers().len();
     if atom_count == 0 {
         return TautomericGroups::default();
@@ -1122,6 +1170,30 @@ pub fn perceive<M: Molecule + ?Sized>(molecule: &M, rules: &TautomerRules) -> Ta
         .filter(|(_, endpoints)| endpoints.len() >= rules.endpoints_for_a_group())
         .map(|(&class, _)| class)
         .collect();
+    if for_a_structure && rules.ionizable() {
+        let component = sigma_components(molecule);
+        let mut groups_in: FxHashMap<usize, usize> = FxHashMap::default();
+        for &class in &classes {
+            *groups_in.entry(component[class]).or_default() += 1;
+        }
+        // A lone site on a hub is the hub's own charge separation, as the
+        // `[O-]` of a phosphinine's `[P+]`, and no proton site. Read from the
+        // hub rather than from where the charge is written: asking whether a
+        // neighbour was charged pooled the oxygen of an arsine oxide written
+        // `[As]=[O+]` and not the same oxygen written `[As+][O]`, so the
+        // structure normalization returned normalized to another. PubChem CIDs
+        // 101475296 and 101475298.
+        let held_by_a_centre = |atom: usize| {
+            molecule
+                .get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.iter().any(|bond| is_hub(molecule, bond.target())))
+        };
+        classes.retain(|class| {
+            let endpoints = &endpoints_of[class];
+            endpoints.len() >= 2
+                || (groups_in[&component[*class]] >= 2 && !held_by_a_centre(endpoints[0]))
+        });
+    }
     classes.sort_unstable();
     if classes.is_empty() {
         return TautomericGroups::default();
@@ -1575,7 +1647,7 @@ fn erase<M: Molecule + Clone + ToSMILES>(
     // a group covering the whole ring when it arrived Kekule and a smaller one
     // when it arrived aromatic, so the erasure differed and the two writings of
     // one compound got two keys.
-    let groups = perceive(&measured, rules);
+    let groups = perceive_for(&measured, rules, for_a_structure);
     // The Kekule form is the skeleton: perception has read everything it needs
     // from it, so it is taken over rather than copied.
     let mut skeleton = measured;
@@ -4919,6 +4991,13 @@ fn set_bond_order<M: Molecule + ?Sized>(
 /// salt written either way round gives the same string. A component with no
 /// solvable group falls back to its plain canonical SMILES.
 ///
+/// Under rules that pool the whole record (the default), a salt's protons are
+/// first handed back from its cations to its anions, so `C[NH3+].[Cl-]`
+/// normalizes to the `Cl.NC` it shares a key with. Only where every cation
+/// holding a proton pairs off with an anion in another component; otherwise
+/// which proton stays would depend on the order of the writing, and nothing
+/// is moved.
+///
 /// ```
 /// use oxidane::molecule::tautomer::{normalized_smiles, TautomerRules};
 ///
@@ -4933,7 +5012,10 @@ pub fn normalized_smiles(
     rules: &TautomerRules,
 ) -> Result<String, crate::io::SMILESParseError> {
     with_canonizer(|canonizer| {
-        let components = MolecularGraph::from_smiles(smiles)?;
+        let mut components = MolecularGraph::from_smiles(smiles)?;
+        if rules.whole_record && !rules.charge_reduced {
+            pair_off_salt_protons(&mut components);
+        }
         let mut normalized: Vec<String> = components
             .iter()
             .map(
@@ -4946,4 +5028,94 @@ pub fn normalized_smiles(
         normalized.sort();
         Ok(normalized.join("."))
     })
+}
+
+/// Moves each proton of a salt from the cation that holds it to an anion in
+/// another component, when every such cation and anion of the record pair off.
+///
+/// The key pools a record's protons (see [`TautomerRules::whole_record`]), so
+/// `CN.Cl` and `C[NH3+].[Cl-]` share one, but [`normalize`] works on one
+/// component at a time and cannot move a proton between them. Handing them
+/// back first gives every writing of the salt the uncharged components, which
+/// the fewest-charges rule would choose anyway. A cation here is an endpoint
+/// element with a positive charge and an unlabelled hydrogen, an anion an
+/// endpoint element or halogen with a negative charge; neither may sit beside
+/// an opposite charge, which would make it half of a charge pair such as a
+/// nitro group or an N-oxide rather than an ion. Where the counts differ --
+/// a dihydrochloride of a base with one basic site written charged on the
+/// wrong one, a cation balanced by a metal's anion -- which proton stays would
+/// depend on the order of the writing, so nothing is moved at all.
+fn pair_off_salt_protons(components: &mut [MolecularGraph]) {
+    let beside_charge = |molecule: &MolecularGraph, atom: usize, sign: i8| {
+        molecule.get_atom_bonds(atom).is_some_and(|bonds| {
+            bonds
+                .iter()
+                .any(|bond| molecule.get_atom_charge(bond.target()).signum() == sign)
+        })
+    };
+    let mut cations: Vec<(usize, usize)> = Vec::new();
+    let mut anions: Vec<(usize, usize)> = Vec::new();
+    for (index, molecule) in components.iter().enumerate() {
+        for atom in 0..molecule.atomic_numbers().len() {
+            let element = molecule.atomic_numbers()[atom];
+            let charge = molecule.get_atom_charge(atom);
+            let endpoint = matches!(element, 7 | 8 | 16 | 34 | 52);
+            if charge == 1
+                && endpoint
+                && hydrogen_count(molecule, atom) > 0
+                && !beside_charge(molecule, atom, -1)
+            {
+                cations.push((index, atom));
+            } else if charge == -1
+                && (endpoint || is_halogen(element))
+                && !beside_charge(molecule, atom, 1)
+            {
+                anions.push((index, atom));
+            }
+        }
+    }
+    if cations.is_empty() || cations.len() != anions.len() {
+        return;
+    }
+    // Each cation needs an anion in another component; a pairing that leaves
+    // one over moves nothing.
+    let mut taken = vec![false; anions.len()];
+    let mut pairs = Vec::with_capacity(cations.len());
+    for &(component, atom) in &cations {
+        let Some(partner) =
+            (0..anions.len()).find(|&index| !taken[index] && anions[index].0 != component)
+        else {
+            return;
+        };
+        taken[partner] = true;
+        pairs.push(((component, atom), anions[partner]));
+    }
+    // Hydrogens are added at the end and taken out last, highest index first,
+    // so no atom index named above moves while it is still needed.
+    let mut removals: Vec<(usize, usize)> = Vec::new();
+    for ((from, donor), (to, acceptor)) in pairs {
+        if !components[to].has_room_for_bond(acceptor) {
+            continue;
+        }
+        let source = &components[from];
+        let Some(hydrogen) = source.get_atom_bonds(donor).and_then(|bonds| {
+            bonds
+                .iter()
+                .map(|bond| bond.target())
+                .find(|&target| is_mobile_hydrogen(source, target))
+        }) else {
+            continue;
+        };
+        removals.push((from, hydrogen));
+        *components[from].get_atom_charge_mut(donor) = 0;
+        let molecule = &mut components[to];
+        let index = molecule.atomic_numbers().len();
+        molecule.add_atom(crate::atom::Atom::new(1));
+        molecule.add_bond(acceptor, index, BondOrder::Single);
+        *molecule.get_atom_charge_mut(acceptor) = 0;
+    }
+    removals.sort_unstable_by(|left, right| right.cmp(left));
+    for (component, hydrogen) in removals {
+        components[component].remove_atom(hydrogen);
+    }
 }

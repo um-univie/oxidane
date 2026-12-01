@@ -1945,3 +1945,84 @@ fn a_wildcard_is_a_heavy_neighbour() {
         assert_eq!(normal(input, &TautomerRules::new()), expected, "{input}");
     }
 }
+
+/// Writings that share a key under the default rules come back as one
+/// structure: a zwitterion as its neutral form, a salt as its uncharged
+/// components. Grouping by key and keeping one normalized form per group then
+/// does not depend on which member came first.
+#[test]
+fn writings_with_one_key_normalize_to_one_structure() {
+    for writings in [
+        &["NCC(=O)O", "[NH3+]CC(=O)[O-]"][..],
+        &["C[C@H](N)C(=O)O", "C[C@H]([NH3+])C(=O)[O-]"],
+        &[
+            "NCCCC[C@H](N)C(=O)O",
+            "NCCCC[C@H]([NH3+])C(=O)[O-]",
+            "[NH3+]CCCC[C@H](N)C(=O)[O-]",
+        ],
+        &["Nc1ccc(cc1)C(=O)O", "[NH3+]c1ccc(cc1)C(=O)[O-]"],
+        &["OC(=O)c1ccccn1", "[O-]C(=O)c1cccc[nH+]1"],
+        &["OS(=O)(=O)CCN", "[O-]S(=O)(=O)CC[NH3+]"],
+        &["CN.Cl", "C[NH3+].[Cl-]", "[Cl-].C[NH3+]"],
+        &["NCC(=O)O.Cl", "[NH3+]CC(=O)O.[Cl-]", "[NH3+]CC(=O)[O-].Cl"],
+        &["CC(=O)O.CN", "CC(=O)[O-].C[NH3+]"],
+        &[
+            "NCCN.Cl.Cl",
+            "[NH3+]CC[NH3+].[Cl-].[Cl-]",
+            "NCC[NH3+].Cl.[Cl-]",
+        ],
+    ] {
+        let first = normalized(writings[0]);
+        for writing in &writings[1..] {
+            assert_eq!(key(writing), key(writings[0]), "{writing}");
+            assert_eq!(normalized(writing), first, "{writing} and {}", writings[0]);
+        }
+        assert_eq!(normalized(&first), first, "{first}");
+    }
+    // Charges no proton can take away stay where they are.
+    assert_eq!(normalized("C[N+](C)(C)CC(=O)[O-]"), "O=C([O-])C[N+](C)(C)C");
+    assert_eq!(normalized("CC(=O)[O-].[Na+]"), "O=C([O-])C.[Na+]");
+    assert_eq!(normalized("C[N+](C)(C)C.[Cl-]"), "[Cl-].[N+](C)(C)(C)C");
+    // A proton gained or lost is a different compound.
+    assert_ne!(normalized("CC(=O)O"), normalized("CC(=O)[O-]"));
+    assert_ne!(normalized("OC(=O)CCN"), normalized("OC(=O)CC[NH3+]"));
+}
+
+/// A phosphinine oxide's `[O-]` is a group of one held by its `[P+]`. Pooled
+/// with an amine or a carboxyl elsewhere in the molecule, it left the
+/// structure with no answer. PubChem CIDs 89376672, 141010229, 141274457,
+/// 146433488, 153762908, 153971021 and 176312131.
+#[test]
+fn a_charge_held_by_its_centre_is_not_pooled() {
+    let rules = TautomerRules::new();
+    for smiles in [
+        "CC1=CC=CC=C1C2=NC3=C(C=NN3C(=C2)NCC4=C[P+](=CC=C4)O)Br",
+        "C1=CC=[P+](C(=C1)CC2=CC=C(C=C2)N)[O-]",
+        "C1=CC=C2C(=C1)C=[P+](C3=C(C=CC=C23)CCCC(=O)O)[O-]",
+        "CC1=CC(CC2=C1[P+](=CC(=C2)C3=CC=CC(=C3)CC4=CC=C(C=C4)N)O)C5=CC(=C(C=C5)C=NC)N=C",
+        "C1=CC=C2C(=C1)C=[P+](C3=C(C=CC=C23)CC(CC(=O)O)C(=O)O)[O-]",
+        "C1C(C(=O)OC1=O)CC2=C3C(=CC=C2)C4=CC=CC=C4C=[P+]3[O-]",
+        "C1=CC=C(C=C1)C2=C(C=C[P+](=C2C3=CC=CC=C3)[O-])CCP(=O)(C4=CC=CC=C4)C5=CC=CC=C5",
+    ] {
+        let molecule = MolecularGraph::from_smiles_single(smiles).expect("the SMILES parses");
+        crate::molecule::tautomer::try_normalize(&molecule, &rules)
+            .unwrap_or_else(|error| panic!("{smiles} has no normalized answer: {error:?}"));
+    }
+}
+
+/// Normalizing a normalized structure changes nothing, also where the
+/// structure is a radical whose charge normalization moves onto a hub's
+/// oxygen. PubChem CIDs 101475296 and 101475298, reduced.
+#[test]
+fn a_radical_on_a_hub_normalizes_once() {
+    use crate::molecule::tautomer::normalized_smiles;
+    let rules = TautomerRules::new();
+    for smiles in [
+        "C[As](=O)(C)CCO[S+](=O)([O])O[NH3+]",
+        "C[As](=O)(C)C[C@@H]1[C@H]([C@H]([C@@H](O1)OC[C@@H](CO[S+](=O)([O])O[NH3+])O)O)O",
+    ] {
+        let once = normalized_smiles(smiles, &rules).expect("normalizes");
+        let twice = normalized_smiles(&once, &rules).expect("normalizes again");
+        assert_eq!(once, twice, "{smiles}");
+    }
+}

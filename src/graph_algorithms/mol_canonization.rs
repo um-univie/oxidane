@@ -2051,7 +2051,7 @@ fn compute_cistrans_sides<T: Molecule>(
 /// atom indexing, same neighbor multiset). Tetrahedral, cis/trans and allene
 /// tags flip on an odd permutation; octahedral tags are remapped in full; any
 /// other class is passed through unchanged.
-fn update_chirality_for_reorder(
+pub(crate) fn update_chirality_for_reorder(
     class: ChiralClass,
     old_order: &[usize],
     new_order: &[usize],

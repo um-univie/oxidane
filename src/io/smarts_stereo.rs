@@ -1,6 +1,7 @@
 //! Stereo predicates evaluated against a complete query-to-target mapping.
 
 use super::{AtomExpression as Atom, BondExpression as Bond, CxSMARTSPattern, LogicalOperator};
+use crate::io::SmilesInternals;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::chirality::{
     ChiralClass, index_sorted_allene_carriers, index_sorted_neighbors, remap_oh_number,
@@ -87,7 +88,19 @@ fn chiral_matches(
     assignment: &[usize],
 ) -> bool {
     let target = assignment[atom];
-    let stored = molecule.get_chiral_class(target);
+    let mut stored = molecule.get_chiral_class(target);
+    // Coordination tags are stored against SMILES emission order. The
+    // matcher compares against index order, so normalize the target first.
+    if matches!(
+        stored,
+        ChiralClass::SP(_) | ChiralClass::TB(_) | ChiralClass::OH(_)
+    ) {
+        stored = crate::graph_algorithms::mol_canonization::update_chirality_for_reorder(
+            stored,
+            &molecule.smiles_emission_orders()[target],
+            &index_sorted_neighbors(molecule, target),
+        );
+    }
     if matches!(
         query,
         ChiralClass::Clockwise | ChiralClass::Counterclockwise

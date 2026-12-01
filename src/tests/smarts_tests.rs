@@ -429,3 +429,17 @@ fn bare_ring_membership_needs_no_size() {
     assert!(!matches_cxsmarts(&trimethylamine, "[NX3&r]").unwrap());
     assert!(matches_cxsmarts(&trimethylamine, "[NX3!r]").unwrap());
 }
+
+#[test]
+fn coordination_stereo_is_read_in_index_order() {
+    // A ring closure written on the centre puts its partner before the
+    // branches in SMILES order but after them in index order, so a tag read
+    // against the wrong order matches its mirror image.
+    for (same, mirror) in [
+        ("F[Pt@SP1]1(Cl)CCN1", "F[Pt@SP2]1(Cl)CCN1"),
+        ("F[Co@OH1]12(Cl)(Br)CCN1CCO2", "F[Co@OH2]12(Cl)(Br)CCN1CCO2"),
+    ] {
+        assert_eq!(count(same, same), 1, "{same}");
+        assert_eq!(count(mirror, same), 0, "{mirror} matched {same}");
+    }
+}

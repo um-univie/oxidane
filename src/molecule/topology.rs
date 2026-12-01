@@ -16,12 +16,12 @@ use crate::molecule::base::MoleculeCore;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DistanceMatrix {
     size: usize,
-    values: Vec<u8>,
+    values: Vec<u16>,
 }
 
 impl DistanceMatrix {
     /// A matrix from a row-major `size` by `size` block of distances.
-    pub fn from_values(size: usize, values: Vec<u8>) -> Self {
+    pub fn from_values(size: usize, values: Vec<u16>) -> Self {
         assert_eq!(values.len(), size * size, "a distance matrix must be square");
         Self { size, values }
     }
@@ -29,9 +29,19 @@ impl DistanceMatrix {
     /// The distance between two atoms, or [`DistanceMatrix::UNREACHABLE`] when
     /// they are in different fragments.
     ///
-    /// Distances are capped at 254 bonds, which no molecule this crate is meant
-    /// for comes close to and every consumer bins away long before.
-    pub const UNREACHABLE: u8 = u8::MAX;
+    /// Distances are capped at [`DistanceMatrix::CAP`] bonds. A pair further
+    /// apart than that is still in one fragment and reads as the cap, never
+    /// as unreachable.
+    ///
+    /// Sixteen bits rather than eight: a chain of a hundred residues is
+    /// three hundred bonds end to end, and a byte's cap of 254 was where
+    /// MMFF stopped seeing the far end of such a chain. The matrix is
+    /// `atoms^2` entries either way -- two megabytes for a thousand atoms --
+    /// so the wider cell costs nothing anyone measures.
+    pub const UNREACHABLE: u16 = u16::MAX;
+
+    /// The longest distance reported; anything longer reads as this.
+    pub const CAP: u16 = u16::MAX - 1;
 
     /// How many atoms the matrix covers.
     pub fn size(&self) -> usize {
@@ -39,12 +49,12 @@ impl DistanceMatrix {
     }
 
     /// The distance between `first` and `second`.
-    pub fn get(&self, first: usize, second: usize) -> u8 {
+    pub fn get(&self, first: usize, second: usize) -> u16 {
         self.values[first * self.size + second]
     }
 
     /// The distances from `atom` to every atom, in atom order.
-    pub fn row(&self, atom: usize) -> &[u8] {
+    pub fn row(&self, atom: usize) -> &[u16] {
         &self.values[atom * self.size..(atom + 1) * self.size]
     }
 
@@ -88,19 +98,23 @@ pub fn topological_distances<M: MoleculeCore + ?Sized>(molecule: &M) -> Distance
         while head < queue.len() {
             let current = queue[head];
             head += 1;
-            let distance = values[row + current];
             // The cap is the last value that is not `UNREACHABLE`, so a longer
-            // path is reported as being at the cap rather than as absent.
-            if distance >= DistanceMatrix::UNREACHABLE - 1 {
-                continue;
-            }
+            // path is reported as being at the cap rather than as absent:
+            // the search carries on past it, or an atom further away than
+            // the cap would read as another fragment. MMFF reads it that
+            // way, and when the cap was a byte's 254 a chain of a hundred
+            // residues had no repulsion between its ends and was folded
+            // through itself.
+            let distance = values[row + current]
+                .saturating_add(1)
+                .min(DistanceMatrix::CAP);
             let Some(bonds) = molecule.get_atom_bonds(current) else {
                 continue;
             };
             for bond in bonds {
                 let target = bond.target();
                 if target < size && values[row + target] == DistanceMatrix::UNREACHABLE {
-                    values[row + target] = distance + 1;
+                    values[row + target] = distance;
                     queue.push(target);
                 }
             }

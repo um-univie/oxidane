@@ -99,13 +99,15 @@ impl HeavyGraph {
             while head < queue.len() {
                 let current = queue[head];
                 head += 1;
-                let distance = values[row + current];
-                if distance >= DistanceMatrix::UNREACHABLE - 1 {
-                    continue;
-                }
+                // Past the cap the distance stays at the cap, as in
+                // `topological_distances`, so a far atom is never mistaken
+                // for one in another fragment.
+                let distance = values[row + current]
+                    .saturating_add(1)
+                    .min(DistanceMatrix::CAP);
                 for &(_, target) in self.edges(current) {
                     if values[row + target] == DistanceMatrix::UNREACHABLE {
-                        values[row + target] = distance + 1;
+                        values[row + target] = distance;
                         queue.push(target);
                     }
                 }

@@ -25,7 +25,7 @@ const GRADIENT_TOLERANCE: f64 = 1e-4;
 /// How many bonds apart two atoms must be to interact through space. Three
 /// is the 1-4 relationship, which MMFF includes -- at full strength for van
 /// der Waals and at three quarters for electrostatics.
-const NONBONDED_MIN_SEPARATION: u8 = 3;
+const NONBONDED_MIN_SEPARATION: u16 = 3;
 
 /// Each term's contribution, which is how MMFF is checked: a total that
 /// agrees can still be two errors cancelling, and a force field is easier to
@@ -341,6 +341,13 @@ impl ForceField {
                     .push(terms::NonBonded::new(i, j, minimum, well, charge_product));
             }
         }
+    }
+
+    /// How many pairs interact through space: every pair three or more
+    /// bonds apart in one fragment, however far apart.
+    #[cfg(test)]
+    pub(crate) fn non_bonded_count(&self) -> usize {
+        self.non_bonded.len()
     }
 
     /// Every torsion in the field, as `(i, j, k, l, type, V1, V2, V3)`.

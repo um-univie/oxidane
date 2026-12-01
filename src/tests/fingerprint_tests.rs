@@ -278,6 +278,19 @@ mod fingerprint_tests {
     }
 
     #[test]
+    fn long_chains_stay_reachable_end_to_end() {
+        // A 300-carbon chain: its ends are 299 bonds apart, past what a byte
+        // held when the matrix was one. They are one fragment, and MMFF
+        // reads `UNREACHABLE` as "another fragment" and drops the pair.
+        let chain = parse(&"C".repeat(300));
+        let distances = topological_distances(&chain);
+        assert_eq!(distances.get(0, 100), 100);
+        assert_eq!(distances.get(0, 299), 299);
+        assert_eq!(distances.get(299, 0), 299);
+        assert_eq!(distances.get(299, 298), 1);
+    }
+
+    #[test]
     fn atoms_in_different_fragments_never_reach_each_other() {
         // `from_smiles` splits on the `.`, so a molecule holding two fragments
         // has to be built rather than parsed.

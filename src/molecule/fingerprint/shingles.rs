@@ -128,7 +128,7 @@ pub fn map4_fingerprint<M: MoleculeCore + ?Sized>(
 /// direction, and the layer goes in alongside the distance so that a pair of
 /// one-bond environments three apart cannot be confused with a pair of two-bond
 /// environments.
-pub fn shingle_id(first: u32, second: u32, distance: u8, radius: usize) -> u32 {
+pub fn shingle_id(first: u32, second: u32, distance: u16, radius: usize) -> u32 {
     let mut hasher = StableHasher::new(MAP4_SEED);
     hasher.write_u64((first.min(second) as u64) << 32 | first.max(second) as u64);
     hasher.write_u32(distance as u32);

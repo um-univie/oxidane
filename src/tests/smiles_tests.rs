@@ -1730,3 +1730,30 @@ mod cis_trans_tests {
         }
     }
 }
+
+/// Ring closures across `.` join fragments, but what they join need not be one
+/// molecule. RDKit issue 4830 writes each atom of two iodinated rings as its
+/// own fragment; the two rings came back as one molecule whose canonical
+/// SMILES held a `.`.
+#[test]
+fn ring_closures_across_dots_give_one_molecule_per_component() {
+    use crate::graph_algorithms::mol_canonization::canonize_mol;
+    let parts = MolecularGraph::from_smiles("[C]1.[C]1.[O]2.[O]2").expect("parses");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        MolecularGraph::from_smiles("C1.C1").expect("parses").len(),
+        1
+    );
+    let smiles = "[C]1=5%13.[C]12%14.[C]24%15%16.[C]34%17.[C]3=5%18.[O]=6.[C]=678.[C]7=9%19.\
+                  [C]=9%10%20.[C]%10=%11%12.[O]=%11.[C]8%12%21%22.[I]%13.[I]%14.[I]%15.[I]%16.\
+                  [I]%17.[I]%18.[I]%19.[I]%20.[I]%21.[I]%22";
+    let parts = MolecularGraph::from_smiles(smiles).expect("parses");
+    assert_eq!(parts.len(), 2);
+    for part in &parts {
+        let written = canonize_mol(part).to_smiles();
+        assert!(!written.contains('.'), "{written}");
+        let reread = MolecularGraph::from_smiles_single(&written).expect("reads back");
+        assert_eq!(reread.atomic_numbers().len(), part.atomic_numbers().len());
+        assert_eq!(canonize_mol(&reread).to_smiles(), written);
+    }
+}

@@ -44,7 +44,7 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
         })
         .collect();
     // The same of a double bond: an end whose substituents are two identical
-    // hydrogens, `C=C([H])[H]`, has no geometry, and a mark on it -- GNPS
+    // hydrogens, or one hydrogen that no mark can be written on (below), `C=C([H])[H]`, has no geometry, and a mark on it -- GNPS
     // writes `O/C(C)=C([H])\[H]` -- was read against whichever came first.
     // Both ends go, since a geometry is written on both.
     let mut doomed = doomed;
@@ -68,10 +68,20 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
             .map(|bond| bond.target())
             .filter(|&other| other != partner)
             .collect();
-        if let [first, second] = substituents[..]
-            && hydrogen_isotope(molecule, first).is_some()
-            && hydrogen_isotope(molecule, first) == hydrogen_isotope(molecule, second)
-        {
+        let two_identical = matches!(substituents[..], [first, second]
+            if hydrogen_isotope(molecule, first).is_some()
+                && hydrogen_isotope(molecule, first) == hydrogen_isotope(molecule, second));
+        // An end whose one substituent is a plain hydrogen, the `N-H` of an
+        // imine or the `O-H` of `[OH+]=C`, has its geometry read and then
+        // folded into the bracket or the organic-subset atom, where no bond is
+        // left to carry a mark: `[H]/[O+]=C(/C)CC` came out `[OH+]=C(C)CC`.
+        // The tag stayed on the molecule all the same, and steered which of
+        // the symmetric tag assignments was kept elsewhere, so the string
+        // written read back as another. PubChem's `[H]/[O+]=C1/[C@H]2...`,
+        // RDKit issue 7759.
+        let one_plain =
+            matches!(substituents[..], [only] if hydrogen_isotope(molecule, only) == Some(0));
+        if two_identical || one_plain {
             doomed.push(atom);
             doomed.push(partner);
         }

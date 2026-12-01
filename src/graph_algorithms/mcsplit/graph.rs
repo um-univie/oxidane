@@ -1,10 +1,12 @@
 use super::CipConfigs;
+use super::{AtomComparison, BondComparison, McsOptions};
 use crate::bitset::BitSet;
 use crate::molecule::base::Molecule;
 use crate::molecule::bond::BondOrder;
+use crate::molecule::chirality::ChiralType;
 use crate::molecule::cip::CipConfig;
 use crate::molecule::graph::AtomLabel;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Stereochemistry that CIP does not describe.
 ///
@@ -43,12 +45,16 @@ pub enum HigherStereo {
 /// `C[C@H](N)C(=O)O` gives `TH(1)` for the same L-alanine), which would
 /// produce false mismatches. CIP descriptors are order-independent, and the
 /// [`HigherStereo`] fallback is canonicalised for the same reason.
-pub(super) type StereoLabel = (AtomLabel, CipConfig, HigherStereo);
+///
+/// The trailing `bool` is set on ring atoms when
+/// [`McsOptions::ring_matches_ring_only`](super::McsOptions) asks that ring
+/// atoms match only ring atoms; otherwise it is always `false`.
+pub(super) type StereoLabel = (AtomLabel, CipConfig, HigherStereo, bool);
 
 /// Total-order key for [`StereoLabel`] — [`CipConfig`] has no `Ord`, so
 /// [`super::line_graph`] uses this to canonically order a bond's two
 /// endpoint labels.
-pub(super) fn stereo_label_key(label: &StereoLabel) -> (AtomLabel, u8, HigherStereo) {
+pub(super) fn stereo_label_key(label: &StereoLabel) -> (AtomLabel, u8, HigherStereo, bool) {
     let cip = match label.1 {
         CipConfig::None => 0,
         CipConfig::R => 1,
@@ -63,7 +69,7 @@ pub(super) fn stereo_label_key(label: &StereoLabel) -> (AtomLabel, u8, HigherSte
         CipConfig::SeqCis => 7,
         CipConfig::SeqTrans => 8,
     };
-    (label.0, cip, label.2)
+    (label.0, cip, label.2, label.3)
 }
 
 /// A molecule reduced to its heavy-atom skeleton, indexed compactly (0..n,
@@ -76,17 +82,46 @@ pub(super) struct Graph {
     pub labels: Vec<StereoLabel>,
     pub adjacency: Vec<BitSet>,
     bond_order: FxHashMap<(usize, usize), BondOrder>,
+    /// Bonds (compact, `a < b`) in a ring of the source molecule, recorded
+    /// only when ring-only matching is asked for.
+    pub ring_bonds: FxHashSet<(usize, usize)>,
     pub original_index: Vec<usize>,
 }
 
 impl Graph {
     pub fn from_molecule<T: Molecule + CipConfigs>(mol: &T) -> Self {
+        Self::from_molecule_with(mol, &McsOptions::default())
+    }
+
+    /// [`Graph::from_molecule`] with the comparison `options` ask for: under
+    /// [`AtomComparison::Elements`] an atom's label is its element alone (and
+    /// no CIP labelling is computed), under [`BondComparison::Any`] every bond
+    /// reads as single, and ring-only matching marks ring atoms and bonds.
+    pub fn from_molecule_with<T: Molecule + CipConfigs>(mol: &T, options: &McsOptions) -> Self {
+        let exact = options.atoms == AtomComparison::Exact;
+        let rings = if options.ring_matches_ring_only {
+            crate::molecule::topology::smallest_rings(mol)
+        } else {
+            Vec::new()
+        };
+        let mut ring_atom = vec![false; mol.atomic_numbers().len()];
+        let mut ring_bond_source: FxHashSet<(usize, usize)> = FxHashSet::default();
+        for ring in &rings {
+            for (k, &a) in ring.iter().enumerate() {
+                ring_atom[a] = true;
+                let b = ring[(k + 1) % ring.len()];
+                ring_bond_source.insert((a.min(b), a.max(b)));
+            }
+        }
         // Computed once for the whole molecule and then indexed: CIP
         // assignment walks a hierarchical digraph over the entire structure,
         // so it costs roughly 20x a SMILES parse (~0.4 ms for 50 heavy
         // atoms). Per-atom recomputation would dominate the entire search.
-        let cip = mol.cip_configs();
-        let higher = mol.higher_order_stereo();
+        let (cip, higher) = if exact {
+            (mol.cip_configs(), mol.higher_order_stereo())
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
         let mut labels = Vec::new();
         let mut original_index = Vec::new();
@@ -99,13 +134,19 @@ impl Graph {
             compact_of.insert(index, labels.len());
             let cip_config = cip.get(index).copied().unwrap_or(CipConfig::None);
             let higher_stereo = higher.get(index).copied().unwrap_or_default();
-            labels.push((mol.get_atom_label(index), cip_config, higher_stereo));
+            let atom_label = if exact {
+                mol.get_atom_label(index)
+            } else {
+                AtomLabel::new(atomic_number, 0, false, None, ChiralType::None)
+            };
+            labels.push((atom_label, cip_config, higher_stereo, ring_atom[index]));
             original_index.push(index);
         }
 
         let n = labels.len();
         let mut adjacency = vec![BitSet::new(); n];
         let mut bond_order = FxHashMap::default();
+        let mut ring_bonds = FxHashSet::default();
 
         for (index, bonds) in mol.atom_bonds().iter().enumerate() {
             let Some(&source) = compact_of.get(&index) else {
@@ -118,7 +159,18 @@ impl Graph {
                 if source < target {
                     adjacency[source].insert(target);
                     adjacency[target].insert(source);
-                    bond_order.insert((source, target), bond.bond_order());
+                    let order = match (options.bonds, bond.bond_order()) {
+                        (BondComparison::Any, _) => BondOrder::Single,
+                        (BondComparison::AromaticAsSingle, BondOrder::Aromatic) => {
+                            BondOrder::Single
+                        }
+                        (_, order) => order,
+                    };
+                    bond_order.insert((source, target), order);
+                    let key = (index.min(bond.target()), index.max(bond.target()));
+                    if ring_bond_source.contains(&key) {
+                        ring_bonds.insert((source, target));
+                    }
                 }
             }
         }
@@ -127,6 +179,7 @@ impl Graph {
             labels,
             adjacency,
             bond_order,
+            ring_bonds,
             original_index,
         }
     }
@@ -175,6 +228,7 @@ impl Graph {
 
         let mut adjacency = vec![BitSet::new(); kept_atoms.len()];
         let mut bond_order = FxHashMap::default();
+        let mut ring_bonds = FxHashSet::default();
         for &(a, b) in keep_bonds {
             let (na, nb) = (compact_of[&a], compact_of[&b]);
             adjacency[na].insert(nb);
@@ -185,12 +239,16 @@ impl Graph {
                 self.bond_order(a, b)
                     .expect("keep_bonds must be real bonds"),
             );
+            if self.ring_bonds.contains(&(a.min(b), a.max(b))) {
+                ring_bonds.insert(key);
+            }
         }
 
         Graph {
             labels,
             adjacency,
             bond_order,
+            ring_bonds,
             original_index,
         }
     }

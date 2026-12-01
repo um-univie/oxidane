@@ -24,7 +24,7 @@
 //! assert!(matches_cxsmarts(&aspirin, "[CX3](=O)[OX2H1]").unwrap()); // Carboxylic acid
 //! ```
 
-pub use crate::molecule::draw::{Draw, DrawOptions};
+pub use crate::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
 pub use crate::{
     atom::Atom,
     graph_algorithms::mces::{

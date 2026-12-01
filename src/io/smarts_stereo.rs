@@ -194,10 +194,14 @@ fn has_direction(expr: &Bond) -> bool {
 
 fn bond_matches(expr: &Bond, direction: Option<bool>, ordinary: &impl Fn(&Bond) -> bool) -> bool {
     match expr {
-        Bond::DirectionalUp => ordinary(&Bond::Single) && direction == Some(true),
-        Bond::DirectionalDown => ordinary(&Bond::Single) && direction == Some(false),
-        Bond::DirectionalUpOrUnspec => ordinary(&Bond::Single) && direction != Some(false),
-        Bond::DirectionalDownOrUnspec => ordinary(&Bond::Single) && direction != Some(true),
+        Bond::DirectionalUp => ordinary(&Bond::SingleOrAromatic) && direction == Some(true),
+        Bond::DirectionalDown => ordinary(&Bond::SingleOrAromatic) && direction == Some(false),
+        Bond::DirectionalUpOrUnspec => {
+            ordinary(&Bond::SingleOrAromatic) && direction != Some(false)
+        }
+        Bond::DirectionalDownOrUnspec => {
+            ordinary(&Bond::SingleOrAromatic) && direction != Some(true)
+        }
         Bond::Not(inner) => !bond_matches(inner, direction, ordinary),
         Bond::Logical { operator, operands } => logical(
             operator,

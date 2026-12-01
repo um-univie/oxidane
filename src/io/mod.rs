@@ -5,9 +5,9 @@ mod gml_rule;
 mod inchi;
 mod molfile;
 mod sdf;
+mod smarts_stereo;
 mod smiles;
 mod subgraph_matching;
-mod smarts_stereo;
 
 pub use cxsmarts::*;
 pub use dot::*;

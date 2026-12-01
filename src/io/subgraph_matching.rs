@@ -30,9 +30,9 @@ requirements of SMARTS including:
 */
 
 use crate::bitset::BitSet;
-use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::graph_algorithms::monomorphism::Monomorphism;
 use crate::int_map::IntMap;
+use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::molecule::bond::BondOrder;
 use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
@@ -173,7 +173,6 @@ impl MappingState {
     }
 }
 
-
 /// What a molecule looks like to the matcher: its rings and its aromaticity.
 ///
 /// Neither depends on the pattern, and both are expensive -- the ring analysis
@@ -299,8 +298,6 @@ fn compute_ring_info(molecule: &MolecularGraph) -> RingInfo {
         cyclic_atoms,
     }
 }
-
-
 
 /// Compute aromaticity information for the molecule using the robust aromatize() method
 ///
@@ -436,7 +433,9 @@ fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
             return parsed.clone();
         }
         let parsed = crate::io::parse_cxsmarts(source).ok().map(std::rc::Rc::new);
-        cache.borrow_mut().insert(source.to_string(), parsed.clone());
+        cache
+            .borrow_mut()
+            .insert(source.to_string(), parsed.clone());
         parsed
     })
 }
@@ -478,7 +477,11 @@ impl<'a> SMARTSMatcher<'a> {
             ring_info,
             aromaticity_info,
             recursive_roots: std::cell::RefCell::new(HashMap::new()),
-            atom_stereo: pattern.atoms.iter().map(super::smarts_stereo::has_atom_stereo).collect(),
+            atom_stereo: pattern
+                .atoms
+                .iter()
+                .map(super::smarts_stereo::has_atom_stereo)
+                .collect(),
             stereo: super::smarts_stereo::has_stereo(pattern),
         }
     }
@@ -544,15 +547,26 @@ impl<'a> SMARTSMatcher<'a> {
         if !self.stereo {
             return true;
         }
-        self.pattern.atoms.iter().enumerate().all(|(atom, expression)| {
-            super::smarts_stereo::atom_matches(
-                expression, self.pattern, self.molecule, atom, assignment,
-                &|expr| self.evaluate_atom_expression(expr, assignment[atom]),
+        self.pattern
+            .atoms
+            .iter()
+            .enumerate()
+            .all(|(atom, expression)| {
+                super::smarts_stereo::atom_matches(
+                    expression,
+                    self.pattern,
+                    self.molecule,
+                    atom,
+                    assignment,
+                    &|expr| self.evaluate_atom_expression(expr, assignment[atom]),
+                )
+            })
+            && super::smarts_stereo::bonds_match(
+                self.pattern,
+                self.molecule,
+                assignment,
+                &|expr, a, b| self.evaluate_bond_expression(expr, a, b),
             )
-        }) && super::smarts_stereo::bonds_match(
-            self.pattern, self.molecule, assignment,
-            &|expr, a, b| self.evaluate_bond_expression(expr, a, b),
-        )
     }
 
     /// The pattern and the three questions the search asks about it.
@@ -568,18 +582,25 @@ impl<'a> SMARTSMatcher<'a> {
             pattern_edges: self.pattern.bonds.iter().map(|&(a, b, _)| (a, b)).collect(),
             target_node_count: self.molecule.number_of_atoms(),
             neighbours: |atom: usize, out: &mut Vec<usize>| {
-                out.extend(self.molecule.atom_bonds()[atom].iter().map(|bond| bond.target()))
+                out.extend(
+                    self.molecule.atom_bonds()[atom]
+                        .iter()
+                        .map(|bond| bond.target()),
+                )
             },
             node_match: |pattern_atom: usize, molecule_atom: usize| {
                 self.atom_stereo[pattern_atom]
-                    || self.evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
+                    || self
+                        .evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
             },
             edge_match: |edge_index: usize, first: usize, second: usize| {
                 if self.get_bond_order(first, second).is_none() {
                     return false;
                 }
                 let expr = &self.pattern.bonds[edge_index].2;
-                super::smarts_stereo::bond_candidate(expr, &|expr| self.evaluate_bond_expression(expr, first, second))
+                super::smarts_stereo::bond_candidate(expr, &|expr| {
+                    self.evaluate_bond_expression(expr, first, second)
+                })
             },
         }
     }
@@ -817,9 +838,7 @@ impl<'a> SMARTSMatcher<'a> {
                     == BondOrder::Aromatic
             }
 
-            BondExpression::Ring => {
-                self.is_bond_in_ring(atom1, atom2)
-            }
+            BondExpression::Ring => self.is_bond_in_ring(atom1, atom2),
 
             BondExpression::Not(inner_expr) => {
                 !self.evaluate_bond_expression(inner_expr, atom1, atom2)
@@ -840,8 +859,10 @@ impl<'a> SMARTSMatcher<'a> {
                     .any(|operand| self.evaluate_bond_expression(operand, atom1, atom2)),
             },
 
-            BondExpression::DirectionalUp | BondExpression::DirectionalDown
-            | BondExpression::DirectionalUpOrUnspec | BondExpression::DirectionalDownOrUnspec => {
+            BondExpression::DirectionalUp
+            | BondExpression::DirectionalDown
+            | BondExpression::DirectionalUpOrUnspec
+            | BondExpression::DirectionalDownOrUnspec => {
                 self.get_bond_order(atom1, atom2) == Some(BondOrder::Single)
             }
         }
@@ -951,5 +972,4 @@ mod tests {
         let pattern = parse_cxsmarts("[*]1[*][*][*][*][*]1").unwrap();
         assert!(smarts_matches(&pattern, molecule));
     }
-
 }

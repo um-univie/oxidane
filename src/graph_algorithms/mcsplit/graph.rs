@@ -123,7 +123,12 @@ impl Graph {
             }
         }
 
-        Self { labels, adjacency, bond_order, original_index }
+        Self {
+            labels,
+            adjacency,
+            bond_order,
+            original_index,
+        }
     }
 
     /// The bond order between compact indices `a` and `b`, or `None` if
@@ -156,11 +161,17 @@ impl Graph {
         kept_atoms.sort_unstable();
         kept_atoms.dedup();
 
-        let compact_of: FxHashMap<usize, usize> =
-            kept_atoms.iter().enumerate().map(|(new, &old)| (old, new)).collect();
+        let compact_of: FxHashMap<usize, usize> = kept_atoms
+            .iter()
+            .enumerate()
+            .map(|(new, &old)| (old, new))
+            .collect();
 
         let labels = kept_atoms.iter().map(|&old| self.labels[old]).collect();
-        let original_index = kept_atoms.iter().map(|&old| self.original_index[old]).collect();
+        let original_index = kept_atoms
+            .iter()
+            .map(|&old| self.original_index[old])
+            .collect();
 
         let mut adjacency = vec![BitSet::new(); kept_atoms.len()];
         let mut bond_order = FxHashMap::default();
@@ -169,10 +180,19 @@ impl Graph {
             adjacency[na].insert(nb);
             adjacency[nb].insert(na);
             let key = if na < nb { (na, nb) } else { (nb, na) };
-            bond_order.insert(key, self.bond_order(a, b).expect("keep_bonds must be real bonds"));
+            bond_order.insert(
+                key,
+                self.bond_order(a, b)
+                    .expect("keep_bonds must be real bonds"),
+            );
         }
 
-        Graph { labels, adjacency, bond_order, original_index }
+        Graph {
+            labels,
+            adjacency,
+            bond_order,
+            original_index,
+        }
     }
 }
 

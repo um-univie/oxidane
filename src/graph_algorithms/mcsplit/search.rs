@@ -69,9 +69,10 @@ fn initial_bidomains<G: McsplitGraph>(g1: &G, g2: &G) -> Vec<Bidomain> {
     by_label_1
         .into_iter()
         .filter_map(|(label, left)| {
-            by_label_2
-                .get(&label)
-                .map(|right| Bidomain { left, right: right.clone() })
+            by_label_2.get(&label).map(|right| Bidomain {
+                left,
+                right: right.clone(),
+            })
         })
         .collect()
 }
@@ -114,8 +115,11 @@ fn recurse<G: McsplitGraph>(
     current: &mut Vec<(usize, usize)>,
     best: &mut Vec<(usize, usize)>,
 ) {
-    let bound: usize =
-        current.len() + domains.iter().map(|d| d.left.len().min(d.right.len())).sum::<usize>();
+    let bound: usize = current.len()
+        + domains
+            .iter()
+            .map(|d| d.left.len().min(d.right.len()))
+            .sum::<usize>();
     if bound <= best.len() {
         return;
     }
@@ -146,8 +150,21 @@ fn recurse<G: McsplitGraph>(
     for &w in &candidates {
         let mut new_domains = Vec::with_capacity(domains.len());
         for (i, d) in domains.iter().enumerate() {
-            let left = if i == bd_index { &remaining_left[..] } else { &d.left[..] };
-            split_into(g1, g2, left, &d.right, v, w, i == bd_index, &mut new_domains);
+            let left = if i == bd_index {
+                &remaining_left[..]
+            } else {
+                &d.left[..]
+            };
+            split_into(
+                g1,
+                g2,
+                left,
+                &d.right,
+                v,
+                w,
+                i == bd_index,
+                &mut new_domains,
+            );
         }
         current.push((v, w));
         recurse(g1, g2, new_domains, current, best);
@@ -190,12 +207,18 @@ fn split_into<G: McsplitGraph>(
         if exclude_w && y == w {
             continue;
         }
-        right_buckets.entry(g2.edge_label(w, y)).or_default().push(y);
+        right_buckets
+            .entry(g2.edge_label(w, y))
+            .or_default()
+            .push(y);
     }
 
     for (key, left_vertices) in left_buckets {
         if let Some(right_vertices) = right_buckets.get(&key) {
-            out.push(Bidomain { left: left_vertices, right: right_vertices.clone() });
+            out.push(Bidomain {
+                left: left_vertices,
+                right: right_vertices.clone(),
+            });
         }
     }
 }

@@ -78,7 +78,12 @@ impl LineGraph {
             }
         }
 
-        Self { bond_signature, endpoints, adjacent_atom, degree }
+        Self {
+            bond_signature,
+            endpoints,
+            adjacent_atom,
+            degree,
+        }
     }
 
     pub fn shared_atom_label(&self, i: usize, j: usize) -> Option<StereoLabel> {

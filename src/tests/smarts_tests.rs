@@ -443,3 +443,13 @@ fn coordination_stereo_is_read_in_index_order() {
         assert_eq!(count(mirror, same), 0, "{mirror} matched {same}");
     }
 }
+
+#[test]
+fn directional_marks_match_aromatic_bonds() {
+    // The `\` and `/` here sit on bonds of the aromatic ring, which the
+    // target stores as aromatic rather than single.
+    let target = "[n+]1(ccnc(c\\1=C/C=C\\CC)=C)C";
+    let opposite = "[n+]1(ccnc(c\\1=C/C=C/CC)=C)C";
+    assert_eq!(count(target, target), 1);
+    assert_eq!(count(opposite, target), 0);
+}

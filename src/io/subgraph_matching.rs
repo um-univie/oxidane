@@ -863,7 +863,10 @@ impl<'a> SMARTSMatcher<'a> {
             | BondExpression::DirectionalDown
             | BondExpression::DirectionalUpOrUnspec
             | BondExpression::DirectionalDownOrUnspec => {
-                self.get_bond_order(atom1, atom2) == Some(BondOrder::Single)
+                matches!(
+                    self.get_bond_order(atom1, atom2),
+                    Some(BondOrder::Single | BondOrder::Aromatic)
+                )
             }
         }
     }

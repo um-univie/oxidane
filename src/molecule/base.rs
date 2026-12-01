@@ -495,6 +495,43 @@ pub trait MoleculeCore {
             .is_some_and(|classes| classes.iter().any(|class| class != &ChiralClass::None))
     }
 
+    /// Discards atom stereo classes and directional bond marks without
+    /// changing connectivity or atom indices. A directional bond inside an
+    /// aromatic system retains its underlying aromatic order; other marked
+    /// bonds become single. No hydrogens are added or removed.
+    fn remove_stereochemistry(&mut self) {
+        let replacements: Vec<_> = self
+            .atom_bonds()
+            .iter()
+            .enumerate()
+            .flat_map(|(a, bonds)| {
+                bonds.iter().filter_map(move |bond| {
+                    matches!(bond.bond_order(), BondOrder::Up | BondOrder::Down)
+                        .then_some((a, bond.target()))
+                })
+            })
+            .map(|(a, b)| {
+                let order = if self.sits_in_an_aromatic_ring(a) && self.sits_in_an_aromatic_ring(b)
+                {
+                    BondOrder::Aromatic
+                } else {
+                    BondOrder::Single
+                };
+                (a, b, order)
+            })
+            .collect();
+        if let Some(classes) = self.chiral_classes_mut() {
+            classes.fill(ChiralClass::None);
+        }
+        for (a, b, order) in replacements {
+            for bond in &mut self.atom_bonds_mut()[a] {
+                if bond.target() == b {
+                    bond.bond_order = order;
+                }
+            }
+        }
+    }
+
     fn molecular_formula(&self) -> MolecularFormula
     where
         Self: Molecule + Sized,

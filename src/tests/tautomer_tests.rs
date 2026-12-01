@@ -1987,3 +1987,25 @@ fn writings_with_one_key_normalize_to_one_structure() {
     assert_ne!(normalized("CC(=O)O"), normalized("CC(=O)[O-]"));
     assert_ne!(normalized("OC(=O)CCN"), normalized("OC(=O)CC[NH3+]"));
 }
+
+/// A phosphinine oxide's `[O-]` is a group of one held by its `[P+]`. Pooled
+/// with an amine or a carboxyl elsewhere in the molecule, it left the
+/// structure with no answer. PubChem CIDs 89376672, 141010229, 141274457,
+/// 146433488, 153762908, 153971021 and 176312131.
+#[test]
+fn a_charge_held_by_its_centre_is_not_pooled() {
+    let rules = TautomerRules::new();
+    for smiles in [
+        "CC1=CC=CC=C1C2=NC3=C(C=NN3C(=C2)NCC4=C[P+](=CC=C4)O)Br",
+        "C1=CC=[P+](C(=C1)CC2=CC=C(C=C2)N)[O-]",
+        "C1=CC=C2C(=C1)C=[P+](C3=C(C=CC=C23)CCCC(=O)O)[O-]",
+        "CC1=CC(CC2=C1[P+](=CC(=C2)C3=CC=CC(=C3)CC4=CC=C(C=C4)N)O)C5=CC(=C(C=C5)C=NC)N=C",
+        "C1=CC=C2C(=C1)C=[P+](C3=C(C=CC=C23)CC(CC(=O)O)C(=O)O)[O-]",
+        "C1C(C(=O)OC1=O)CC2=C3C(=CC=C2)C4=CC=CC=C4C=[P+]3[O-]",
+        "C1=CC=C(C=C1)C2=C(C=C[P+](=C2C3=CC=CC=C3)[O-])CCP(=O)(C4=CC=CC=C4)C5=CC=CC=C5",
+    ] {
+        let molecule = MolecularGraph::from_smiles_single(smiles).expect("the SMILES parses");
+        crate::molecule::tautomer::try_normalize(&molecule, &rules)
+            .unwrap_or_else(|error| panic!("{smiles} has no normalized answer: {error:?}"));
+    }
+}

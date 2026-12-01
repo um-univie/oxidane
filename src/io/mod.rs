@@ -6,6 +6,7 @@ mod inchi;
 mod molfile;
 mod sdf;
 mod smarts_stereo;
+mod smarts_write;
 mod smiles;
 mod subgraph_matching;
 
@@ -16,6 +17,7 @@ pub use gml_rule::*;
 pub use inchi::*;
 pub use molfile::*;
 pub use sdf::*;
+pub use smarts_write::SmartsWriteError;
 pub(crate) use smiles::SmilesInternals;
 pub use smiles::*;
 pub use subgraph_matching::*;

@@ -486,6 +486,23 @@ impl<'a> SMARTSMatcher<'a> {
         }
     }
 
+    /// Match constitution only: `@`/`@@` and `/`/`\\` in the pattern are read
+    /// as if absent, as RDKit's default substructure search reads them.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// use oxidane::io::{parse_cxsmarts, SMARTSMatcher};
+    /// let m = MolecularGraph::from_smiles_single("N[C@@H](C)C(=O)O").unwrap();
+    /// let q = parse_cxsmarts("N[C@H](C)C(=O)O").unwrap();
+    /// assert!(SMARTSMatcher::new(&q, &m).find_mappings(true, 1).is_empty());
+    /// assert_eq!(SMARTSMatcher::new(&q, &m).ignoring_stereo().find_mappings(true, 1).len(), 1);
+    /// ```
+    pub fn ignoring_stereo(mut self) -> Self {
+        self.stereo = false;
+        self.atom_stereo.fill(false);
+        self
+    }
+
     /// Which atoms `source` -- the inside of a `[$(...)]` -- can be rooted at.
     ///
     /// The recursive pattern's first atom is the one being asked about, which
@@ -525,6 +542,37 @@ impl<'a> SMARTSMatcher<'a> {
                 matches.push(assignment.iter().copied().enumerate().collect());
             }
             true
+        });
+        matches
+    }
+
+    /// Query-ordered mappings: entry `i` is the molecule atom matched by
+    /// pattern atom `i`. Unlike `CxSMARTSPattern::find_matches`, the entries
+    /// are never sorted by molecule index.
+    ///
+    /// With `uniquify`, retain one mapping per set of matched molecule atoms;
+    /// otherwise include symmetry-equivalent mappings. Stop the search after
+    /// `max_matches` accepted mappings (zero returns no mappings). The limit
+    /// bounds returned results, not search time. Which representative is
+    /// returned for a symmetric match is unspecified.
+    pub fn find_mappings(&self, uniquify: bool, max_matches: usize) -> Vec<Vec<usize>> {
+        let mut matches = Vec::new();
+        if max_matches == 0 {
+            return matches;
+        }
+        let mut seen = HashSet::new();
+        self.monomorphism().run(&mut |assignment| {
+            if self.stereo_matches(assignment) {
+                if uniquify {
+                    let mut atoms = assignment.to_vec();
+                    atoms.sort_unstable();
+                    if !seen.insert(atoms) {
+                        return true;
+                    }
+                }
+                matches.push(assignment.to_vec());
+            }
+            matches.len() < max_matches
         });
         matches
     }

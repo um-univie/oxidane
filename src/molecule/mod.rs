@@ -26,6 +26,7 @@ pub mod ring_aromaticity;
 pub mod rule_algebra;
 pub mod scaffold;
 pub mod shape;
+pub mod stereo_edit;
 mod substructure;
 pub mod tautomer;
 pub mod topology;

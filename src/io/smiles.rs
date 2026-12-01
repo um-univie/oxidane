@@ -74,6 +74,15 @@ pub struct SmilesParseOptions {
     /// is what a structure that is meant to be unusual needs, and lets a typo
     /// such as `FF=F` through as a molecule.
     pub check_valence: bool,
+    /// Accept a ring-closure label written straight after a branch, as in
+    /// `c(O)2`, and close the ring on the atom the branch hangs from.
+    ///
+    /// Off by default: OpenSMILES requires the label to follow its atom
+    /// (`c2(O)`). RDKit reads the looser form, and spectral libraries carry
+    /// strings written that way. The label joins that atom's neighbour order
+    /// where it is written, after the branches, which is how RDKit orders it
+    /// for `@`/`@@`.
+    pub ring_closure_after_branch: bool,
 }
 
 impl Default for SmilesParseOptions {
@@ -81,6 +90,7 @@ impl Default for SmilesParseOptions {
         Self {
             aromaticity: Some(default_aromaticity_model()),
             check_valence: false,
+            ring_closure_after_branch: false,
         }
     }
 }
@@ -253,7 +263,8 @@ impl<'a> SMILESParser<'a> {
         smiles: &str,
         options: SmilesParseOptions,
     ) -> Result<Vec<MolecularGraph>, SMILESParseError> {
-        let (mut molecules, write_orders) = SMILESParser::parse_fragments(smiles)?;
+        let (mut molecules, write_orders) =
+            SMILESParser::parse_fragments(smiles, options.ring_closure_after_branch)?;
         for (molecule, written) in molecules.iter_mut().zip(write_orders.iter()) {
             molecule.charge_separate_hypervalent_nitrogen();
             molecule.add_hydrogens();
@@ -367,7 +378,7 @@ impl<'a> SMILESParser<'a> {
     }
 
     pub fn parse_smiles_raw(smiles: &str) -> Result<Vec<MolecularGraph>, SMILESParseError> {
-        Self::parse_fragments(smiles).map(|(molecules, _)| molecules)
+        Self::parse_fragments(smiles, false).map(|(molecules, _)| molecules)
     }
 
     /// Parses a SMILES string into molecules, returning for each the per-atom
@@ -375,11 +386,12 @@ impl<'a> SMILESParser<'a> {
     #[allow(clippy::type_complexity)]
     fn parse_fragments(
         smiles: &str,
+        ring_closure_after_branch: bool,
     ) -> Result<(Vec<MolecularGraph>, Vec<IntMap<usize, SmilesWriteOrder>>), SMILESParseError> {
         // Whitespace ends a SMILES, so a leading space used to end it before
         // its first atom and hand back an empty molecule. RDKit skips it.
         let smiles = smiles.trim_start();
-        check_syntax(smiles)?;
+        check_syntax(smiles, ring_closure_after_branch)?;
         let mut parser = SMILESParser::default();
         parser.smiles = smiles;
         // One atom per two bytes is a generous upper bound for SMILES and
@@ -444,6 +456,14 @@ impl<'a> SMILESParser<'a> {
                 b'.' => {
                     parser.handle_atom(None)?;
                     parser.fragment_start = parser.atoms.len();
+                    // `check_syntax` refuses a `.` inside a branch, so any
+                    // branch state left is a `)` that closed the fragment.
+                    // Carried over while a ring stays open across the `.`,
+                    // it bonded the next fragment's first atom to the old
+                    // branch point: `C(C)2.C2` failed with a ring error.
+                    parser.branch_exits = 0;
+                    parser.branch_stack.clear();
+                    parser.is_multiple_branch = false;
                     // A ring still open across the `.` joins what comes after
                     // to what came before, so the bonds wait for the end of
                     // the string. Adding them now would also add the stated
@@ -1078,7 +1098,14 @@ impl<'a> SMILESParser<'a> {
 
         // Record the ring bond in written order at the current atom. Pairing the
         // opening and closing digit occurrences gives the ring partner.
-        let ring_atom = self.current_atom_index;
+        // After a branch (`c(O)2`, read only under `ring_closure_after_branch`)
+        // the label belongs to the atom the branch hangs from: the one the
+        // pending `)`s will return to, which is what the next atom bonds to.
+        let ring_atom = if self.branch_exits > 0 && self.branch_stack.len() >= self.branch_exits {
+            self.branch_stack[self.branch_stack.len() - self.branch_exits]
+        } else {
+            self.current_atom_index
+        };
         if self.write_ring_open.len() <= ring {
             self.write_ring_open.resize(ring + 1, usize::MAX);
         }
@@ -1114,11 +1141,11 @@ impl<'a> SMILESParser<'a> {
         };
         match (entry.0, entry.1) {
             (None, _) => {
-                entry.0 = Some(self.current_atom_index);
+                entry.0 = Some(ring_atom);
                 entry.2 = self.last_bond_type; // Store bond order when first encountered
             }
             (Some(_), None) => {
-                entry.1 = Some(self.current_atom_index);
+                entry.1 = Some(ring_atom);
                 // Both ends may name the bond, but not two different ones:
                 // `C=1CC#1` is no molecule. Directional marks are exempt, as
                 // the two ends of one bond read them in opposite directions.
@@ -1144,7 +1171,7 @@ impl<'a> SMILESParser<'a> {
                 // Ring closure is complete, create new entry
                 self.rings
                     .push((entry.0.unwrap(), entry.1.unwrap(), entry.2));
-                *entry = (Some(self.current_atom_index), None, self.last_bond_type);
+                *entry = (Some(ring_atom), None, self.last_bond_type);
             }
         }
 
@@ -1468,7 +1495,7 @@ enum Token {
 /// (`C(C.C)C`), and `C.`, `.C` and `C..C` held empty molecules. What a
 /// bracket atom says inside its brackets is left to `handle_complex_atom`,
 /// and characters that are not SMILES at all to the parser's own error.
-fn check_syntax(smiles: &str) -> Result<(), SMILESParseError> {
+fn check_syntax(smiles: &str, ring_closure_after_branch: bool) -> Result<(), SMILESParseError> {
     let bytes = smiles.as_bytes();
     let fail = |what: &str, at: usize| {
         Err(SMILESParseError::Syntax(format!(
@@ -1522,7 +1549,8 @@ fn check_syntax(smiles: &str) -> Result<(), SMILESParseError> {
                 } else {
                     previous
                 };
-                if !matches!(ring_atom, Token::Atom | Token::Ring) {
+                let after_branch = ring_closure_after_branch && ring_atom == Token::Close;
+                if !matches!(ring_atom, Token::Atom | Token::Ring) && !after_branch {
                     return fail("a ring-closure label that does not follow an atom", at);
                 }
                 if byte == b'%' {

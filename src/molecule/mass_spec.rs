@@ -63,6 +63,28 @@
 
 use std::sync::OnceLock;
 
+/// The electron's mass in daltons (CODATA 2018).
+pub const ELECTRON_MASS: f64 = 5.485_799_090_65e-4;
+
+/// The monoisotopic mass of the species as charged: the neutral atoms' masses
+/// less one electron per unit of positive charge, plus one per negative.
+///
+/// [`MoleculeCore::monoisotopic_mass`]
+/// sums neutral atoms, which is the mass of a neutral molecule but not of an
+/// ion: `[NH4+]` is 18.033826, not 18.034374. An m/z comparison at ppm
+/// tolerance needs this one.
+///
+/// ```
+/// use oxidane::prelude::*;
+/// use oxidane::molecule::mass_spec::ion_mass;
+/// let ammonium = MolecularGraph::from_smiles_single("[NH4+]").unwrap();
+/// assert!((ion_mass(&ammonium) - 18.033825548).abs() < 1e-6);
+/// ```
+pub fn ion_mass<M: crate::molecule::base::MoleculeCore>(molecule: &M) -> f64 {
+    let charge: i64 = molecule.charges().iter().map(|&q| q as i64).sum();
+    molecule.monoisotopic_mass() - charge as f64 * ELECTRON_MASS
+}
+
 use rustc_hash::FxHashSet;
 
 use crate::atom::Atom;

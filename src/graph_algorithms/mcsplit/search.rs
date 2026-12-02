@@ -108,6 +108,10 @@ struct State {
     /// `partner[v]`: the vertex of the second graph `v` is mapped to.
     partner: Vec<usize>,
     pins: Pins,
+    /// With [`Mode::bonded`]: how many mapped vertices have a mapped
+    /// neighbour, and the mapped vertices that have none (yet).
+    bonded: usize,
+    isolated: Vec<usize>,
 }
 
 impl State {
@@ -115,6 +119,8 @@ impl State {
         Self {
             partner: vec![UNMAPPED; n],
             pins: Pins::default(),
+            bonded: 0,
+            isolated: Vec::new(),
         }
     }
 }
@@ -183,6 +189,9 @@ struct Mode<'r> {
     greedy: bool,
     /// Rings of `g1` and `g2` that must stay whole (see [`RingSets`]).
     rings: Option<&'r RingSets>,
+    /// Count only mapped vertices with a mapped neighbour (see
+    /// [`search_bonded`]).
+    bonded: bool,
 }
 
 /// Searches for a maximum common induced subgraph of `g1` and `g2`,
@@ -201,6 +210,58 @@ pub(super) fn search<G: McsplitGraph>(
     budget: &Budget,
 ) -> Result<Vec<(usize, usize)>, SearchTimeout> {
     search_with(g1, g2, budget, false)
+}
+
+/// [`search`] counting only mapped vertices with a mapped neighbour: for
+/// atoms, the atoms on a matched bond. Mapped but unbonded vertices are
+/// worth nothing, so two refinements keep the search from trying every way
+/// of pairing them up.
+///
+/// - Bound: a vertex ends on a matched bond only through a neighbour that
+///   is mapped already or still a candidate, and its partner likewise in
+///   the other graph, since bonds between mapped vertices match. A mapped
+///   vertex without a mapped neighbour, and each bidomain's candidates,
+///   count only when they have such a neighbour; a candidate whose every
+///   neighbour has been left out drops from the bound at once.
+/// - Dominance: once such a vertex `v` can no longer gain a neighbour, every
+///   completion of the branch is worth exactly as much without the pair
+///   `(v, w)`, and that smaller mapping lies in the branch that left `v`
+///   unmapped, which the search explores too. The branch is cut.
+///
+/// The value found is therefore the maximum; only which of several equally
+/// good mappings comes back depends on the search order.
+pub(super) fn search_bonded<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+) -> Result<Vec<(usize, usize)>, SearchTimeout> {
+    budget.check()?;
+    let domains = initial_bidomains(g1, g2, budget)?;
+    let mut current = Vec::new();
+    let mut best = Best {
+        mapping: Vec::new(),
+        score: 0,
+        scorer: None,
+    };
+    let mode = Mode {
+        connected: false,
+        greedy: false,
+        rings: None,
+        bonded: true,
+    };
+    let mut state = State::new(g1.len());
+    recurse(
+        g1,
+        g2,
+        domains,
+        &mut current,
+        &mut state,
+        &mut best,
+        budget,
+        mode,
+    )?;
+    budget.check()?;
+    Ok(best.mapping)
 }
 
 /// [`search`], optionally restricted to *connected* common subgraphs: once
@@ -225,6 +286,7 @@ pub(super) fn search_with<G: McsplitGraph>(
         connected,
         greedy: false,
         rings: None,
+        bonded: false,
     };
     let mut state = State::new(g1.len());
     recurse(
@@ -274,6 +336,7 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 connected,
                 greedy: false,
                 rings,
+                bonded: false,
             };
             let mut state = State::new(g1.len());
             recurse(
@@ -299,6 +362,7 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 connected,
                 greedy: true,
                 rings,
+                bonded: false,
             };
             let mut state = State::new(g1.len());
             let _ = recurse(
@@ -431,11 +495,71 @@ fn recurse<G: McsplitGraph>(
         reachable_only(g2, &mapped2, &mut rights);
         domains.retain(|d| !d.left.is_empty() && !d.right.is_empty());
     }
-    let mut bound: usize = current.len() - lost
-        + domains
+    // What the mapping is worth now, and at most what a completion adds.
+    let (worth, bound) = if mode.bonded {
+        // McSplit's bound first: when it prunes already, the finer one
+        // below (never larger) need not be computed.
+        let plain = state.bonded
+            + state.isolated.len()
+            + domains
+                .iter()
+                .map(|d| d.left.len().min(d.right.len()))
+                .sum::<usize>();
+        if plain <= best.score && !best.mapping.is_empty() {
+            return Ok(());
+        }
+        // A vertex ends on a matched bond only through a neighbour mapped
+        // now or taken later from a bidomain that can still pair, in both
+        // graphs (see `search_bonded`).
+        let mut reach1 = vec![false; g1.len()];
+        let mut reach2 = vec![false; g2.len()];
+        for &(v, w) in current.iter() {
+            reach1[v] = true;
+            reach2[w] = true;
+        }
+        for d in domains
             .iter()
-            .map(|d| d.left.len().min(d.right.len()))
-            .sum::<usize>();
+            .filter(|d| !d.left.is_empty() && !d.right.is_empty())
+        {
+            for &x in &d.left {
+                reach1[x] = true;
+            }
+            for &y in &d.right {
+                reach2[y] = true;
+            }
+        }
+        let can_bond = |g: &G, reach: &[bool], x: usize| {
+            let mut found = false;
+            g.for_each_neighbour(x, &mut |u| found |= reach[u]);
+            found
+        };
+        if !mode.greedy && state.isolated.iter().any(|&v| !can_bond(g1, &reach1, v)) {
+            return Ok(());
+        }
+        let joining: usize = domains
+            .iter()
+            .map(|d| {
+                let left = d.left.iter().filter(|&&x| can_bond(g1, &reach1, x)).count();
+                let right = d
+                    .right
+                    .iter()
+                    .filter(|&&y| can_bond(g2, &reach2, y))
+                    .count();
+                left.min(right)
+            })
+            .sum();
+        (state.bonded, state.bonded + state.isolated.len() + joining)
+    } else {
+        (
+            current.len() - lost,
+            current.len() - lost
+                + domains
+                    .iter()
+                    .map(|d| d.left.len().min(d.right.len()))
+                    .sum::<usize>(),
+        )
+    };
+    let mut bound = bound;
     if mode.connected && lost > 0 && bound > best.score {
         bound = bound.min(piece_bound(g1, current, &kept, &domains));
     }
@@ -446,14 +570,16 @@ fn recurse<G: McsplitGraph>(
     let only_adjacent = mode.connected && !current.is_empty();
     let Some(bd_index) = select_bidomain(g1, &domains, only_adjacent) else {
         // Ring pruning alone already leaves no more than this.
-        if current.len() - lost > best.score || best.mapping.is_empty() {
-            if mode.connected
-                && current.len() != 3
-                && whole(g1.len(), g2.len(), current, mode.rings)
+        if worth > best.score || best.mapping.is_empty() {
+            if mode.bonded
+                || (mode.connected
+                    && current.len() != 3
+                    && whole(g1.len(), g2.len(), current, mode.rings))
             {
-                // Connected, every ring whole, no triangle to tell from a
-                // star: the score would prune nothing.
-                best.take(current, current.len());
+                // Bonded: `worth` is the score. Connected, every ring whole,
+                // no triangle to tell from a star: the score would prune
+                // nothing.
+                best.take(current, worth);
             } else {
                 best.offer(current);
             }
@@ -512,12 +638,30 @@ fn recurse<G: McsplitGraph>(
                 budget,
             )?;
         }
+        let saved = mode.bonded.then(|| (state.bonded, state.isolated.clone()));
+        if mode.bonded {
+            let mut joined = 0;
+            let partner = &state.partner;
+            g1.for_each_neighbour(v, &mut |u| joined += usize::from(partner[u] != UNMAPPED));
+            if joined == 0 {
+                state.isolated.push(v);
+            } else {
+                // `v` and every neighbour that had no mapped one before.
+                let before = state.isolated.len();
+                state.isolated.retain(|&u| g1.edge_label(v, u).is_none());
+                state.bonded += 1 + before - state.isolated.len();
+            }
+        }
         state.partner[v] = w;
         current.push((v, w));
         let result = recurse(g1, g2, new_domains, current, state, best, budget, mode);
         current.pop();
         state.partner[v] = UNMAPPED;
         state.pins.undo(mark);
+        if let Some((bonded, isolated)) = saved {
+            state.bonded = bonded;
+            state.isolated = isolated;
+        }
         result?;
         if mode.greedy {
             return Ok(());

@@ -47,7 +47,10 @@
 //! - [`find_maximum_common_induced_subgraph`] runs the search directly on
 //!   the atoms: it maximizes matched **atom** count under the *induced*
 //!   constraint (if two atoms are mapped, whether — and how — they're
-//!   bonded must agree between the two molecules). This is a different,
+//!   bonded must agree between the two molecules). Only atoms on a matched
+//!   bond count: an atom paired with nothing bonded to it is not part of a
+//!   shared substructure, so the search neither scores nor reports it. This
+//!   is a different,
 //!   stricter guarantee than edge-subgraph maximization (e.g. cyclohexane
 //!   vs. hexane: induced matching must drop to a 5-atom/4-bond path, since
 //!   mapping all 6 atoms sequentially would require the ring-closing bond to
@@ -1674,7 +1677,9 @@ pub fn find_maximum_common_induced_subgraph_with_timeout<T: Molecule + CipConfig
     budget.check()?;
     let g2 = Graph::from_molecule(mol_b);
     budget.check()?;
-    let matched = search::search(&g1, &g2, &budget)?;
+    // A matched atom with no matched bond is not part of any shared
+    // substructure, so only atoms on a matched bond count.
+    let matched = search::search_bonded(&g1, &g2, &budget)?;
     let result = induced_result(mol_a, &g1, &g2, &matched);
     budget.check()?;
     Ok(result)

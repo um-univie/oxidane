@@ -6,7 +6,9 @@
 //! element and aromaticity, bonds by order, which is the whole label for
 //! these molecules (no charges, isotopes or stereo). Most pairs below are
 //! ones the searches used to get wrong.
-use oxidane::graph_algorithms::mcsplit::find_maximum_common_edge_subgraph;
+use oxidane::graph_algorithms::mcsplit::{
+    find_maximum_common_edge_subgraph, find_maximum_common_induced_subgraph,
+};
 use oxidane::molecule::bond::BondOrder;
 use oxidane::prelude::*;
 
@@ -168,6 +170,23 @@ fn pairwise_edge_search_finds_the_most_bonds() {
             .find(|s| !s.is_empty() && embeds(&a, &b, s, false))
             .map_or(0, |s| s.len());
         let got = find_maximum_common_edge_subgraph(&ma, &mb).map_or(0, |r| r.num_bonds());
+        assert_eq!(got, want, "{x} {y}");
+    }
+}
+
+#[test]
+fn induced_search_finds_the_most_bonded_atoms() {
+    for [x, y] in PAIRS {
+        let ((ma, a), (mb, b)) = (skeleton(x), skeleton(y));
+        let bonded = |s: &Vec<usize>| {
+            s.iter()
+                .all(|&u| s.iter().any(|&w| a.order[u][w].is_some()))
+        };
+        let want = subsets(a.atoms.len())
+            .into_iter()
+            .find(|s| !s.is_empty() && bonded(s) && embeds(&a, &b, s, true))
+            .map_or(0, |s| s.len());
+        let got = find_maximum_common_induced_subgraph(&ma, &mb).map_or(0, |r| r.num_atoms());
         assert_eq!(got, want, "{x} {y}");
     }
 }

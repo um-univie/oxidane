@@ -13,6 +13,9 @@ use std::hash::Hash;
 pub(super) trait McsplitGraph {
     type NodeLabel: Copy + Eq + Hash;
     type EdgeLabel: Copy + Eq + Hash;
+    /// Whether [`McsplitGraph::pin`] can reject a pairing the labels allow,
+    /// which narrows when a pair is free (see [`free_pair`]).
+    const PINNED: bool = false;
 
     fn len(&self) -> usize;
     fn node_label(&self, index: usize) -> Self::NodeLabel;
@@ -568,7 +571,14 @@ fn recurse<G: McsplitGraph>(
     }
 
     let only_adjacent = mode.connected && !current.is_empty();
-    let Some(bd_index) = select_bidomain(g1, &domains, only_adjacent) else {
+    // A free pair is mapped without trying to leave it out (see
+    // `free_pair`).
+    let free = if only_adjacent && mode.rings.is_none() {
+        free_pair(g1, g2, &domains)
+    } else {
+        None
+    };
+    let Some(bd_index) = free.or_else(|| select_bidomain(g1, &domains, only_adjacent)) else {
         // Ring pruning alone already leaves no more than this.
         if worth > best.score || best.mapping.is_empty() {
             if mode.bonded
@@ -604,6 +614,7 @@ fn recurse<G: McsplitGraph>(
     let candidates = domains[bd_index].right.clone();
 
     let mut tried_twins: Vec<usize> = Vec::new();
+    let mut mapped_free = false;
     for &w in &candidates {
         budget.check()?;
         if let Some(class) = g2.twin(w) {
@@ -663,11 +674,15 @@ fn recurse<G: McsplitGraph>(
             state.isolated = isolated;
         }
         result?;
+        mapped_free = free.is_some();
         if mode.greedy {
             return Ok(());
         }
     }
 
+    if mapped_free {
+        return Ok(());
+    }
     // Leave v unmapped: it's no longer a candidate, but everything else
     // about the current bidomains is unchanged.
     domains[bd_index].left = remaining_left;
@@ -675,6 +690,36 @@ fn recurse<G: McsplitGraph>(
         domains.remove(bd_index);
     }
     recurse(g1, g2, domains, current, state, best, budget, mode)
+}
+
+/// In a connected search, a bidomain `({v}, {w})` touching the mapping
+/// whose pairing costs nothing: every other bidomain relates to `v` in `g1`
+/// exactly as to `w` in `g2`, so mapping them splits no bidomain and keeps
+/// every candidate pair. Any mapping that leaves `v` out then gains
+/// `(v, w)` at no cost (`w` has no other taker, and `v` touches the mapping,
+/// so it stays connected), and the search need not try leaving `v` out.
+/// This is the maximality reduction of RRSplit (Yu et al. 2025).
+///
+/// Where [`McsplitGraph::PINNED`], neither may touch any candidate: a later
+/// pair that touches `v` could disagree with it about atoms in a way the
+/// labels do not show. Callers keep rings out of it: a pair added to a ring
+/// that cannot become whole would not count.
+fn free_pair<G: McsplitGraph>(g1: &G, g2: &G, domains: &[Bidomain]) -> Option<usize> {
+    domains.iter().enumerate().position(|(i, d)| {
+        if d.left.len() != 1 || d.right.len() != 1 || !d.adjacent {
+            return false;
+        }
+        let (v, w) = (d.left[0], d.right[0]);
+        domains.iter().enumerate().all(|(j, e)| {
+            if j == i || e.left.is_empty() || e.right.is_empty() {
+                return true;
+            }
+            let label = g1.edge_label(v, e.left[0]);
+            (label.is_none() || !G::PINNED)
+                && e.left.iter().all(|&x| g1.edge_label(v, x) == label)
+                && e.right.iter().all(|&y| g2.edge_label(w, y) == label)
+        })
+    })
 }
 
 /// Whether ring pruning would keep every pair of `current`.

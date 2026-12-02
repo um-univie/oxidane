@@ -139,6 +139,7 @@ impl LineGraph {
 impl super::search::McsplitGraph for LineGraph {
     type NodeLabel = BondSignature;
     type EdgeLabel = StereoLabel;
+    const PINNED: bool = true;
 
     fn len(&self) -> usize {
         self.bond_signature.len()

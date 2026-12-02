@@ -61,12 +61,13 @@
 //!   because it's the more direct/simpler translation of the reference
 //!   algorithm if that's ever useful for comparison.
 //!
-//! [`find_common_edge_subgraph_multi`] extends the edge variant to 3+
-//! molecules by repeated pairwise reduction (a heuristic — see its own docs).
+//! [`find_common_edge_subgraph_multi`] finds the largest connected
+//! substructure of 2 or more molecules exactly, through [`find_common_core`]
+//! (see its own docs for why it stays in one piece).
 //!
-//! The `_with_timeout` variants accept one optional wall-clock budget, shared
-//! across all pairwise reductions. They return [`SearchTimeout`] on expiry
-//! instead of an incomplete optimum or an unvalidated multi-molecule core.
+//! The `_with_timeout` variants accept one optional wall-clock budget. They
+//! return [`SearchTimeout`] on expiry instead of a result that may not be the
+//! largest.
 //! Deadlines are cooperative: the search and line-graph loops check them, while
 //! individual chemistry preprocessing operations run to their next checkpoint.
 //!
@@ -170,11 +171,6 @@
 //!   behaviour it was validated with.
 //! - **[`Molecule3D`] gets no CIP descriptors** (see [`CipConfigs`]), so
 //!   3-D molecules silently fall back to stereocentre-vs-not matching.
-//! - **`find_common_edge_subgraph_multi` is order-sensitive and not
-//!   provably maximal** — see its own docs. On a 7-molecule steroid-ester
-//!   set it returns 48 atoms / 49 bonds in ~5 ms in the given order and
-//!   one atom fewer reversed; an exact n-ary search would remove that gap, but note
-//!   RDKit's exact `FindMCS` does not finish that same input within 300 s.
 //! - **Explicit-stack search.** Recursion depth here is bounded by
 //!   `min(|V(G1)|, |V(G2)|)` — safe for any realistic molecule, so plain
 //!   recursion was the right call for readability — but if this is ever
@@ -1571,22 +1567,18 @@ pub struct CommonSubstructure {
     pub reference_bonds: Vec<(usize, usize)>,
 }
 
-/// Finds a common edge subgraph shared by **all** of `molecules` (2 or
-/// more), by repeated pairwise reduction: the first two molecules' MCES
-/// becomes a pattern, that pattern's MCES with the third becomes the next
-/// pattern, and so on.
+/// Finds the largest connected substructure shared by **all** of
+/// `molecules` (2 or more): the most bonds, in one piece, that every
+/// molecule holds, under the same atom and bond comparison as
+/// [`find_maximum_common_edge_subgraph`].
 ///
-/// # This is a heuristic, not a guaranteed maximum
-///
-/// Each reduction step is itself exact, but committing to *one* maximum
-/// pairwise result before seeing the remaining molecules can miss a
-/// globally better answer — a different, equally-large match at step one
-/// might have survived later steps better. The result is always a genuine
-/// common substructure of every input; it is only its *maximality* that
-/// isn't guaranteed. (For scale: RDKit's `FindMCS` solves the true n-ary
-/// problem exactly, but on 7 large steroid esters it does not finish within
-/// 300s, where this returns in well under a second.) The result can also
-/// depend on input order, for the same reason.
+/// Unlike the pairwise search this one does not combine separate pieces. A
+/// core shared across a series is a scaffold, and pieces scattered over
+/// several molecules rarely mean anything; they also make the search
+/// expensive, since every way of placing every piece in every molecule has
+/// to be ruled out. This is [`find_common_core`] with
+/// [`McsOptions::connected`] set, so the size does not depend on the order
+/// of `molecules`; which of several equally large cores is returned may.
 ///
 /// Returns `None` if fewer than 2 molecules are given, or they share no bond.
 pub fn find_common_edge_subgraph_multi<T: Molecule + CipConfigs>(
@@ -1596,10 +1588,10 @@ pub fn find_common_edge_subgraph_multi<T: Molecule + CipConfigs>(
         .expect("an unlimited search cannot time out")
 }
 
-/// Heuristic multi-molecule reduction with one budget shared by every step.
-/// On expiry returns [`SearchTimeout`], never a core validated only against a
-/// prefix of the inputs. See [`find_maximum_common_edge_subgraph_with_timeout`]
-/// for the cooperative deadline semantics. Fewer than two inputs returns `Ok(None)`.
+/// [`find_common_edge_subgraph_multi`] with one budget shared by every step.
+/// On expiry returns [`SearchTimeout`], never a substructure that may not be
+/// the largest. See [`find_maximum_common_edge_subgraph_with_timeout`] for
+/// the cooperative deadline semantics. Fewer than two inputs returns `Ok(None)`.
 pub fn find_common_edge_subgraph_multi_with_timeout<T: Molecule + CipConfigs>(
     molecules: &[T],
     timeout: Option<Duration>,
@@ -1607,43 +1599,24 @@ pub fn find_common_edge_subgraph_multi_with_timeout<T: Molecule + CipConfigs>(
     if molecules.len() < 2 {
         return Ok(None);
     }
-
-    let budget = Budget::new(timeout);
-    budget.check()?;
-    let mut accumulated = Graph::from_molecule(&molecules[0]);
-
-    for other in &molecules[1..] {
-        budget.check()?;
-        let g_other = Graph::from_molecule(other);
-        budget.check()?;
-        let lg_acc = LineGraph::from_graph(&accumulated, &budget)?;
-        let lg_other = LineGraph::from_graph(&g_other, &budget)?;
-
-        let matched = search::search(&lg_acc, &lg_other, &budget)?;
-        if matched.is_empty() {
-            return Ok(None);
-        }
-
-        let keep_bonds: Vec<(usize, usize)> = matched
-            .iter()
-            .map(|&(bond_acc, _)| lg_acc.endpoints[bond_acc])
-            .collect();
-        accumulated = accumulated.edge_subgraph(&keep_bonds);
+    let options = McsOptions {
+        connected: true,
+        ..McsOptions::default()
+    };
+    let Some(core) = find_common_core(molecules, &options, timeout) else {
+        return Ok(None);
+    };
+    if core.timed_out {
+        return Err(SearchTimeout);
     }
-
-    let reference_bonds: Vec<(usize, usize)> = accumulated
-        .bonds()
-        .map(|((a, b), _)| (accumulated.original_index[a], accumulated.original_index[b]))
-        .collect();
-    let mut reference_atoms: Vec<usize> = accumulated.original_index.clone();
-    reference_atoms.sort_unstable();
-
-    budget.check()?;
+    if core.reference_bonds.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(CommonSubstructure {
-        num_atoms: reference_atoms.len(),
-        num_bonds: reference_bonds.len(),
-        reference_atoms,
-        reference_bonds,
+        num_atoms: core.reference_atoms.len(),
+        num_bonds: core.reference_bonds.len(),
+        reference_atoms: core.reference_atoms,
+        reference_bonds: core.reference_bonds,
     }))
 }
 

@@ -1,4 +1,4 @@
-//! The searches against brute force.
+//! The pairwise and multi-molecule searches against brute force.
 //!
 //! The oracle shares nothing with the searches: it enumerates bond or atom
 //! subsets of the first molecule, largest first, and looks for an atom
@@ -7,7 +7,8 @@
 //! these molecules (no charges, isotopes or stereo). Most pairs below are
 //! ones the searches used to get wrong.
 use oxidane::graph_algorithms::mcsplit::{
-    find_maximum_common_edge_subgraph, find_maximum_common_induced_subgraph,
+    find_common_edge_subgraph_multi, find_maximum_common_edge_subgraph,
+    find_maximum_common_induced_subgraph,
 };
 use oxidane::molecule::bond::BondOrder;
 use oxidane::prelude::*;
@@ -51,6 +52,86 @@ const PAIRS: &[[&str; 2]] = &[
     ["CC1=CCC(S1(=O)=O)C(C)C", "CC1COCC(N1C)C"],
     ["CC(CC(C)OC(C)(C)C)O", "CC(C)C(C1C=CC(=O)N1)O"],
     ["CN(C)C(=N)C1CC2C1C2", "C=CC1C(OC(=S)O1)C=C"],
+];
+
+const TRIPLES: &[[&str; 3]] = &[
+    ["C1CC1", "CC(C)C", "C1CC1C"],
+    ["CC1CC1", "CC(C)C", "C1CC1"],
+    ["C1C2CC21", "CC(C)CC", "C1CC1C"],
+    ["Cc1ccccc1", "c1ccccc1C", "CCc1ccccc1"],
+    ["C1CCCCC1", "CCCCCC", "C1CCCC1C"],
+    [
+        "C1=CC(=C(C=C1Br)S(=O)O)F",
+        "C#CCCC1=CC(=CN=C1)N",
+        "C1C2C(C2CO)CN1I",
+    ],
+    [
+        "CC#CC1C=NC(=O)NC1=O",
+        "C([SiH2]O[SiH2]C(Cl)(Cl)Cl)(Cl)(Cl)Cl",
+        "CCCN[Si](C)(C)O[Si](C)C",
+    ],
+    [
+        "CCCCOC(=O)OCCCl",
+        "C1=CC(=C(C=C1Br)S(=O)O)F",
+        "CC(C1CC1)C(C(=C)C)N",
+    ],
+    ["CNN1C=C(N=C1)CC#N", "CC1CCN=CCN=C1", "C(CCO)CC(N)O"],
+    [
+        "C1CSCC(=O)N1C(=O)O",
+        "CCN(CN(C)O)O",
+        "C1=CC(=O)N2C(=C1)NC=C2O",
+    ],
+    [
+        "CCC1=C(C1(CC)CC)C",
+        "CS(=NI)(=O)C1=CC=CC=C1",
+        "CC1=CC(=CC(=C1F)CBr)Cl",
+    ],
+    [
+        "C1=C2C(=CO1)N=C(N2)C=N",
+        "C1CSCC(=O)N1C(=O)O",
+        "CC1=CC(=C(O1)C)N",
+    ],
+    [
+        "CN1C=CC(=C1)S(=O)(=O)C",
+        "CCCCN1N=C(N=N1)Cl",
+        "C1=CC(=C(C=C1S(=O)O)O)S",
+    ],
+    [
+        "CC(C)(C1=CCC=C1)N(C)C",
+        "C1N=CC(C(=N1)Cl)(C=O)Cl",
+        "C1C(=O)CN(CC1=O)CCF",
+    ],
+    [
+        "C(C(O)[SiH2]O[SiH2]O[SiH3])O",
+        "CCC1=CNC(C=C1)C",
+        "C1CCCC(=O)NC(CC1)O",
+    ],
+    [
+        "CC(=O)C1C(=O)C=C(C1=O)Cl",
+        "CC1(COS(=O)O1)Cl",
+        "CCC(CC(S)S)N",
+    ],
+    [
+        "C1=CC(=C(C=C1Br)S(=O)O)F",
+        "CC1=NN(C=C1Cl)CC=C",
+        "C1C=C2C=CC(=CC2=N1)O",
+    ],
+    [
+        "CC1=CC(=CC(=C1F)CBr)Cl",
+        "CCCCOCC(Br)Br",
+        "CC1(NC(CS1)(C)C(=O)O)C",
+    ],
+    [
+        "C1C=C(CC(=O)C1=O)CCN",
+        "CCOC(=O)C(=O)C(C)(C)C",
+        "CN1C=C(C(=CC1=O)Br)C#C",
+    ],
+    ["CC(C)C12CC(C1)CN2", "COCN1CCCC1=O", "C1=C(ON=C1N)CO"],
+    [
+        "CC(C)C12CC1C(C=C2)C=O",
+        "C(CCO)CC(N)O",
+        "C1=COC=C1C2=NON=C2",
+    ],
 ];
 
 /// Heavy atoms as `(element, aromatic)`, `order[a][b]` for bonds between
@@ -161,6 +242,23 @@ fn subsets(n: usize) -> Vec<Vec<usize>> {
     all
 }
 
+fn connected(a: &Skeleton, bonds: &[usize]) -> bool {
+    let mut reached = vec![false; bonds.len()];
+    let mut stack = vec![0];
+    reached[0] = true;
+    while let Some(i) = stack.pop() {
+        let (p, q) = a.bonds[bonds[i]];
+        for (j, &k) in bonds.iter().enumerate() {
+            let (r, s) = a.bonds[k];
+            if !reached[j] && (p == r || p == s || q == r || q == s) {
+                reached[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    reached.iter().all(|&r| r)
+}
+
 #[test]
 fn pairwise_edge_search_finds_the_most_bonds() {
     for [x, y] in PAIRS {
@@ -188,5 +286,23 @@ fn induced_search_finds_the_most_bonded_atoms() {
             .map_or(0, |s| s.len());
         let got = find_maximum_common_induced_subgraph(&ma, &mb).map_or(0, |r| r.num_atoms());
         assert_eq!(got, want, "{x} {y}");
+    }
+}
+
+#[test]
+fn multi_search_finds_the_largest_connected_core() {
+    for [x, y, z] in TRIPLES {
+        let ((ma, a), (mb, b), (mc, c)) = (skeleton(x), skeleton(y), skeleton(z));
+        let want = subsets(a.bonds.len())
+            .into_iter()
+            .find(|s| {
+                !s.is_empty()
+                    && connected(&a, s)
+                    && embeds(&a, &b, s, false)
+                    && embeds(&a, &c, s, false)
+            })
+            .map_or(0, |s| s.len());
+        let got = find_common_edge_subgraph_multi(&[ma, mb, mc]).map_or(0, |r| r.num_bonds);
+        assert_eq!(got, want, "{x} {y} {z}");
     }
 }

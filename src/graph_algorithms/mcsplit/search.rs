@@ -30,12 +30,91 @@ pub(super) trait McsplitGraph {
     fn twin(&self, _index: usize) -> Option<usize> {
         None
     }
+    /// Records in `pins` what mapping `v` to `w` requires beyond the vertex
+    /// and edge labels, given the vertices already mapped (`partner[u]` is
+    /// the partner of `u`, or [`UNMAPPED`]), and whether that agrees with
+    /// what is pinned already. Pins only accumulate down a branch, so once
+    /// this fails it fails for every extension, and the branch is cut.
+    /// Always true for atoms. For bonds, see
+    /// [`super::line_graph::LineGraph`]'s implementation.
+    fn pin(
+        &self,
+        _other: &Self,
+        _v: usize,
+        _w: usize,
+        _partner: &[usize],
+        _pins: &mut Pins,
+    ) -> bool {
+        true
+    }
     /// Calls `f` with every vertex adjacent to `index`.
     fn for_each_neighbour(&self, index: usize, f: &mut dyn FnMut(usize)) {
         for other in 0..self.len() {
             if other != index && self.edge_label(index, other).is_some() {
                 f(other);
             }
+        }
+    }
+}
+
+/// No partner, in [`McsplitGraph::pin`]'s `partner`.
+pub(super) const UNMAPPED: usize = usize::MAX;
+
+/// A partial injective map from items of the first graph to items of the
+/// second (for bonds: atoms), with an undo log so that a branch can take
+/// back what it pinned.
+#[derive(Default)]
+pub(super) struct Pins {
+    forward: Vec<usize>,
+    backward: Vec<usize>,
+    log: Vec<(usize, usize)>,
+}
+
+impl Pins {
+    /// Pins `a` to `b`, or says why not: either is pinned to something else.
+    pub(super) fn pin(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.forward.len() {
+            self.forward.resize(a + 1, UNMAPPED);
+        }
+        if b >= self.backward.len() {
+            self.backward.resize(b + 1, UNMAPPED);
+        }
+        match (self.forward[a], self.backward[b]) {
+            (x, y) if x == b && y == a => true,
+            (UNMAPPED, UNMAPPED) => {
+                self.forward[a] = b;
+                self.backward[b] = a;
+                self.log.push((a, b));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    fn undo(&mut self, mark: usize) {
+        for (a, b) in self.log.drain(mark..) {
+            self.forward[a] = UNMAPPED;
+            self.backward[b] = UNMAPPED;
+        }
+    }
+}
+
+/// What the search carries down a branch besides the mapping itself.
+struct State {
+    /// `partner[v]`: the vertex of the second graph `v` is mapped to.
+    partner: Vec<usize>,
+    pins: Pins,
+}
+
+impl State {
+    fn new(n: usize) -> Self {
+        Self {
+            partner: vec![UNMAPPED; n],
+            pins: Pins::default(),
         }
     }
 }
@@ -147,7 +226,17 @@ pub(super) fn search_with<G: McsplitGraph>(
         greedy: false,
         rings: None,
     };
-    recurse(g1, g2, domains, &mut current, &mut best, budget, mode)?;
+    let mut state = State::new(g1.len());
+    recurse(
+        g1,
+        g2,
+        domains,
+        &mut current,
+        &mut state,
+        &mut best,
+        budget,
+        mode,
+    )?;
     budget.check()?;
     Ok(best.mapping)
 }
@@ -186,7 +275,18 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 greedy: false,
                 rings,
             };
-            recurse(g1, g2, domains, &mut current, &mut best, budget, mode).is_ok()
+            let mut state = State::new(g1.len());
+            recurse(
+                g1,
+                g2,
+                domains,
+                &mut current,
+                &mut state,
+                &mut best,
+                budget,
+                mode,
+            )
+            .is_ok()
         });
     if completed {
         return (best.mapping, false);
@@ -200,7 +300,17 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 greedy: true,
                 rings,
             };
-            let _ = recurse(g1, g2, domains, &mut current, &mut best, &unlimited, mode);
+            let mut state = State::new(g1.len());
+            let _ = recurse(
+                g1,
+                g2,
+                domains,
+                &mut current,
+                &mut state,
+                &mut best,
+                &unlimited,
+                mode,
+            );
         }
     }
     (best.mapping, true)
@@ -296,11 +406,13 @@ fn select_bidomain<G: McsplitGraph>(
         .map(|(i, _)| i)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn recurse<G: McsplitGraph>(
     g1: &G,
     g2: &G,
     mut domains: Vec<Bidomain>,
     current: &mut Vec<(usize, usize)>,
+    state: &mut State,
     best: &mut Best<'_>,
     budget: &Budget,
     mode: Mode<'_>,
@@ -374,6 +486,12 @@ fn recurse<G: McsplitGraph>(
             }
             tried_twins.push(class);
         }
+        let mark = state.pins.mark();
+        if !g1.pin(g2, v, w, &state.partner, &mut state.pins) {
+            // No mapping extending this one is real.
+            state.pins.undo(mark);
+            continue;
+        }
         let mut new_domains = Vec::with_capacity(domains.len());
         for (i, d) in domains.iter().enumerate() {
             let left = if i == bd_index {
@@ -394,9 +512,13 @@ fn recurse<G: McsplitGraph>(
                 budget,
             )?;
         }
+        state.partner[v] = w;
         current.push((v, w));
-        recurse(g1, g2, new_domains, current, best, budget, mode)?;
+        let result = recurse(g1, g2, new_domains, current, state, best, budget, mode);
         current.pop();
+        state.partner[v] = UNMAPPED;
+        state.pins.undo(mark);
+        result?;
         if mode.greedy {
             return Ok(());
         }
@@ -408,7 +530,7 @@ fn recurse<G: McsplitGraph>(
     if domains[bd_index].left.is_empty() {
         domains.remove(bd_index);
     }
-    recurse(g1, g2, domains, current, best, budget, mode)
+    recurse(g1, g2, domains, current, state, best, budget, mode)
 }
 
 /// Whether ring pruning would keep every pair of `current`.

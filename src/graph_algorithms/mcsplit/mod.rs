@@ -40,7 +40,10 @@
 //!   sides of the line graph, which already satisfies bidomain-splitting
 //!   trivially, no separate mechanism needed), just reached through
 //!   McSplit's much tighter bound instead of a clique reduction. **This is
-//!   the recommended default.**
+//!   the recommended default.** Matching bonds keeps which bonds share an
+//!   atom but not always which atom (three bonds round a three-membered ring
+//!   and three bonds on one atom look alike), so a match only counts once
+//!   one atom mapping carries every matched bond onto its partner.
 //! - [`find_maximum_common_induced_subgraph`] runs the search directly on
 //!   the atoms: it maximizes matched **atom** count under the *induced*
 //!   constraint (if two atoms are mapped, whether — and how — they're

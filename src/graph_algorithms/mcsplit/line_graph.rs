@@ -1,3 +1,4 @@
+use super::budget::{Budget, SearchTimeout};
 use super::graph::{Graph, StereoLabel, stereo_label_key};
 use crate::molecule::bond::BondOrder;
 use rustc_hash::FxHashMap;
@@ -12,7 +13,10 @@ use rustc_hash::FxHashMap;
 /// of the endpoint atom-label check the clique-based
 /// [`super::super::mces`] reduction does when building modular-product
 /// *vertices*.
-type BondSignature = (BondOrder, StereoLabel, StereoLabel);
+///
+/// The `bool` marks a ring bond when ring-only matching is asked for, so a
+/// ring bond never pairs with a chain bond.
+type BondSignature = (BondOrder, bool, StereoLabel, StereoLabel);
 
 /// The line graph of a [`Graph`]: one vertex per bond (labelled with its
 /// [`BondSignature`]), with two vertices connected whenever the
@@ -33,32 +37,42 @@ pub(super) struct LineGraph {
     pub bond_signature: Vec<BondSignature>,
     /// line-graph vertex -> the two (compact) atom indices of that bond.
     pub endpoints: Vec<(usize, usize)>,
-    adjacent_atom: FxHashMap<(usize, usize), StereoLabel>,
+    /// `adjacent_atom[i * n + j]`: the atom bonds `i` and `j` share, dense
+    /// because the searches look it up on every refinement.
+    adjacent_atom: Vec<Option<StereoLabel>>,
     /// How many other bonds each bond shares an atom with. Precomputed
     /// because the search consults it on every branch.
     degree: Vec<usize>,
+    /// Bonds to interchangeable terminal atoms on the same atom (see
+    /// [`McsplitGraph::twin`]).
+    twin: Vec<Option<usize>>,
+    /// The bonds sharing an atom with each bond.
+    neighbours: Vec<Vec<usize>>,
 }
 
 impl LineGraph {
-    pub fn from_graph(g: &Graph) -> Self {
+    pub fn from_graph(g: &Graph, budget: &Budget) -> Result<Self, SearchTimeout> {
         let mut bond_signature = Vec::new();
         let mut endpoints = Vec::new();
         for ((a, b), order) in g.bonds() {
+            budget.check()?;
             let (label_a, label_b) = (g.labels[a], g.labels[b]);
             let (lo, hi) = if stereo_label_key(&label_a) <= stereo_label_key(&label_b) {
                 (label_a, label_b)
             } else {
                 (label_b, label_a)
             };
-            bond_signature.push((order, lo, hi));
+            bond_signature.push((order, g.ring_bonds.contains(&(a.min(b), a.max(b))), lo, hi));
             endpoints.push((a, b));
         }
 
         let n = endpoints.len();
-        let mut adjacent_atom = FxHashMap::default();
+        let mut adjacent_atom = vec![None; n * n];
         let mut degree = vec![0usize; n];
+        let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
         for i in 0..n {
             for j in (i + 1)..n {
+                budget.check()?;
                 let (a1, a2) = endpoints[i];
                 let (b1, b2) = endpoints[j];
                 let shared = if a1 == b1 || a1 == b2 {
@@ -70,24 +84,54 @@ impl LineGraph {
                 };
                 if let Some(atom) = shared {
                     let label = g.labels[atom];
-                    adjacent_atom.insert((i, j), label);
-                    adjacent_atom.insert((j, i), label);
+                    adjacent_atom[i * n + j] = Some(label);
+                    adjacent_atom[j * n + i] = Some(label);
+                    neighbours[i].push(j);
+                    neighbours[j].push(i);
                     degree[i] += 1;
                     degree[j] += 1;
                 }
             }
         }
 
-        Self {
+        // A bond to a terminal atom is a twin of every other bond from the
+        // same atom, with the same order, to a terminal atom of the same kind.
+        let atom_degree: Vec<usize> = (0..g.labels.len()).map(|a| g.adjacency[a].len()).collect();
+        let mut classes: FxHashMap<(usize, StereoLabel, BondOrder), usize> = FxHashMap::default();
+        let mut twin = vec![None; n];
+        for (i, &(a, b)) in endpoints.iter().enumerate() {
+            let (hub, end) = match (atom_degree[a], atom_degree[b]) {
+                (1, 1) => continue,
+                (_, 1) => (a, b),
+                (1, _) => (b, a),
+                _ => continue,
+            };
+            let key = (hub, g.labels[end], bond_signature[i].0);
+            let next = classes.len();
+            twin[i] = Some(*classes.entry(key).or_insert(next));
+        }
+        let mut members = vec![0usize; classes.len()];
+        for class in twin.iter().flatten() {
+            members[*class] += 1;
+        }
+        for class in &mut twin {
+            if class.is_some_and(|c| members[c] < 2) {
+                *class = None;
+            }
+        }
+
+        Ok(Self {
             bond_signature,
             endpoints,
             adjacent_atom,
             degree,
-        }
+            twin,
+            neighbours,
+        })
     }
 
     pub fn shared_atom_label(&self, i: usize, j: usize) -> Option<StereoLabel> {
-        self.adjacent_atom.get(&(i, j)).copied()
+        self.adjacent_atom[i * self.endpoints.len() + j]
     }
 }
 
@@ -109,5 +153,15 @@ impl super::search::McsplitGraph for LineGraph {
 
     fn degree(&self, index: usize) -> usize {
         self.degree[index]
+    }
+
+    fn twin(&self, index: usize) -> Option<usize> {
+        self.twin[index]
+    }
+
+    fn for_each_neighbour(&self, index: usize, f: &mut dyn FnMut(usize)) {
+        for &other in &self.neighbours[index] {
+            f(other);
+        }
     }
 }

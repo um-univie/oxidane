@@ -1,3 +1,5 @@
+use super::budget::{Budget, SearchTimeout};
+use super::rings::RingSets;
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
@@ -21,6 +23,56 @@ pub(super) trait McsplitGraph {
     /// search (see [`select_bidomain`]); it never affects which mappings are
     /// considered valid.
     fn degree(&self, index: usize) -> usize;
+    /// A class shared by vertices that a symmetry of the graph swaps while
+    /// fixing everything else, such as the bonds to the three fluorines of a
+    /// CF3 group. Mapping a vertex to one or another member of a class gives
+    /// the same search below, so only one is tried. `None` for no class.
+    fn twin(&self, _index: usize) -> Option<usize> {
+        None
+    }
+    /// Calls `f` with every vertex adjacent to `index`.
+    fn for_each_neighbour(&self, index: usize, f: &mut dyn FnMut(usize)) {
+        for other in 0..self.len() {
+            if other != index && self.edge_label(index, other).is_some() {
+                f(other);
+            }
+        }
+    }
+}
+
+/// Keeps in each candidate set only the vertices a connected search can
+/// still reach: those joined to a mapped vertex through other candidates.
+/// A vertex cut off from the mapping (a sugar whose only link to it was left
+/// unmapped, say) can never join, yet would still count in the bound.
+/// `mapped` are the mapped vertices of `graph`, `sets` its candidate sets.
+pub(super) fn reachable_only<G: McsplitGraph>(
+    graph: &G,
+    mapped: &[usize],
+    sets: &mut [&mut Vec<usize>],
+) {
+    let n = graph.len();
+    let mut candidate = vec![false; n];
+    for set in sets.iter() {
+        for &x in set.iter() {
+            candidate[x] = true;
+        }
+    }
+    let mut reached = vec![false; n];
+    let mut stack: Vec<usize> = mapped.to_vec();
+    for &v in mapped {
+        reached[v] = true;
+    }
+    while let Some(v) = stack.pop() {
+        graph.for_each_neighbour(v, &mut |w| {
+            if candidate[w] && !reached[w] {
+                reached[w] = true;
+                stack.push(w);
+            }
+        });
+    }
+    for set in sets.iter_mut() {
+        set.retain(|&x| reached[x]);
+    }
 }
 
 /// A "bidomain": a set of not-yet-mapped vertices in each graph that are,
@@ -34,6 +86,24 @@ pub(super) trait McsplitGraph {
 struct Bidomain {
     left: Vec<usize>,
     right: Vec<usize>,
+    /// Whether these vertices are adjacent to some vertex already mapped.
+    /// A connected search grows only from such bidomains.
+    adjacent: bool,
+}
+
+/// Values a complete mapping; see [`search_partial`].
+pub(super) type Scorer<'a> = &'a dyn Fn(&[(usize, usize)]) -> usize;
+
+/// How a search may extend a mapping.
+#[derive(Clone, Copy)]
+struct Mode<'r> {
+    /// Only grow from vertices adjacent to the mapping, once one exists.
+    connected: bool,
+    /// Follow the first branch to its leaf and stop: a bounded answer for
+    /// when the time budget has run out.
+    greedy: bool,
+    /// Rings of `g1` and `g2` that must stay whole (see [`RingSets`]).
+    rings: Option<&'r RingSets>,
 }
 
 /// Searches for a maximum common induced subgraph of `g1` and `g2`,
@@ -46,35 +116,148 @@ struct Bidomain {
 /// lets branch-and-bound prune on the *sum of bidomain sizes* (a much
 /// tighter bound than a flat candidate count) instead of exploring every
 /// possible pairing blindly.
-pub(super) fn search<G: McsplitGraph>(g1: &G, g2: &G) -> Vec<(usize, usize)> {
-    let domains = initial_bidomains(g1, g2);
+pub(super) fn search<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+) -> Result<Vec<(usize, usize)>, SearchTimeout> {
+    search_with(g1, g2, budget, false)
+}
+
+/// [`search`], optionally restricted to *connected* common subgraphs: once
+/// a first pair is mapped, only vertices adjacent to the mapping may join it
+/// (the connected McSplit variant). The bound still counts every bidomain,
+/// which stays a valid upper bound.
+pub(super) fn search_with<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+    connected: bool,
+) -> Result<Vec<(usize, usize)>, SearchTimeout> {
+    budget.check()?;
+    let domains = initial_bidomains(g1, g2, budget)?;
     let mut current = Vec::new();
-    let mut best = Vec::new();
-    recurse(g1, g2, domains, &mut current, &mut best);
-    best
+    let mut best = Best {
+        mapping: Vec::new(),
+        score: 0,
+        scorer: None,
+    };
+    let mode = Mode {
+        connected,
+        greedy: false,
+        rings: None,
+    };
+    recurse(g1, g2, domains, &mut current, &mut best, budget, mode)?;
+    budget.check()?;
+    Ok(best.mapping)
+}
+
+/// [`search_with`] that answers even when `budget` runs out: the best
+/// mapping found by then, or, if none was, the one reached by following the
+/// first branch to its leaf. The flag says whether the budget ran out, in
+/// which case the mapping is valid but may not be maximum.
+///
+/// `score` values a complete mapping; the search keeps the mapping with the
+/// highest score instead of the most pairs. It must never exceed the number
+/// of pairs, which keeps the bound valid (a pruned size qualifies). With
+/// `rings`, the score must also drop every ring bond whose rings are not
+/// whole, as the search drops such bonds early to tighten its bound. A
+/// connected search skips `score` where it would change nothing: a mapping
+/// with every ring whole and other than three vertices (the one size where
+/// Whitney's triangle and star differ) scores its size.
+pub(super) fn search_partial<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+    connected: bool,
+    score: Scorer<'_>,
+    rings: Option<&RingSets>,
+) -> (Vec<(usize, usize)>, bool) {
+    let mut best = Best {
+        mapping: Vec::new(),
+        score: 0,
+        scorer: Some(score),
+    };
+    let completed = budget.check().is_ok()
+        && initial_bidomains(g1, g2, budget).is_ok_and(|domains| {
+            let mut current = Vec::new();
+            let mode = Mode {
+                connected,
+                greedy: false,
+                rings,
+            };
+            recurse(g1, g2, domains, &mut current, &mut best, budget, mode).is_ok()
+        });
+    if completed {
+        return (best.mapping, false);
+    }
+    if best.mapping.is_empty() {
+        let unlimited = Budget::new(None);
+        if let Ok(domains) = initial_bidomains(g1, g2, &unlimited) {
+            let mut current = Vec::new();
+            let mode = Mode {
+                connected,
+                greedy: true,
+                rings,
+            };
+            let _ = recurse(g1, g2, domains, &mut current, &mut best, &unlimited, mode);
+        }
+    }
+    (best.mapping, true)
+}
+
+/// The best mapping so far and its score: its size, or what `scorer` makes
+/// of it.
+struct Best<'a> {
+    mapping: Vec<(usize, usize)>,
+    score: usize,
+    scorer: Option<Scorer<'a>>,
+}
+
+impl Best<'_> {
+    fn offer(&mut self, current: &[(usize, usize)]) {
+        let score = self.scorer.map_or(current.len(), |f| f(current));
+        self.take(current, score);
+    }
+
+    fn take(&mut self, current: &[(usize, usize)], score: usize) {
+        if score > self.score
+            || (self.mapping.is_empty() && !current.is_empty() && score == self.score)
+        {
+            self.score = score;
+            self.mapping = current.to_vec();
+        }
+    }
 }
 
 /// Groups every vertex of each graph by its node label — the coarsest
 /// possible bidomains, before any adjacency information is known.
-fn initial_bidomains<G: McsplitGraph>(g1: &G, g2: &G) -> Vec<Bidomain> {
+fn initial_bidomains<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+) -> Result<Vec<Bidomain>, SearchTimeout> {
     let mut by_label_1: FxHashMap<G::NodeLabel, Vec<usize>> = FxHashMap::default();
     for i in 0..g1.len() {
+        budget.check()?;
         by_label_1.entry(g1.node_label(i)).or_default().push(i);
     }
     let mut by_label_2: FxHashMap<G::NodeLabel, Vec<usize>> = FxHashMap::default();
     for i in 0..g2.len() {
+        budget.check()?;
         by_label_2.entry(g2.node_label(i)).or_default().push(i);
     }
 
-    by_label_1
+    Ok(by_label_1
         .into_iter()
         .filter_map(|(label, left)| {
             by_label_2.get(&label).map(|right| Bidomain {
                 left,
                 right: right.clone(),
+                adjacent: false,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Picks which bidomain to branch on next: the one with the smallest
@@ -92,11 +275,16 @@ fn initial_bidomains<G: McsplitGraph>(g1: &G, g2: &G) -> Vec<Bidomain> {
 ///
 /// This affects only search *order*: every mapping remains reachable, so the
 /// result is unchanged.
-fn select_bidomain<G: McsplitGraph>(g1: &G, domains: &[Bidomain]) -> Option<usize> {
+fn select_bidomain<G: McsplitGraph>(
+    g1: &G,
+    domains: &[Bidomain],
+    only_adjacent: bool,
+) -> Option<usize> {
     domains
         .iter()
         .enumerate()
         .filter(|(_, d)| !d.left.is_empty() && !d.right.is_empty())
+        .filter(|(_, d)| !only_adjacent || d.adjacent)
         .min_by_key(|(_, d)| {
             let size = d.left.len().max(d.right.len());
             // Tie-break towards the bidomain holding the highest-degree
@@ -113,22 +301,52 @@ fn recurse<G: McsplitGraph>(
     g2: &G,
     mut domains: Vec<Bidomain>,
     current: &mut Vec<(usize, usize)>,
-    best: &mut Vec<(usize, usize)>,
-) {
-    let bound: usize = current.len()
+    best: &mut Best<'_>,
+    budget: &Budget,
+    mode: Mode<'_>,
+) -> Result<(), SearchTimeout> {
+    budget.check()?;
+    let (lost, kept) = match mode.rings {
+        Some(rings) => drop_unkeepable(g1.len(), g2.len(), &mut domains, current, rings),
+        None => (0, vec![true; current.len()]),
+    };
+    if mode.connected && !current.is_empty() {
+        let mapped1: Vec<usize> = current.iter().map(|&(v, _)| v).collect();
+        let mapped2: Vec<usize> = current.iter().map(|&(_, w)| w).collect();
+        let mut lefts: Vec<&mut Vec<usize>> = domains.iter_mut().map(|d| &mut d.left).collect();
+        reachable_only(g1, &mapped1, &mut lefts);
+        let mut rights: Vec<&mut Vec<usize>> = domains.iter_mut().map(|d| &mut d.right).collect();
+        reachable_only(g2, &mapped2, &mut rights);
+        domains.retain(|d| !d.left.is_empty() && !d.right.is_empty());
+    }
+    let mut bound: usize = current.len() - lost
         + domains
             .iter()
             .map(|d| d.left.len().min(d.right.len()))
             .sum::<usize>();
-    if bound <= best.len() {
-        return;
+    if mode.connected && lost > 0 && bound > best.score {
+        bound = bound.min(piece_bound(g1, current, &kept, &domains));
+    }
+    if bound <= best.score && !best.mapping.is_empty() {
+        return Ok(());
     }
 
-    let Some(bd_index) = select_bidomain(g1, &domains) else {
-        if current.len() > best.len() {
-            *best = current.clone();
+    let only_adjacent = mode.connected && !current.is_empty();
+    let Some(bd_index) = select_bidomain(g1, &domains, only_adjacent) else {
+        // Ring pruning alone already leaves no more than this.
+        if current.len() - lost > best.score || best.mapping.is_empty() {
+            if mode.connected
+                && current.len() != 3
+                && whole(g1.len(), g2.len(), current, mode.rings)
+            {
+                // Connected, every ring whole, no triangle to tell from a
+                // star: the score would prune nothing.
+                best.take(current, current.len());
+            } else {
+                best.offer(current);
+            }
         }
-        return;
+        return Ok(());
     };
 
     // Within the chosen bidomain, branch on its highest-degree vertex, for
@@ -147,7 +365,15 @@ fn recurse<G: McsplitGraph>(
 
     let candidates = domains[bd_index].right.clone();
 
+    let mut tried_twins: Vec<usize> = Vec::new();
     for &w in &candidates {
+        budget.check()?;
+        if let Some(class) = g2.twin(w) {
+            if tried_twins.contains(&class) {
+                continue;
+            }
+            tried_twins.push(class);
+        }
         let mut new_domains = Vec::with_capacity(domains.len());
         for (i, d) in domains.iter().enumerate() {
             let left = if i == bd_index {
@@ -163,12 +389,17 @@ fn recurse<G: McsplitGraph>(
                 v,
                 w,
                 i == bd_index,
+                d.adjacent,
                 &mut new_domains,
-            );
+                budget,
+            )?;
         }
         current.push((v, w));
-        recurse(g1, g2, new_domains, current, best);
+        recurse(g1, g2, new_domains, current, best, budget, mode)?;
         current.pop();
+        if mode.greedy {
+            return Ok(());
+        }
     }
 
     // Leave v unmapped: it's no longer a candidate, but everything else
@@ -177,7 +408,99 @@ fn recurse<G: McsplitGraph>(
     if domains[bd_index].left.is_empty() {
         domains.remove(bd_index);
     }
-    recurse(g1, g2, domains, current, best);
+    recurse(g1, g2, domains, current, best, budget, mode)
+}
+
+/// Whether ring pruning would keep every pair of `current`.
+fn whole(n1: usize, n2: usize, current: &[(usize, usize)], rings: Option<&RingSets>) -> bool {
+    let Some(rings) = rings else { return true };
+    let mut alive = [vec![false; n1], vec![false; n2]];
+    for &(v, w) in current {
+        alive[0][v] = true;
+        alive[1][w] = true;
+    }
+    rings.settle(&mut alive);
+    current.iter().all(|&(v, w)| alive[0][v] && alive[1][w])
+}
+
+/// Removes from `domains` every vertex that `rings` says can no longer be
+/// kept, and returns how many mapped pairs can no longer be kept either.
+fn drop_unkeepable(
+    n1: usize,
+    n2: usize,
+    domains: &mut Vec<Bidomain>,
+    current: &[(usize, usize)],
+    rings: &RingSets,
+) -> (usize, Vec<bool>) {
+    let mut alive = [vec![false; n1], vec![false; n2]];
+    for &(v, w) in current {
+        alive[0][v] = true;
+        alive[1][w] = true;
+    }
+    for d in domains.iter() {
+        for &x in &d.left {
+            alive[0][x] = true;
+        }
+        for &y in &d.right {
+            alive[1][y] = true;
+        }
+    }
+    rings.settle(&mut alive);
+    for d in domains.iter_mut() {
+        d.left.retain(|&x| alive[0][x]);
+        d.right.retain(|&y| alive[1][y]);
+    }
+    domains.retain(|d| !d.left.is_empty() && !d.right.is_empty());
+    let kept: Vec<bool> = current
+        .iter()
+        .map(|&(v, w)| alive[0][v] && alive[1][w])
+        .collect();
+    (kept.iter().filter(|&&k| !k).count(), kept)
+}
+
+/// The most a connected core can still reach: it lies in one connected
+/// piece of the kept mapped vertices of `g1` and its candidates, so no more
+/// than the largest such piece holds.
+fn piece_bound<G: McsplitGraph>(
+    g1: &G,
+    current: &[(usize, usize)],
+    kept: &[bool],
+    domains: &[Bidomain],
+) -> usize {
+    let n = g1.len();
+    // 1: kept mapped vertex, 2: candidate.
+    let mut kind = vec![0u8; n];
+    for (&(v, _), &k) in current.iter().zip(kept) {
+        if k {
+            kind[v] = 1;
+        }
+    }
+    for d in domains {
+        for &x in &d.left {
+            kind[x] = 2;
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut best = 0;
+    for start in 0..n {
+        if kind[start] == 0 || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut stack = vec![start];
+        let mut size = 0;
+        while let Some(v) = stack.pop() {
+            size += 1;
+            g1.for_each_neighbour(v, &mut |w| {
+                if kind[w] != 0 && !seen[w] {
+                    seen[w] = true;
+                    stack.push(w);
+                }
+            });
+        }
+        best = best.max(size);
+    }
+    best
 }
 
 /// Splits one bidomain's `left`/`right` sets on their relationship to the
@@ -187,6 +510,7 @@ fn recurse<G: McsplitGraph>(
 /// (e.g. adjacent to `v` in `g1` but not to `w` in `g2`) can never be
 /// validly paired given this choice, so they're simply dropped from further
 /// consideration.
+#[allow(clippy::too_many_arguments)]
 fn split_into<G: McsplitGraph>(
     g1: &G,
     g2: &G,
@@ -195,30 +519,95 @@ fn split_into<G: McsplitGraph>(
     v: usize,
     w: usize,
     exclude_w: bool,
+    adjacent: bool,
     out: &mut Vec<Bidomain>,
-) {
-    let mut left_buckets: FxHashMap<Option<G::EdgeLabel>, Vec<usize>> = FxHashMap::default();
+    budget: &Budget,
+) -> Result<(), SearchTimeout> {
+    budget.check()?;
+    // A bidomain holds few distinct relations to `v`; filter once per
+    // relation rather than hashing every vertex.
+    let mut keys: Vec<Option<G::EdgeLabel>> = Vec::new();
     for &x in left {
-        left_buckets.entry(g1.edge_label(v, x)).or_default().push(x);
+        let key = g1.edge_label(v, x);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
-
-    let mut right_buckets: FxHashMap<Option<G::EdgeLabel>, Vec<usize>> = FxHashMap::default();
-    for &y in right {
-        if exclude_w && y == w {
+    for key in keys {
+        budget.check()?;
+        let right_vertices: Vec<usize> = right
+            .iter()
+            .copied()
+            .filter(|&y| !(exclude_w && y == w) && g2.edge_label(w, y) == key)
+            .collect();
+        if right_vertices.is_empty() {
             continue;
         }
-        right_buckets
-            .entry(g2.edge_label(w, y))
-            .or_default()
-            .push(y);
+        let left_vertices: Vec<usize> = left
+            .iter()
+            .copied()
+            .filter(|&x| g1.edge_label(v, x) == key)
+            .collect();
+        out.push(Bidomain {
+            left: left_vertices,
+            right: right_vertices,
+            adjacent: adjacent || key.is_some(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    struct SlowEdges {
+        calls: Cell<usize>,
+    }
+    impl McsplitGraph for SlowEdges {
+        type NodeLabel = u8;
+        type EdgeLabel = bool;
+        fn len(&self) -> usize {
+            8
+        }
+        fn node_label(&self, _: usize) -> u8 {
+            0
+        }
+        fn edge_label(&self, a: usize, b: usize) -> Option<bool> {
+            self.calls.set(self.calls.get() + 1);
+            std::thread::sleep(Duration::from_millis(5));
+            (a.abs_diff(b) == 1).then_some(true)
+        }
+        fn degree(&self, _: usize) -> usize {
+            2
+        }
     }
 
-    for (key, left_vertices) in left_buckets {
-        if let Some(right_vertices) = right_buckets.get(&key) {
-            out.push(Bidomain {
-                left: left_vertices,
-                right: right_vertices.clone(),
-            });
-        }
+    #[test]
+    fn timeout_interrupts_bidomain_refinement() {
+        let a = SlowEdges {
+            calls: Cell::new(0),
+        };
+        let b = SlowEdges {
+            calls: Cell::new(0),
+        };
+        let budget = Budget::new(Some(Duration::from_millis(20)));
+        assert_eq!(search(&a, &b, &budget), Err(SearchTimeout));
+        // One full first refinement needs 15 comparisons. A timeout must
+        // unwind inside it, not run to completion then check the clock.
+        assert!(a.calls.get() + b.calls.get() < 15);
+    }
+
+    #[test]
+    fn an_expired_budget_is_not_reset_for_the_next_search() {
+        let a = SlowEdges {
+            calls: Cell::new(0),
+        };
+        let budget = Budget::new(Some(Duration::from_millis(1)));
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(search(&a, &a, &budget), Err(SearchTimeout));
+        assert_eq!(a.calls.get(), 0);
     }
 }

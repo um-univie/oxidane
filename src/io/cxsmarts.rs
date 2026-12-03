@@ -265,6 +265,10 @@ pub enum BondExpression {
     Double,
     /// Triple bond
     Triple,
+    /// Quadruple bond (`$`).
+    Quadruple,
+    /// Coordinate bond (`->` or `<-`). Native graphs store this undirected.
+    Coordinate,
     /// Aromatic bond
     Aromatic,
     /// Any bond wildcard
@@ -414,8 +418,13 @@ impl CxSMARTSParser {
         self.pending_bond = None;
         self.open_ring_closures.clear();
 
-        // Check for reaction SMARTS (contains >> or >)
-        if smarts_pattern.contains(">>") || smarts_pattern.contains('>') {
+        // A coordinate arrow is a bond, not a reaction separator.
+        if smarts_pattern
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .any(|(i, &c)| c == b'>' && (i == 0 || smarts_pattern.as_bytes()[i - 1] != b'-'))
+        {
             self.parse_reaction_smarts()
         } else {
             self.parse_molecule_smarts()
@@ -507,7 +516,7 @@ impl CxSMARTSParser {
             '.' => self.parse_disconnection(),
             '0'..='9' | '%' => self.parse_ring_closure(),
             'A'..='Z' | 'a'..='z' | '*' => self.parse_simple_atom(),
-            '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!' => self.parse_bond(),
+            '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!' | '$' | '<' => self.parse_bond(),
             _ => Err(CxSMARTSError::InvalidSyntax(format!(
                 "Unexpected character: {}",
                 current_character
@@ -1296,7 +1305,7 @@ impl CxSMARTSParser {
     fn starts_bond_expression(character: char) -> bool {
         matches!(
             character,
-            '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!'
+            '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!' | '$' | '<'
         )
     }
 
@@ -1322,7 +1331,22 @@ impl CxSMARTSParser {
         self.advance_position();
 
         let bond_expression = match current_character {
-            '-' => BondExpression::Single,
+            '-' => {
+                if self.position < self.input.len() && self.current_char()? == '>' {
+                    self.advance_position();
+                    BondExpression::Coordinate
+                } else {
+                    BondExpression::Single
+                }
+            }
+            '<' => {
+                if self.current_char()? != '-' {
+                    return Err(CxSMARTSError::InvalidBond("expected <-".into()));
+                }
+                self.advance_position();
+                BondExpression::Coordinate
+            }
+            '$' => BondExpression::Quadruple,
             '=' => BondExpression::Double,
             '#' => BondExpression::Triple,
             ':' => BondExpression::Aromatic,

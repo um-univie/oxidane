@@ -891,6 +891,12 @@ impl<'a> SMARTSMatcher<'a> {
     fn evaluate_bond_expression(&self, expr: &BondExpression, atom1: usize, atom2: usize) -> bool {
         match expr {
             BondExpression::Any => true,
+            BondExpression::Quadruple => {
+                self.get_bond_order(atom1, atom2) == Some(BondOrder::Quadruple)
+            }
+            BondExpression::Coordinate => {
+                self.get_bond_order(atom1, atom2) == Some(BondOrder::Coordinate)
+            }
 
             BondExpression::Single => {
                 self.get_bond_order(atom1, atom2)

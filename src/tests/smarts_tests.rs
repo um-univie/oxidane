@@ -453,3 +453,27 @@ fn directional_marks_match_aromatic_bonds() {
     assert_eq!(count(target, target), 1);
     assert_eq!(count(opposite, target), 0);
 }
+
+#[test]
+fn quadruple_and_coordinate_bonds_are_bond_symbols() {
+    use crate::atom::Atom;
+    use crate::molecule::bond::BondOrder;
+    let pair = |order| {
+        let mut molecule = MolecularGraph::default();
+        molecule.add_atom(Atom::new(7));
+        molecule.add_atom(Atom::new(26));
+        molecule.add_bond(0, 1, order);
+        molecule
+    };
+    let matches = |pattern: &str, molecule: &MolecularGraph| {
+        find_cxsmarts_matches(molecule, pattern).unwrap().len()
+    };
+    let quadruple = pair(BondOrder::Quadruple);
+    let coordinate = pair(BondOrder::Coordinate);
+    assert!(matches("[#7]$[#26]", &quadruple) > 0);
+    assert_eq!(matches("[#7]$[#26]", &coordinate), 0);
+    // An arrow is a coordinate bond, not a reaction separator.
+    assert!(matches("[#7]->[#26]", &coordinate) > 0);
+    assert!(matches("[#26]<-[#7]", &coordinate) > 0);
+    assert_eq!(matches("[#7]->[#26]", &quadruple), 0);
+}

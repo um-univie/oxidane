@@ -1729,6 +1729,69 @@ mod cis_trans_tests {
             assert_eq!(canonize_mol(&reread).to_smiles(), written, "{smiles}");
         }
     }
+
+    fn after_branch(smiles: &str) -> Result<String, crate::io::SMILESParseError> {
+        let options = crate::io::SmilesParseOptions {
+            ring_closure_after_branch: true,
+            ..Default::default()
+        };
+        let parts = MolecularGraph::from_smiles_with(smiles, options)?;
+        Ok(canonize_mol(&MolecularGraph::combine(&parts.iter().collect::<Vec<_>>())).to_smiles())
+    }
+
+    fn canonical(smiles: &str) -> String {
+        let parts = MolecularGraph::from_smiles(smiles).unwrap();
+        canonize_mol(&MolecularGraph::combine(&parts.iter().collect::<Vec<_>>())).to_smiles()
+    }
+
+    #[test]
+    fn ring_closure_after_branch_is_opt_in() {
+        // OpenSMILES puts the label on its atom; by default the parser holds to that.
+        assert!(MolecularGraph::from_smiles("OC(=O)c(c1)nc(c2)c(ccc2)c(O)1").is_err());
+        // Opted in, the label closes on the atom the branch hangs from, as RDKit reads it.
+        assert_eq!(
+            after_branch("OC(=O)c(c1)nc(c2)c(ccc2)c(O)1").unwrap(),
+            canonical("O=C(O)c1cc(O)c2ccccc2n1")
+        );
+        assert_eq!(
+            after_branch("OC(=O)c(c1)nc(c(O)2)c(ccc2)c(O)1").unwrap(),
+            canonical("O=C(O)c1cc(O)c2cccc(O)c2n1")
+        );
+        // After several branches, and with a bond symbol on the label.
+        assert_eq!(
+            after_branch("C(C)(O)1CCC1").unwrap(),
+            canonical("CC1(O)CCC1")
+        );
+        assert_eq!(after_branch("C(C)=1.C=1").unwrap(), canonical("CC=C"));
+        // Plain strings read the same either way.
+        assert_eq!(after_branch("c1ccccc1O").unwrap(), canonical("c1ccccc1O"));
+    }
+
+    #[test]
+    fn ring_closure_after_branch_keeps_written_neighbour_order() {
+        // The label comes after the branch in the written order, so
+        // F[C@](Cl)1... has neighbours F, Cl, ring partner, next atom.
+        // RDKit reads these as CC1CCC[C@](F)(Cl)C1 and CC1CCC[C@@](F)(Cl)C1.
+        assert_eq!(
+            after_branch("F[C@](Cl)1CC(C)CCC1").unwrap(),
+            canonical("CC1CCC[C@](F)(Cl)C1")
+        );
+        assert_eq!(
+            after_branch("F[C@@](Cl)1CC(C)CCC1").unwrap(),
+            canonical("CC1CCC[C@@](F)(Cl)C1")
+        );
+        assert_ne!(
+            after_branch("F[C@](Cl)1CC(C)CCC1").unwrap(),
+            after_branch("F[C@@](Cl)1CC(C)CCC1").unwrap()
+        );
+    }
+
+    #[test]
+    fn branch_state_does_not_cross_a_dot() {
+        assert_eq!(canonical("C2(C).C2"), canonical("CCC"));
+        assert_eq!(canonical("C2(C)(C).C2"), canonical("CC(C)C"));
+        assert_eq!(canonical("c1ccc2(cc1).C2"), canonical("Cc1ccccc1"));
+    }
 }
 
 /// Ring closures across `.` join fragments, but what they join need not be one

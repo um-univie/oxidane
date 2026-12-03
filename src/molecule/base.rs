@@ -818,6 +818,19 @@ pub trait MoleculeCore {
             .unwrap_or(BondOrder::Single)
     }
 
+    /// Whether SMILES represents this atom in its neighbour's bracket H count.
+    /// Only a terminal, unlabelled, neutral, nonradical hydrogen on a non-H atom
+    /// may fold. The traversal, H counts and stereo ordering share this rule.
+    fn hydrogen_folds_into_neighbour(&self, atom: usize) -> bool {
+        self.atomic_numbers()[atom] == 1
+            && self.get_isotope(atom).is_none()
+            && self.charges().get(atom).copied().unwrap_or(0) == 0
+            && self.radical_states().get(atom).copied().unwrap_or(0) == 0
+            && self.atom_bonds()[atom].len() == 1
+            && self.atom_bonds()[atom][0].bond_order() == BondOrder::Single
+            && self.atomic_numbers()[self.atom_bonds()[atom][0].target()] != 1
+    }
+
     fn get_all_bonds(&self) -> Vec<Bond> {
         let mut bonds = Vec::new();
         for atom_index in 0..self.len() {
@@ -956,19 +969,6 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 }
                 _ => false,
             })
-    }
-
-    /// Whether SMILES represents this atom in its neighbour's bracket H count.
-    /// Only a terminal, unlabelled, neutral, nonradical hydrogen on a non-H atom
-    /// may fold. The traversal, H counts and stereo ordering share this rule.
-    fn hydrogen_folds_into_neighbour(&self, atom: usize) -> bool {
-        self.atomic_numbers()[atom] == 1
-            && self.get_isotope(atom).is_none()
-            && self.charges().get(atom).copied().unwrap_or(0) == 0
-            && self.radical_states().get(atom).copied().unwrap_or(0) == 0
-            && self.atom_bonds()[atom].len() == 1
-            && self.atom_bonds()[atom][0].bond_order() == BondOrder::Single
-            && self.atomic_numbers()[self.atom_bonds()[atom][0].target()] != 1
     }
 
     /// Builds a SMILES traversal tree, recording non-tree edges as closures.

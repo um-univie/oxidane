@@ -27,6 +27,7 @@ pub mod rule_algebra;
 pub mod scaffold;
 pub mod shape;
 pub mod stereo_edit;
+pub mod stereocentres;
 mod substructure;
 pub mod tautomer;
 pub mod topology;

@@ -1,5 +1,6 @@
 use super::budget::{Budget, SearchTimeout};
 use super::graph::{Graph, StereoLabel, stereo_label_key};
+use super::search::{Pins, UNMAPPED};
 use crate::molecule::bond::BondOrder;
 use rustc_hash::FxHashMap;
 
@@ -138,6 +139,7 @@ impl LineGraph {
 impl super::search::McsplitGraph for LineGraph {
     type NodeLabel = BondSignature;
     type EdgeLabel = StereoLabel;
+    const PINNED: bool = true;
 
     fn len(&self) -> usize {
         self.bond_signature.len()
@@ -163,5 +165,50 @@ impl super::search::McsplitGraph for LineGraph {
         for &other in &self.neighbours[index] {
             f(other);
         }
+    }
+
+    /// Matching bonds keeps which pairs of bonds share an atom, but not
+    /// always which atom: three bonds that pairwise share an atom form a
+    /// ring of three in one molecule and three bonds on one atom in the
+    /// other, and larger pieces built on them (a bicyclobutane, a
+    /// methylcyclopropane) can likewise pair bonds no atom mapping pairs.
+    /// The bonds stand for a common substructure only if one atom mapping
+    /// sends each bond onto its partner. Every matched bond next to `v`
+    /// fixes where their shared atom and both bonds' other ends go; the
+    /// match stays real while these never disagree. An atom left unpinned
+    /// lies on one matched bond only, as does its image, so either way
+    /// round extends to an atom mapping.
+    fn pin(&self, other: &Self, v: usize, w: usize, partner: &[usize], pins: &mut Pins) -> bool {
+        let far = |(p, q): (usize, usize), s: usize| if p == s { q } else { p };
+        for &u in &self.neighbours[v] {
+            let x = partner[u];
+            if x == UNMAPPED {
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                shared(self.endpoints[v], self.endpoints[u]),
+                shared(other.endpoints[w], other.endpoints[x]),
+            ) else {
+                return false;
+            };
+            if !(pins.pin(a, b)
+                && pins.pin(far(self.endpoints[v], a), far(other.endpoints[w], b))
+                && pins.pin(far(self.endpoints[u], a), far(other.endpoints[x], b)))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The atom two bonds share, if any.
+fn shared((a1, a2): (usize, usize), (b1, b2): (usize, usize)) -> Option<usize> {
+    if a1 == b1 || a1 == b2 {
+        Some(a1)
+    } else if a2 == b1 || a2 == b2 {
+        Some(a2)
+    } else {
+        None
     }
 }

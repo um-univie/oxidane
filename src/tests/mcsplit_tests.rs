@@ -260,7 +260,9 @@ fn large_steroid_ester_set_is_fast_and_valid() {
     );
 }
 
-/// The n-ary reduction over the same set.
+/// The largest connected core of the same set, in either order. The old
+/// pairwise reduction answered 48 atoms / 49 bonds here, but in several
+/// pieces, and one atom fewer when the order was reversed.
 #[test]
 fn n_ary_reduction_over_steroid_esters() {
     let mols: Vec<MolecularGraph> = STEROID_ESTERS.iter().map(|s| parse(s)).collect();
@@ -269,9 +271,13 @@ fn n_ary_reduction_over_steroid_esters() {
     let common = find_common_edge_subgraph_multi(&mols).unwrap();
     let elapsed = start.elapsed();
 
-    assert_eq!(common.num_atoms, 48);
-    assert_eq!(common.num_bonds, 49);
+    assert_eq!(common.num_atoms, 40);
+    assert_eq!(common.num_bonds, 43);
     assert!(elapsed < Duration::from_secs(10), "n-ary took {elapsed:?}");
+
+    let reversed: Vec<MolecularGraph> = mols.iter().rev().cloned().collect();
+    let common_reversed = find_common_edge_subgraph_multi(&reversed).unwrap();
+    assert_eq!((common_reversed.num_atoms, common_reversed.num_bonds), (40, 43));
 
     // Everything reported must be a real bond of the first molecule, and
     // every referenced atom must be accounted for.

@@ -13,6 +13,9 @@ use std::hash::Hash;
 pub(super) trait McsplitGraph {
     type NodeLabel: Copy + Eq + Hash;
     type EdgeLabel: Copy + Eq + Hash;
+    /// Whether [`McsplitGraph::pin`] can reject a pairing the labels allow,
+    /// which narrows when a pair is free (see [`free_pair`]).
+    const PINNED: bool = false;
 
     fn len(&self) -> usize;
     fn node_label(&self, index: usize) -> Self::NodeLabel;
@@ -30,12 +33,97 @@ pub(super) trait McsplitGraph {
     fn twin(&self, _index: usize) -> Option<usize> {
         None
     }
+    /// Records in `pins` what mapping `v` to `w` requires beyond the vertex
+    /// and edge labels, given the vertices already mapped (`partner[u]` is
+    /// the partner of `u`, or [`UNMAPPED`]), and whether that agrees with
+    /// what is pinned already. Pins only accumulate down a branch, so once
+    /// this fails it fails for every extension, and the branch is cut.
+    /// Always true for atoms. For bonds, see
+    /// [`super::line_graph::LineGraph`]'s implementation.
+    fn pin(
+        &self,
+        _other: &Self,
+        _v: usize,
+        _w: usize,
+        _partner: &[usize],
+        _pins: &mut Pins,
+    ) -> bool {
+        true
+    }
     /// Calls `f` with every vertex adjacent to `index`.
     fn for_each_neighbour(&self, index: usize, f: &mut dyn FnMut(usize)) {
         for other in 0..self.len() {
             if other != index && self.edge_label(index, other).is_some() {
                 f(other);
             }
+        }
+    }
+}
+
+/// No partner, in [`McsplitGraph::pin`]'s `partner`.
+pub(super) const UNMAPPED: usize = usize::MAX;
+
+/// A partial injective map from items of the first graph to items of the
+/// second (for bonds: atoms), with an undo log so that a branch can take
+/// back what it pinned.
+#[derive(Default)]
+pub(super) struct Pins {
+    forward: Vec<usize>,
+    backward: Vec<usize>,
+    log: Vec<(usize, usize)>,
+}
+
+impl Pins {
+    /// Pins `a` to `b`, or says why not: either is pinned to something else.
+    pub(super) fn pin(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.forward.len() {
+            self.forward.resize(a + 1, UNMAPPED);
+        }
+        if b >= self.backward.len() {
+            self.backward.resize(b + 1, UNMAPPED);
+        }
+        match (self.forward[a], self.backward[b]) {
+            (x, y) if x == b && y == a => true,
+            (UNMAPPED, UNMAPPED) => {
+                self.forward[a] = b;
+                self.backward[b] = a;
+                self.log.push((a, b));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    fn undo(&mut self, mark: usize) {
+        for (a, b) in self.log.drain(mark..) {
+            self.forward[a] = UNMAPPED;
+            self.backward[b] = UNMAPPED;
+        }
+    }
+}
+
+/// What the search carries down a branch besides the mapping itself.
+struct State {
+    /// `partner[v]`: the vertex of the second graph `v` is mapped to.
+    partner: Vec<usize>,
+    pins: Pins,
+    /// With [`Mode::bonded`]: how many mapped vertices have a mapped
+    /// neighbour, and the mapped vertices that have none (yet).
+    bonded: usize,
+    isolated: Vec<usize>,
+}
+
+impl State {
+    fn new(n: usize) -> Self {
+        Self {
+            partner: vec![UNMAPPED; n],
+            pins: Pins::default(),
+            bonded: 0,
+            isolated: Vec::new(),
         }
     }
 }
@@ -104,6 +192,9 @@ struct Mode<'r> {
     greedy: bool,
     /// Rings of `g1` and `g2` that must stay whole (see [`RingSets`]).
     rings: Option<&'r RingSets>,
+    /// Count only mapped vertices with a mapped neighbour (see
+    /// [`search_bonded`]).
+    bonded: bool,
 }
 
 /// Searches for a maximum common induced subgraph of `g1` and `g2`,
@@ -122,6 +213,58 @@ pub(super) fn search<G: McsplitGraph>(
     budget: &Budget,
 ) -> Result<Vec<(usize, usize)>, SearchTimeout> {
     search_with(g1, g2, budget, false)
+}
+
+/// [`search`] counting only mapped vertices with a mapped neighbour: for
+/// atoms, the atoms on a matched bond. Mapped but unbonded vertices are
+/// worth nothing, so two refinements keep the search from trying every way
+/// of pairing them up.
+///
+/// - Bound: a vertex ends on a matched bond only through a neighbour that
+///   is mapped already or still a candidate, and its partner likewise in
+///   the other graph, since bonds between mapped vertices match. A mapped
+///   vertex without a mapped neighbour, and each bidomain's candidates,
+///   count only when they have such a neighbour; a candidate whose every
+///   neighbour has been left out drops from the bound at once.
+/// - Dominance: once such a vertex `v` can no longer gain a neighbour, every
+///   completion of the branch is worth exactly as much without the pair
+///   `(v, w)`, and that smaller mapping lies in the branch that left `v`
+///   unmapped, which the search explores too. The branch is cut.
+///
+/// The value found is therefore the maximum; only which of several equally
+/// good mappings comes back depends on the search order.
+pub(super) fn search_bonded<G: McsplitGraph>(
+    g1: &G,
+    g2: &G,
+    budget: &Budget,
+) -> Result<Vec<(usize, usize)>, SearchTimeout> {
+    budget.check()?;
+    let domains = initial_bidomains(g1, g2, budget)?;
+    let mut current = Vec::new();
+    let mut best = Best {
+        mapping: Vec::new(),
+        score: 0,
+        scorer: None,
+    };
+    let mode = Mode {
+        connected: false,
+        greedy: false,
+        rings: None,
+        bonded: true,
+    };
+    let mut state = State::new(g1.len());
+    recurse(
+        g1,
+        g2,
+        domains,
+        &mut current,
+        &mut state,
+        &mut best,
+        budget,
+        mode,
+    )?;
+    budget.check()?;
+    Ok(best.mapping)
 }
 
 /// [`search`], optionally restricted to *connected* common subgraphs: once
@@ -146,8 +289,19 @@ pub(super) fn search_with<G: McsplitGraph>(
         connected,
         greedy: false,
         rings: None,
+        bonded: false,
     };
-    recurse(g1, g2, domains, &mut current, &mut best, budget, mode)?;
+    let mut state = State::new(g1.len());
+    recurse(
+        g1,
+        g2,
+        domains,
+        &mut current,
+        &mut state,
+        &mut best,
+        budget,
+        mode,
+    )?;
     budget.check()?;
     Ok(best.mapping)
 }
@@ -185,8 +339,20 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 connected,
                 greedy: false,
                 rings,
+                bonded: false,
             };
-            recurse(g1, g2, domains, &mut current, &mut best, budget, mode).is_ok()
+            let mut state = State::new(g1.len());
+            recurse(
+                g1,
+                g2,
+                domains,
+                &mut current,
+                &mut state,
+                &mut best,
+                budget,
+                mode,
+            )
+            .is_ok()
         });
     if completed {
         return (best.mapping, false);
@@ -199,8 +365,19 @@ pub(super) fn search_partial<G: McsplitGraph>(
                 connected,
                 greedy: true,
                 rings,
+                bonded: false,
             };
-            let _ = recurse(g1, g2, domains, &mut current, &mut best, &unlimited, mode);
+            let mut state = State::new(g1.len());
+            let _ = recurse(
+                g1,
+                g2,
+                domains,
+                &mut current,
+                &mut state,
+                &mut best,
+                &unlimited,
+                mode,
+            );
         }
     }
     (best.mapping, true)
@@ -296,11 +473,13 @@ fn select_bidomain<G: McsplitGraph>(
         .map(|(i, _)| i)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn recurse<G: McsplitGraph>(
     g1: &G,
     g2: &G,
     mut domains: Vec<Bidomain>,
     current: &mut Vec<(usize, usize)>,
+    state: &mut State,
     best: &mut Best<'_>,
     budget: &Budget,
     mode: Mode<'_>,
@@ -319,11 +498,71 @@ fn recurse<G: McsplitGraph>(
         reachable_only(g2, &mapped2, &mut rights);
         domains.retain(|d| !d.left.is_empty() && !d.right.is_empty());
     }
-    let mut bound: usize = current.len() - lost
-        + domains
+    // What the mapping is worth now, and at most what a completion adds.
+    let (worth, bound) = if mode.bonded {
+        // McSplit's bound first: when it prunes already, the finer one
+        // below (never larger) need not be computed.
+        let plain = state.bonded
+            + state.isolated.len()
+            + domains
+                .iter()
+                .map(|d| d.left.len().min(d.right.len()))
+                .sum::<usize>();
+        if plain <= best.score && !best.mapping.is_empty() {
+            return Ok(());
+        }
+        // A vertex ends on a matched bond only through a neighbour mapped
+        // now or taken later from a bidomain that can still pair, in both
+        // graphs (see `search_bonded`).
+        let mut reach1 = vec![false; g1.len()];
+        let mut reach2 = vec![false; g2.len()];
+        for &(v, w) in current.iter() {
+            reach1[v] = true;
+            reach2[w] = true;
+        }
+        for d in domains
             .iter()
-            .map(|d| d.left.len().min(d.right.len()))
-            .sum::<usize>();
+            .filter(|d| !d.left.is_empty() && !d.right.is_empty())
+        {
+            for &x in &d.left {
+                reach1[x] = true;
+            }
+            for &y in &d.right {
+                reach2[y] = true;
+            }
+        }
+        let can_bond = |g: &G, reach: &[bool], x: usize| {
+            let mut found = false;
+            g.for_each_neighbour(x, &mut |u| found |= reach[u]);
+            found
+        };
+        if !mode.greedy && state.isolated.iter().any(|&v| !can_bond(g1, &reach1, v)) {
+            return Ok(());
+        }
+        let joining: usize = domains
+            .iter()
+            .map(|d| {
+                let left = d.left.iter().filter(|&&x| can_bond(g1, &reach1, x)).count();
+                let right = d
+                    .right
+                    .iter()
+                    .filter(|&&y| can_bond(g2, &reach2, y))
+                    .count();
+                left.min(right)
+            })
+            .sum();
+        (state.bonded, state.bonded + state.isolated.len() + joining)
+    } else {
+        (
+            current.len() - lost,
+            current.len() - lost
+                + domains
+                    .iter()
+                    .map(|d| d.left.len().min(d.right.len()))
+                    .sum::<usize>(),
+        )
+    };
+    let mut bound = bound;
     if mode.connected && lost > 0 && bound > best.score {
         bound = bound.min(piece_bound(g1, current, &kept, &domains));
     }
@@ -332,16 +571,25 @@ fn recurse<G: McsplitGraph>(
     }
 
     let only_adjacent = mode.connected && !current.is_empty();
-    let Some(bd_index) = select_bidomain(g1, &domains, only_adjacent) else {
+    // A free pair is mapped without trying to leave it out (see
+    // `free_pair`).
+    let free = if only_adjacent && mode.rings.is_none() {
+        free_pair(g1, g2, &domains)
+    } else {
+        None
+    };
+    let Some(bd_index) = free.or_else(|| select_bidomain(g1, &domains, only_adjacent)) else {
         // Ring pruning alone already leaves no more than this.
-        if current.len() - lost > best.score || best.mapping.is_empty() {
-            if mode.connected
-                && current.len() != 3
-                && whole(g1.len(), g2.len(), current, mode.rings)
+        if worth > best.score || best.mapping.is_empty() {
+            if mode.bonded
+                || (mode.connected
+                    && current.len() != 3
+                    && whole(g1.len(), g2.len(), current, mode.rings))
             {
-                // Connected, every ring whole, no triangle to tell from a
-                // star: the score would prune nothing.
-                best.take(current, current.len());
+                // Bonded: `worth` is the score. Connected, every ring whole,
+                // no triangle to tell from a star: the score would prune
+                // nothing.
+                best.take(current, worth);
             } else {
                 best.offer(current);
             }
@@ -366,6 +614,7 @@ fn recurse<G: McsplitGraph>(
     let candidates = domains[bd_index].right.clone();
 
     let mut tried_twins: Vec<usize> = Vec::new();
+    let mut mapped_free = false;
     for &w in &candidates {
         budget.check()?;
         if let Some(class) = g2.twin(w) {
@@ -373,6 +622,12 @@ fn recurse<G: McsplitGraph>(
                 continue;
             }
             tried_twins.push(class);
+        }
+        let mark = state.pins.mark();
+        if !g1.pin(g2, v, w, &state.partner, &mut state.pins) {
+            // No mapping extending this one is real.
+            state.pins.undo(mark);
+            continue;
         }
         let mut new_domains = Vec::with_capacity(domains.len());
         for (i, d) in domains.iter().enumerate() {
@@ -394,21 +649,77 @@ fn recurse<G: McsplitGraph>(
                 budget,
             )?;
         }
+        let saved = mode.bonded.then(|| (state.bonded, state.isolated.clone()));
+        if mode.bonded {
+            let mut joined = 0;
+            let partner = &state.partner;
+            g1.for_each_neighbour(v, &mut |u| joined += usize::from(partner[u] != UNMAPPED));
+            if joined == 0 {
+                state.isolated.push(v);
+            } else {
+                // `v` and every neighbour that had no mapped one before.
+                let before = state.isolated.len();
+                state.isolated.retain(|&u| g1.edge_label(v, u).is_none());
+                state.bonded += 1 + before - state.isolated.len();
+            }
+        }
+        state.partner[v] = w;
         current.push((v, w));
-        recurse(g1, g2, new_domains, current, best, budget, mode)?;
+        let result = recurse(g1, g2, new_domains, current, state, best, budget, mode);
         current.pop();
+        state.partner[v] = UNMAPPED;
+        state.pins.undo(mark);
+        if let Some((bonded, isolated)) = saved {
+            state.bonded = bonded;
+            state.isolated = isolated;
+        }
+        result?;
+        mapped_free = free.is_some();
         if mode.greedy {
             return Ok(());
         }
     }
 
+    if mapped_free {
+        return Ok(());
+    }
     // Leave v unmapped: it's no longer a candidate, but everything else
     // about the current bidomains is unchanged.
     domains[bd_index].left = remaining_left;
     if domains[bd_index].left.is_empty() {
         domains.remove(bd_index);
     }
-    recurse(g1, g2, domains, current, best, budget, mode)
+    recurse(g1, g2, domains, current, state, best, budget, mode)
+}
+
+/// In a connected search, a bidomain `({v}, {w})` touching the mapping
+/// whose pairing costs nothing: every other bidomain relates to `v` in `g1`
+/// exactly as to `w` in `g2`, so mapping them splits no bidomain and keeps
+/// every candidate pair. Any mapping that leaves `v` out then gains
+/// `(v, w)` at no cost (`w` has no other taker, and `v` touches the mapping,
+/// so it stays connected), and the search need not try leaving `v` out.
+/// This is the maximality reduction of RRSplit (Yu et al. 2025).
+///
+/// Where [`McsplitGraph::PINNED`], neither may touch any candidate: a later
+/// pair that touches `v` could disagree with it about atoms in a way the
+/// labels do not show. Callers keep rings out of it: a pair added to a ring
+/// that cannot become whole would not count.
+fn free_pair<G: McsplitGraph>(g1: &G, g2: &G, domains: &[Bidomain]) -> Option<usize> {
+    domains.iter().enumerate().position(|(i, d)| {
+        if d.left.len() != 1 || d.right.len() != 1 || !d.adjacent {
+            return false;
+        }
+        let (v, w) = (d.left[0], d.right[0]);
+        domains.iter().enumerate().all(|(j, e)| {
+            if j == i || e.left.is_empty() || e.right.is_empty() {
+                return true;
+            }
+            let label = g1.edge_label(v, e.left[0]);
+            (label.is_none() || !G::PINNED)
+                && e.left.iter().all(|&x| g1.edge_label(v, x) == label)
+                && e.right.iter().all(|&y| g2.edge_label(w, y) == label)
+        })
+    })
 }
 
 /// Whether ring pruning would keep every pair of `current`.

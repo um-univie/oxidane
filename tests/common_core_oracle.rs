@@ -198,20 +198,30 @@ fn connected(subset: &[(usize, usize, BondOrder)]) -> bool {
     }
 }
 
-/// The size, in bonds, of the largest connected core of `molecules`.
-fn oracle(molecules: &[MolecularGraph], options: &McsOptions) -> usize {
+/// The size of the largest connected core of `molecules`: most bonds, then
+/// most atoms.
+fn oracle(molecules: &[MolecularGraph], options: &McsOptions) -> (usize, usize) {
     let skeletons: Vec<Skeleton> = molecules.iter().map(|m| skeleton(m, options)).collect();
     let first = &skeletons[0];
     let n = first.bonds.len();
-    assert!(n <= 16, "too many bonds for brute force");
+    assert!(n <= 20, "too many bonds for brute force");
     let mut masks: Vec<u32> = (1..(1u32 << n)).collect();
     masks.sort_by_key(|m| std::cmp::Reverse(m.count_ones()));
+    let mut best = (0, 0);
     for mask in masks {
+        if (mask.count_ones() as usize) < best.0 {
+            break;
+        }
         let subset: Vec<_> = (0..n)
             .filter(|i| mask >> i & 1 == 1)
             .map(|i| first.bonds[i])
             .collect();
-        if !connected(&subset) {
+        let atoms = subset
+            .iter()
+            .flat_map(|&(a, b, _)| [a, b])
+            .collect::<HashSet<_>>()
+            .len();
+        if (subset.len(), atoms) <= best || !connected(&subset) {
             continue;
         }
         let own: HashSet<(usize, usize)> = subset.iter().map(|&(a, b, _)| (a, b)).collect();
@@ -222,10 +232,10 @@ fn oracle(molecules: &[MolecularGraph], options: &McsOptions) -> usize {
             .iter()
             .all(|other| embeds(first, &subset, other, options))
         {
-            return subset.len();
+            best = (subset.len(), atoms);
         }
     }
-    0
+    best
 }
 
 const POOL: &[&str] = &[
@@ -263,6 +273,10 @@ const POOL: &[&str] = &[
     "O=C1CCCC1",
     "CCCCCC",
     "CC=CC=O",
+    "CCNCc1ccccc1",
+    "CCNCCc1ccccc1",
+    "OCCC1CCCC1",
+    "CCCCC1CCCC1O",
 ];
 
 fn options_to_test() -> Vec<McsOptions> {
@@ -311,11 +325,47 @@ fn core_sizes_match_brute_force() {
         let options = &options[round % options.len()];
         let expected = oracle(&group, options);
         let found = find_common_core(&group, options, None);
-        let size = found.as_ref().map_or(0, |c| c.reference_bonds.len());
+        let size = found.as_ref().map_or((0, 0), |c| {
+            (c.reference_bonds.len(), c.reference_atoms.len())
+        });
         let names: Vec<String> = group.iter().map(|m| m.to_smiles()).collect();
         assert!(found.as_ref().is_none_or(|c| !c.timed_out));
         assert_eq!(size, expected, "{names:?} under {options:?}");
         checked += 1;
     }
     assert_eq!(checked, 3000);
+}
+
+/// Groups from a mass spectral library whose largest cores tie on bonds: a
+/// ring with substituents and a chain. The chain has an atom more.
+#[test]
+fn equal_cores_keep_the_one_with_more_atoms() {
+    let groups: &[&[&str]] = &[
+        &[
+            "C#CCCCC(=O)NCc1ccc(OC)c(OC)c1",
+            "C#CCCCC(=O)NCCc1ccc(O)c(OC)c1",
+            "C#CCCCC(=O)NCc1ccc(OC)cc1OC",
+        ],
+        &[
+            "CCC(C)CNC(=O)c1cccc(C)c1C",
+            "CCC(C)CNC(=O)Cc1cccc(C)c1",
+            "CCc1ccc(C(=O)NCC(C)CC)cc1",
+        ],
+    ];
+    let options = McsOptions {
+        atoms: AtomComparison::Elements,
+        bonds: BondComparison::AromaticAsSingle,
+        ring_matches_ring_only: true,
+        complete_rings_only: true,
+        connected: true,
+    };
+    for group in groups {
+        let molecules: Vec<MolecularGraph> = group
+            .iter()
+            .map(|s| MolecularGraph::from_smiles_single(s).unwrap())
+            .collect();
+        let found = find_common_core(&molecules, &options, None).unwrap();
+        let size = (found.reference_bonds.len(), found.reference_atoms.len());
+        assert_eq!(size, oracle(&molecules, &options), "{group:?}");
+    }
 }

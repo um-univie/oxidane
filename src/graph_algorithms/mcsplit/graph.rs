@@ -273,4 +273,10 @@ impl super::search::McsplitGraph for Graph {
     fn degree(&self, index: usize) -> usize {
         self.adjacency[index].len()
     }
+
+    fn for_each_neighbour(&self, index: usize, f: &mut dyn FnMut(usize)) {
+        for other in &self.adjacency[index] {
+            f(other);
+        }
+    }
 }

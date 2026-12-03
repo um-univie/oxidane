@@ -1198,7 +1198,19 @@ impl CxSMARTSParser {
     fn parse_ring_closure(&mut self) -> Result<(), CxSMARTSError> {
         let ring_number = if self.current_char()? == '%' {
             self.advance_position(); // Skip '%'
-            self.parse_number()?
+            if self.current_char()? == '(' {
+                self.advance_position();
+                let number = self.parse_number()?;
+                if self.current_char()? != ')' {
+                    return Err(CxSMARTSError::InvalidRingClosure(
+                        "unterminated extended ring label".into(),
+                    ));
+                }
+                self.advance_position();
+                number
+            } else {
+                self.parse_number()?
+            }
         } else {
             let current_digit = self.current_char()?.to_digit(10).ok_or_else(|| {
                 CxSMARTSError::InvalidRingClosure("Invalid ring number".to_string())

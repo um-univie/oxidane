@@ -121,7 +121,7 @@ pub fn atom_pair_fingerprint<M: MoleculeCore + ?Sized>(
 /// The identifier of one pair, from the two atom types and their distance.
 ///
 /// The types are ordered before hashing, since a pair has no direction.
-pub fn pair_id(first: u32, second: u32, distance: u8) -> u32 {
+pub fn pair_id(first: u32, second: u32, distance: u16) -> u32 {
     let mut hasher = StableHasher::new(ATOM_PAIR_SEED);
     hasher.write_u64((first.min(second) as u64) << 32 | first.max(second) as u64);
     hasher.write_u32(distance as u32);

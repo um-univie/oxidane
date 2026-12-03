@@ -32,6 +32,34 @@ mod tests {
         mmff::partial_charges(&molecule).expect("should charge")
     }
 
+    /// Every pair three or more bonds apart interacts through space, however
+    /// far apart along the chain. A 260-carbon alkane has pairs more than
+    /// 254 bonds apart, which the byte-sized topological distance once
+    /// reported as unreachable; the field then dropped them, and a chain
+    /// of a hundred residues could fold through itself at no cost.
+    #[test]
+    fn non_bonded_pairs_span_the_whole_chain() {
+        let mut molecule =
+            MolecularGraph::from_smiles_single(&"C".repeat(260)).expect("should parse");
+        molecule.add_hydrogens();
+        let field = mmff::ForceField::new(&molecule).expect("should type");
+        let atoms = molecule.len();
+        let bonds: usize = (0..atoms)
+            .map(|a| molecule.get_atom_bonds(a).map_or(0, |b| b.len()))
+            .sum::<usize>()
+            / 2;
+        let one_three: usize = (0..atoms)
+            .map(|a| {
+                let degree = molecule.get_atom_bonds(a).map_or(0, |b| b.len());
+                degree * degree.saturating_sub(1) / 2
+            })
+            .sum();
+        assert_eq!(
+            field.non_bonded_count(),
+            atoms * (atoms - 1) / 2 - bonds - one_three
+        );
+    }
+
     fn assert_charges(smiles: &str, expected: &[f64]) {
         let ours = charges(smiles);
         assert_eq!(ours.len(), expected.len(), "{smiles} has {} atoms", ours.len());

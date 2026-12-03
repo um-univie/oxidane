@@ -2041,6 +2041,60 @@ pub trait ToSMILES: Molecule {
 
 /// The helpers behind [`ToSMILES`], kept out of the public API.
 pub(crate) trait SmilesInternals: ToSMILES {
+    /// Directional marks chosen by the SMILES writer, oriented from the lower
+    /// graph index to the higher one, independent of its traversal order.
+    fn stereo_bond_directions(&self) -> std::collections::BTreeMap<(usize, usize), bool> {
+        let n = self.atomic_numbers().len();
+        let mut result = std::collections::BTreeMap::new();
+        if !self.chiral_classes().is_some_and(|classes| {
+            classes.iter().any(|class| {
+                matches!(
+                    class,
+                    ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                )
+            })
+        }) {
+            return result;
+        }
+        for component in self.get_components() {
+            let Some(&root_index) = component
+                .iter()
+                .find(|&&atom| !self.hydrogen_folds_into_neighbour(atom))
+                .or_else(|| component.first())
+            else {
+                continue;
+            };
+            let tree = self.build_smiles_tree(
+                root_index,
+                BondOrder::Single,
+                None,
+                &mut vec![false; n],
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            let root = tree.root();
+            let marks = self.directional_bond_marks(root);
+            let mut insert = |from: usize, to: usize, mark: BondOrder| {
+                result.insert(
+                    (from.min(to), from.max(to)),
+                    (mark == BondOrder::Up) ^ (from > to),
+                );
+            };
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if let (Some(parent), Some(&mark)) = (node.parent(), marks.get(&node.index())) {
+                    insert(parent, node.index(), mark);
+                }
+                stack.extend(node.children());
+            }
+            for (&(at, partner), &mark) in &marks.ring {
+                // Stored mark points from the opening partner to the closing atom.
+                insert(partner, at, mark);
+            }
+        }
+        result
+    }
+
     /// Computes the directional single bonds (`/`, `\`) that express cis/trans
     /// double-bond stereochemistry, keyed by the child atom of the bond that
     /// carries the mark (the child's parent bond is the directional one).

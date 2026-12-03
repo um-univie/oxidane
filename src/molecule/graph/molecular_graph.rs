@@ -343,7 +343,7 @@ impl std::cmp::Ord for AtomLabel {
             .cmp(&(
                 other.atomic_number,
                 other.charge,
-                self.aromatic,
+                other.aromatic,
                 other.chiral_type,
                 other.isotope,
             ))

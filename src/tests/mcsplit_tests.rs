@@ -137,6 +137,24 @@ fn aromaticity_must_match() {
     }
 }
 
+/// A bond's label lists its two atoms in a fixed order, so it must not
+/// depend on which atom the SMILES wrote first. Aromatic and aliphatic
+/// carbon used to compare equal there, and the methyl bond of toluene
+/// written `c1ccccc1C` then matched nothing in `Cc1ccccc1`.
+#[test]
+fn atom_order_does_not_change_the_result() {
+    for (a, b, bonds) in [
+        ("Cc1ccccc1", "c1ccccc1C", 7),
+        ("Cc1ccsc1", "c1ccccc1C", 4),
+        ("C1C(=O)C=CC2=C1N=CS2", "C1=CC(=C(C(=C1CBr)I)I)Br", 2),
+    ] {
+        let (mol_a, mol_b) = (parse(a), parse(b));
+        let mces = find_maximum_common_edge_subgraph(&mol_a, &mol_b).unwrap();
+        assert_valid_mces(&mol_a, &mol_b, &mces);
+        assert_eq!(mces.num_bonds(), bonds, "{a} {b}");
+    }
+}
+
 /// The case that motivated switching algorithms: `mces` did not finish
 /// within a minute for a 14-carbon fused tricyclic ring system compared
 /// against itself, even after gaining Bron-Kerbosch pivoting, a live

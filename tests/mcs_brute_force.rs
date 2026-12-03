@@ -54,6 +54,13 @@ const PAIRS: &[[&str; 2]] = &[
     ["CN(C)C(=N)C1CC2C1C2", "C=CC1C(OC(=S)O1)C=C"],
 ];
 
+/// Pairs whose largest connected cores tie on bonds, one with more atoms:
+/// a chain rather than a ring.
+const TIES: &[[&str; 2]] = &[
+    ["CCCCNCc1ccccc1", "CCCCNCCc1ccccc1"],
+    ["OC1CCCCC1CCCC", "CCCCCC1CCCCC1O"],
+];
+
 const TRIPLES: &[[&str; 3]] = &[
     ["C1CC1", "CC(C)C", "C1CC1C"],
     ["CC1CC1", "CC(C)C", "C1CC1"],
@@ -289,20 +296,48 @@ fn induced_search_finds_the_most_bonded_atoms() {
     }
 }
 
+/// Bonds and atoms of the best connected bond set of `a` that every
+/// skeleton in `others` holds: most bonds, then most atoms.
+fn best_connected_core(a: &Skeleton, others: &[&Skeleton]) -> (usize, usize) {
+    let mut best = (0, 0);
+    for s in subsets(a.bonds.len()) {
+        if s.len() < best.0 || s.is_empty() {
+            break;
+        }
+        let mut atoms: Vec<usize> = s
+            .iter()
+            .flat_map(|&k| [a.bonds[k].0, a.bonds[k].1])
+            .collect();
+        atoms.sort_unstable();
+        atoms.dedup();
+        if (s.len(), atoms.len()) > best
+            && connected(a, &s)
+            && others.iter().all(|b| embeds(a, b, &s, false))
+        {
+            best = (s.len(), atoms.len());
+        }
+    }
+    best
+}
+
 #[test]
 fn multi_search_finds_the_largest_connected_core() {
     for [x, y, z] in TRIPLES {
         let ((ma, a), (mb, b), (mc, c)) = (skeleton(x), skeleton(y), skeleton(z));
-        let want = subsets(a.bonds.len())
-            .into_iter()
-            .find(|s| {
-                !s.is_empty()
-                    && connected(&a, s)
-                    && embeds(&a, &b, s, false)
-                    && embeds(&a, &c, s, false)
-            })
-            .map_or(0, |s| s.len());
-        let got = find_common_edge_subgraph_multi(&[ma, mb, mc]).map_or(0, |r| r.num_bonds);
+        let want = best_connected_core(&a, &[&b, &c]);
+        let got = find_common_edge_subgraph_multi(&[ma, mb, mc])
+            .map_or((0, 0), |r| (r.num_bonds, r.num_atoms));
         assert_eq!(got, want, "{x} {y} {z}");
+    }
+}
+
+#[test]
+fn connected_core_of_two_has_the_most_bonds_then_atoms() {
+    for [x, y] in PAIRS.iter().chain(TIES) {
+        let ((ma, a), (mb, b)) = (skeleton(x), skeleton(y));
+        let want = best_connected_core(&a, &[&b]);
+        let got = find_common_edge_subgraph_multi(&[ma, mb])
+            .map_or((0, 0), |r| (r.num_bonds, r.num_atoms));
+        assert_eq!(got, want, "{x} {y}");
     }
 }

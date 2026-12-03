@@ -200,6 +200,7 @@ use budget::Budget;
 pub use budget::SearchTimeout;
 use graph::Graph;
 pub use graph::HigherStereo;
+use grow::Score;
 use line_graph::LineGraph;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet as HashSet;
@@ -395,7 +396,7 @@ fn core_of<T: Molecule + CipConfigs>(
     // The best core of the first molecule with molecule g, where a step of
     // the reduction already found it: each is an upper bound on the core of
     // all molecules.
-    let mut pair_best: Vec<Option<usize>> = vec![None; molecules.len()];
+    let mut pair_best: Vec<Option<Score>> = vec![None; molecules.len()];
     let whole = accumulated.bonds().count();
     for (step, &other) in molecules[1..].iter().enumerate() {
         let g_other = Graph::from_molecule_with(other, options);
@@ -425,8 +426,8 @@ fn core_of<T: Molecule + CipConfigs>(
             &score,
             ring_sets.as_ref(),
         );
-        timed_out |= ran_out;
-        let kept = prune_pairs(
+        let mut ran_out = ran_out;
+        let mut kept = prune_pairs(
             &accumulated,
             &g_other,
             &as_bonds(&matched),
@@ -434,8 +435,32 @@ fn core_of<T: Molecule + CipConfigs>(
             &other_rings,
             options,
         );
+        // With more molecules, the search over all of them below settles
+        // the atoms; here they would cost a search per molecule.
+        let pair_only = molecules.len() == 2;
+        if !ran_out && pair_only {
+            ran_out = more_atoms(
+                &accumulated,
+                &g_other,
+                &first_rings,
+                &other_rings,
+                options,
+                budget,
+                (0, 0),
+                &mut kept,
+            );
+        }
+        timed_out |= ran_out;
         if !ran_out && accumulated.bonds().count() == whole {
-            pair_best[step + 1] = Some(kept.len());
+            let (bonds, atoms) = score_of_pairs(&kept);
+            // Unless `more_atoms` ran, a core this large may cover up to
+            // `bonds + 1` atoms.
+            let atoms = if pair_only || !options.connected {
+                atoms
+            } else {
+                bonds + 1
+            };
+            pair_best[step + 1] = Some((bonds, atoms));
         }
         if kept.is_empty() {
             // Nothing survives the reduction; the search over all molecules
@@ -495,13 +520,14 @@ fn core_of<T: Molecule + CipConfigs>(
         let score = |mapping: &[Vec<usize>]| {
             prune_tuples(&graph_refs, &as_bonds(mapping), &rings, options).len()
         };
-        let floor = accumulated.bonds().count();
-        let mut ceiling = pair_best
+        // Cores rank by bonds, then atoms (see `Score`).
+        let floor: Score = score_of_graph(&accumulated);
+        let mut ceiling: Score = pair_best
             .iter()
             .flatten()
             .copied()
             .min()
-            .unwrap_or(usize::MAX);
+            .unwrap_or((usize::MAX, usize::MAX));
         // For a connected core, refine on subsets first: the exact core of a
         // few molecules bounds the core of all of them, and when it is no
         // larger than the reduction's, or every other molecule holds it too,
@@ -515,14 +541,14 @@ fn core_of<T: Molecule + CipConfigs>(
                 let members: Vec<&T> = subset.iter().map(|&g| molecules[g]).collect();
                 let Some(core) = core_of(&members, options, budget) else {
                     // Nothing common to the subset, so nothing to all.
-                    ceiling = 0;
+                    ceiling = (0, 0);
                     break;
                 };
                 if core.timed_out {
                     ran_out = true;
                     break;
                 }
-                let size = core.reference_bonds.len();
+                let size: Score = (core.reference_bonds.len(), core.reference_atoms.len());
                 ceiling = ceiling.min(size);
                 if size <= floor {
                     break;
@@ -551,7 +577,7 @@ fn core_of<T: Molecule + CipConfigs>(
                         options.ring_matches_ring_only,
                         options.complete_rings_only,
                         budget,
-                        size - 1,
+                        (size.0, size.1 - 1),
                         size,
                     )
                 };
@@ -561,7 +587,7 @@ fn core_of<T: Molecule + CipConfigs>(
                     ran_out = true;
                     break;
                 }
-                if found.len() == size {
+                if !found.is_empty() {
                     // Every molecule holds the subset's core: it is the answer.
                     tuples = found
                         .into_iter()
@@ -586,7 +612,7 @@ fn core_of<T: Molecule + CipConfigs>(
                         ran_out = true;
                         break;
                     }
-                    if found.len() < size {
+                    if found.is_empty() {
                         subset.push(g);
                         added = true;
                         break;
@@ -641,7 +667,36 @@ fn core_of<T: Molecule + CipConfigs>(
                     ring_sets.as_ref(),
                 );
                 if !ran_out {
-                    ceiling = ceiling.min(pair_score(&matched));
+                    let bonds = pair_score(&matched);
+                    // Its atoms matter only on a tie with the floor; above
+                    // it, `bonds + 1` atoms is bound enough (see
+                    // `more_atoms`).
+                    let bound = if bonds == floor.0 && options.connected {
+                        let mut kept = prune_pairs(
+                            &graphs[i],
+                            &graphs[j],
+                            &as_pairs(&matched),
+                            &rings[i],
+                            &rings[j],
+                            options,
+                        );
+                        let ran_out = more_atoms(
+                            &graphs[i], &graphs[j], &rings[i], &rings[j], options, budget, floor,
+                            &mut kept,
+                        );
+                        let score = score_of_pairs(&kept).max(floor);
+                        if ran_out { (bonds, bonds + 1) } else { score }
+                    } else {
+                        (
+                            bonds,
+                            if options.connected {
+                                bonds + 1
+                            } else {
+                                usize::MAX
+                            },
+                        )
+                    };
+                    ceiling = ceiling.min(bound);
                 }
             }
             // Search with the smallest molecule first: its bonds are what the
@@ -703,8 +758,8 @@ fn core_of<T: Molecule + CipConfigs>(
                     budget,
                     options.connected,
                     &permuted_score,
-                    floor,
-                    ceiling,
+                    floor.0,
+                    ceiling.0,
                     ring_sets.as_ref(),
                 );
                 (as_bonds(&unpermute(&mapping)), ran_out)
@@ -761,6 +816,60 @@ fn core_of<T: Molecule + CipConfigs>(
         timed_out,
         observed_orders,
     })
+}
+
+/// Replaces `kept`, a connected core of `g1` and `g2` with the most bonds,
+/// by one as large covering more atoms where there is one, so that cores
+/// rank by bonds, then atoms. The bond search stops at the first core of a
+/// size; another of that size covers more atoms only if this one holds a
+/// ring (a connected core of `b` bonds covers at most `b + 1` atoms, fewer
+/// by one per ring). Those are looked for by growing bond sets, which counts
+/// each set of `g1`'s bonds once rather than once per way it maps. Only a
+/// core beating `floor` too is looked for. Returns whether `budget` ran out.
+#[allow(clippy::too_many_arguments)]
+fn more_atoms(
+    g1: &Graph,
+    g2: &Graph,
+    rings1: &[Vec<(usize, usize)>],
+    rings2: &[Vec<(usize, usize)>],
+    options: &McsOptions,
+    budget: &Budget,
+    floor: Score,
+    kept: &mut Vec<BondPair>,
+) -> bool {
+    let found = score_of_pairs(kept).max(floor);
+    if !options.connected || kept.is_empty() || found.1 > found.0 {
+        return false;
+    }
+    let (tuples, ran_out) = grow::grow_core(
+        &[g1, g2],
+        &[rings1, rings2],
+        options.ring_matches_ring_only,
+        options.complete_rings_only,
+        budget,
+        found,
+        (found.0, found.0 + 1),
+    );
+    if !tuples.is_empty() {
+        *kept = tuples.into_iter().map(|t| (t[0], t[1])).collect();
+    }
+    ran_out
+}
+
+/// How many bonds and atoms of the first graph `pairs` cover.
+fn score_of_pairs(pairs: &[BondPair]) -> Score {
+    let mut atoms: Vec<usize> = pairs.iter().flat_map(|&((a, b), _)| [a, b]).collect();
+    atoms.sort_unstable();
+    atoms.dedup();
+    (pairs.len(), atoms.len())
+}
+
+/// How many bonds `g` has and how many atoms they cover.
+fn score_of_graph(g: &Graph) -> Score {
+    let mut atoms: Vec<usize> = g.bonds().flat_map(|((a, b), _)| [a, b]).collect();
+    atoms.sort_unstable();
+    atoms.dedup();
+    (g.bonds().count(), atoms.len())
 }
 
 /// Bond orders each reference bond had across the molecules searched.
@@ -1143,17 +1252,25 @@ fn connected_piece_of_pairs(
                 parent.insert(ra.max(rb), ra.min(rb));
             }
         }
-        let mut size: FxHashMap<usize, (usize, usize)> = FxHashMap::default();
+        let mut size: FxHashMap<usize, (usize, HashSet<usize>, usize)> = FxHashMap::default();
         for &((a, b), _) in &kept {
             let root = find(&mut parent, a);
-            let entry = size.entry(root).or_insert((0, usize::MAX));
+            let entry = size
+                .entry(root)
+                .or_insert((0, HashSet::default(), usize::MAX));
             entry.0 += 1;
-            entry.1 = entry.1.min(g1.original_index[a]).min(g1.original_index[b]);
+            entry.1.extend([a, b]);
+            entry.2 = entry.2.min(g1.original_index[a]).min(g1.original_index[b]);
         }
-        // Most bonds; ties to the piece holding the lowest reference atom.
+        // Most bonds, then most atoms; ties to the piece holding the lowest
+        // reference atom.
         let best = size
             .iter()
-            .max_by(|x, y| x.1.0.cmp(&y.1.0).then(y.1.1.cmp(&x.1.1)))
+            .max_by(|x, y| {
+                (x.1.0, x.1.1.len())
+                    .cmp(&(y.1.0, y.1.1.len()))
+                    .then(y.1.2.cmp(&x.1.2))
+            })
             .map(|(&root, _)| root)
             .expect("kept is not empty");
         kept.retain(|&((a, _), _)| find(&mut parent, a) == best);

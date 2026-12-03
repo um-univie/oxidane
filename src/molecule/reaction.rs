@@ -55,7 +55,8 @@ use std::collections::HashMap;
 use crate::atom::Atom;
 use crate::io::{
     AtomExpression, BondExpression, CxSMARTSError, CxSMARTSPattern, LogicalOperator,
-    SmilesParseOptions, find_smarts_matches, parse_cxsmarts,
+    MoleculeMatchContext, SmilesParseOptions, find_smarts_matches, find_smarts_matches_with,
+    parse_cxsmarts,
 };
 use crate::molecule::aromaticity::MoleculeAromaticity;
 use crate::molecule::base::{MoleculeCore, charge_valency_shift, saturating_valency};
@@ -1399,15 +1400,26 @@ impl ReactionSmarts {
 
     /// The matches of the reactant side that every application condition
     /// allows.
-    fn matches(&self, molecule: &MolecularGraph) -> Vec<HashMap<usize, usize>> {
-        let embeddings = find_smarts_matches(&self.query, molecule);
+    ///
+    /// `context`, when given, is the molecule's ring and aromaticity
+    /// analysis, which is otherwise worked out afresh for every pattern.
+    fn matches(
+        &self,
+        molecule: &MolecularGraph,
+        context: Option<&MoleculeMatchContext>,
+    ) -> Vec<HashMap<usize, usize>> {
+        let find = |pattern: &CxSMARTSPattern| match context {
+            Some(context) => find_smarts_matches_with(pattern, molecule, context),
+            None => find_smarts_matches(pattern, molecule),
+        };
+        let embeddings = find(&self.query);
         if self.conditions.is_empty() {
             return embeddings;
         }
         let found: Vec<Vec<HashMap<usize, usize>>> = self
             .conditions
             .iter()
-            .map(|condition| find_smarts_matches(&condition.pattern, molecule))
+            .map(|condition| find(&condition.pattern))
             .collect();
         embeddings
             .into_iter()
@@ -1448,8 +1460,27 @@ impl ReactionSmarts {
     /// atom, and only one is kept. Different sites still give different
     /// products even where those are isomorphic.
     pub fn apply(&self, molecule: &MolecularGraph) -> Vec<MolecularGraph> {
+        self.apply_in(molecule, None)
+    }
+
+    /// [`ReactionSmarts::apply`] with the molecule's ring and aromaticity
+    /// analysis given rather than worked out again — for a molecule the
+    /// reaction is applied to many times, or that many reactions are.
+    pub fn apply_with(
+        &self,
+        molecule: &MolecularGraph,
+        context: &MoleculeMatchContext,
+    ) -> Vec<MolecularGraph> {
+        self.apply_in(molecule, Some(context))
+    }
+
+    fn apply_in(
+        &self,
+        molecule: &MolecularGraph,
+        context: Option<&MoleculeMatchContext>,
+    ) -> Vec<MolecularGraph> {
         let products = self
-            .matches(molecule)
+            .matches(molecule, context)
             .into_iter()
             .filter_map(|embedding| self.rewrite(molecule, &embedding))
             .collect();
@@ -1506,13 +1537,45 @@ impl ReactionSmarts {
     /// parts as there are reactants pairs them in order, as RDKit's
     /// `RunReactants` does: the first part matches in the first reactant.
     pub fn apply_to(&self, reactants: &[&MolecularGraph]) -> Vec<MolecularGraph> {
+        self.apply_to_in(reactants, None)
+    }
+
+    /// [`ReactionSmarts::apply_to`] with each reactant's ring and aromaticity
+    /// analysis given, one [`MoleculeMatchContext`] per reactant in the same
+    /// order. The reactants are combined into one graph as before, but its
+    /// analysis is put together from theirs rather than worked out again,
+    /// so applying a reaction to every pair of n molecules analyses each of
+    /// them once instead of n times.
+    ///
+    /// # Panics
+    ///
+    /// If there are not as many contexts as reactants.
+    pub fn apply_to_with(
+        &self,
+        reactants: &[&MolecularGraph],
+        contexts: &[&MoleculeMatchContext],
+    ) -> Vec<MolecularGraph> {
+        assert_eq!(
+            reactants.len(),
+            contexts.len(),
+            "one match context per reactant"
+        );
+        self.apply_to_in(reactants, Some(contexts))
+    }
+
+    fn apply_to_in(
+        &self,
+        reactants: &[&MolecularGraph],
+        contexts: Option<&[&MoleculeMatchContext]>,
+    ) -> Vec<MolecularGraph> {
         if reactants.is_empty() {
             return Vec::new();
         }
         if reactants.len() == 1 {
-            return self.apply(reactants[0]);
+            return self.apply_in(reactants[0], contexts.map(|contexts| contexts[0]));
         }
         let combined = MolecularGraph::combine(reactants);
+        let combined_context = contexts.map(MoleculeMatchContext::combine);
         let component = template_components(&self.reactants.pattern);
         let ordered = (self.semantics == Semantics::Rdkit
             && component.iter().max().map(|&last| last + 1) == Some(reactants.len()))
@@ -1524,7 +1587,7 @@ impl ReactionSmarts {
         }
 
         let products = self
-            .matches(&combined)
+            .matches(&combined, combined_context.as_ref())
             .into_iter()
             .filter(|embedding| match &ordered {
                 // RDKit pairs the reactant templates with the reactants in

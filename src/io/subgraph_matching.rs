@@ -196,10 +196,11 @@ impl MappingState {
 ///
 /// It describes one molecule and is only valid while that molecule is
 /// unchanged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MoleculeMatchContext {
     pub(crate) ring_info: RingInfo,
     pub(crate) aromaticity_info: AromaticityInfo,
+    atom_count: usize,
 }
 
 impl MoleculeMatchContext {
@@ -207,12 +208,95 @@ impl MoleculeMatchContext {
         Self {
             ring_info: compute_ring_info(molecule),
             aromaticity_info: compute_aromaticity_info(molecule),
+            atom_count: molecule.number_of_atoms(),
+        }
+    }
+
+    /// The context of [`MolecularGraph::combine`] of the molecules these
+    /// contexts describe, in the same order, without analysing it again.
+    ///
+    /// A ring never leaves its connected component, and an atom is aromatic
+    /// exactly when one of its bonds is, so each molecule's analysis holds in
+    /// the combined graph with its atoms renumbered. Matching a reaction
+    /// against pairs of molecules this way analyses each molecule once
+    /// rather than once per pair -- see
+    /// [`ReactionSmarts::apply_to_with`](crate::molecule::reaction::ReactionSmarts::apply_to_with).
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// use oxidane::io::MoleculeMatchContext;
+    ///
+    /// let phenol = MolecularGraph::from_smiles_single("Oc1ccccc1").unwrap();
+    /// let ethanol = MolecularGraph::from_smiles_single("CCO").unwrap();
+    /// let combined = MoleculeMatchContext::combine(&[
+    ///     &MoleculeMatchContext::new(&ethanol),
+    ///     &MoleculeMatchContext::new(&phenol),
+    /// ]);
+    /// let both = MolecularGraph::combine(&[&ethanol, &phenol]);
+    /// assert_eq!(combined, MoleculeMatchContext::new(&both));
+    /// ```
+    pub fn combine(contexts: &[&MoleculeMatchContext]) -> Self {
+        let mut ring_info = RingInfo {
+            atom_ring_count: IntMap::default(),
+            atom_smallest_ring: IntMap::default(),
+            atom_ring_sizes: IntMap::default(),
+            cyclic_bonds: BondSet::new(),
+            cyclic_atoms: BitSet::new(),
+        };
+        let mut aromaticity_info = AromaticityInfo {
+            is_aromatic: IntMap::default(),
+            aromatic_bonds: BondSet::new(),
+        };
+        let mut offset = 0;
+        for context in contexts {
+            let rings = &context.ring_info;
+            let shift = |&(a, b): &(usize, usize)| (a + offset, b + offset);
+            ring_info.atom_ring_count.extend(
+                rings
+                    .atom_ring_count
+                    .iter()
+                    .map(|(&atom, &n)| (atom + offset, n)),
+            );
+            ring_info.atom_smallest_ring.extend(
+                rings
+                    .atom_smallest_ring
+                    .iter()
+                    .map(|(&atom, &n)| (atom + offset, n)),
+            );
+            ring_info.atom_ring_sizes.extend(
+                rings
+                    .atom_ring_sizes
+                    .iter()
+                    .map(|(&atom, sizes)| (atom + offset, sizes.clone())),
+            );
+            ring_info
+                .cyclic_bonds
+                .extend(rings.cyclic_bonds.iter().map(shift));
+            ring_info
+                .cyclic_atoms
+                .extend(rings.cyclic_atoms.iter().map(|atom| atom + offset));
+            let aromaticity = &context.aromaticity_info;
+            aromaticity_info.is_aromatic.extend(
+                aromaticity
+                    .is_aromatic
+                    .iter()
+                    .map(|(&atom, &yes)| (atom + offset, yes)),
+            );
+            aromaticity_info
+                .aromatic_bonds
+                .extend(aromaticity.aromatic_bonds.iter().map(shift));
+            offset += context.atom_count;
+        }
+        Self {
+            ring_info,
+            aromaticity_info,
+            atom_count: offset,
         }
     }
 }
 
 /// Cached ring information for efficient R/r property evaluation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RingInfo {
     /// Number of simple rings (up to MAX_RING_SIZE) each atom belongs to
     pub atom_ring_count: IntMap<usize, usize>,
@@ -229,7 +313,7 @@ pub struct RingInfo {
 }
 
 /// Cached aromaticity information
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AromaticityInfo {
     /// Whether each atom is aromatic
     pub is_aromatic: IntMap<usize, bool>,

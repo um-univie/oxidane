@@ -27,6 +27,20 @@ pub struct DrawOptions {
     pub atom_colors: bool,
     /// Refine crowded layouts with a bounded 2D optimization. Off by default.
     pub cleanup: bool,
+    /// Atom positions to draw instead of the generated layout, in atom-index
+    /// order and any unit (they are scaled to fit). Ignored unless there is one
+    /// finite point per atom. Wedges are derived from these positions, so a
+    /// mirrored or rotated layout still depicts the stored configuration.
+    pub coordinates: Option<Vec<(f64, f64)>>,
+    /// Fold the hydrogen of a stereocentre into the centre when the centre has
+    /// three heavy neighbours, one of them through a non-ring single bond: the
+    /// wedge then goes on a heavy bond, as is usual for ring substituents.
+    /// Ring-fusion centres keep their hydrogen. Off by default.
+    pub fold_stereo_hydrogens: bool,
+    /// Atoms a wedge should not point at, such as stereogenic centres whose
+    /// configuration is unassigned: a wedge ending there reads as if that
+    /// centre were defined. Such bonds are used only when nothing else works.
+    pub avoid_wedge_targets: Vec<usize>,
 }
 impl Default for DrawOptions {
     fn default() -> Self {
@@ -39,7 +53,68 @@ impl Default for DrawOptions {
             stroke_width: 1.8,
             atom_colors: true,
             cleanup: false,
+            coordinates: None,
+            fold_stereo_hydrogens: false,
+            avoid_wedge_targets: Vec::new(),
         }
+    }
+}
+
+/// An sRGB colour, written into SVG as `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+impl Rgb {
+    /// Light red, the colour used when a highlight names no colour.
+    pub const DEFAULT_HIGHLIGHT: Rgb = Rgb(255, 128, 128);
+    fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+/// Coloured atom and bond backgrounds plus short text notes beside atoms.
+///
+/// Indices refer to the molecule's own atoms, hydrogens included. Highlights
+/// and notes on hydrogens folded into a label are not drawn.
+#[derive(Debug, Clone)]
+pub struct Highlights {
+    pub atoms: Vec<(usize, Rgb)>,
+    /// `None` highlights every bond whose two atoms carry the same highlight
+    /// colour; `Some` draws exactly the listed bonds, so `Some(vec![])` draws none.
+    pub bonds: Option<Vec<((usize, usize), Rgb)>>,
+    /// Text placed beside an atom, on the side away from its bonds.
+    pub atom_notes: Vec<(usize, String)>,
+    /// Text drawn in place of an atom's element label, such as `R` for an
+    /// attachment point. Also labels carbons, which are otherwise unlabeled.
+    /// `<sub>…</sub>` and `<sup>…</sup>` become sub- and superscripts; all
+    /// other text is escaped.
+    pub atom_labels: Vec<(usize, String)>,
+    /// Disc radius and bond-band half width, as a fraction of the bond length.
+    pub radius: f64,
+    /// Note font size as a fraction of the label font size.
+    pub note_scale: f64,
+}
+impl Default for Highlights {
+    fn default() -> Self {
+        Self {
+            atoms: Vec::new(),
+            bonds: None,
+            atom_notes: Vec::new(),
+            atom_labels: Vec::new(),
+            radius: 0.3,
+            note_scale: 0.6,
+        }
+    }
+}
+impl Highlights {
+    /// Notes with each visible heavy atom's index, as in a numbered depiction.
+    pub fn with_atom_indices<M: Molecule>(mut self, m: &M) -> Self {
+        let visible = visibility(m);
+        self.atom_notes.extend(
+            (0..m.len())
+                .filter(|&i| visible[i] && m.atomic_numbers()[i] != 1)
+                .map(|i| (i, i.to_string())),
+        );
+        self
     }
 }
 
@@ -63,7 +138,45 @@ pub trait Draw<M: Molecule> {
     where
         Self: Molecule + Sized,
     {
-        render(self, options)
+        render_highlighted(self, options, &Highlights::default()).0
+    }
+    /// Render with highlighted atoms and bonds and atom notes.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// use oxidane::molecule::draw::{Highlights, Rgb};
+    /// let m = MolecularGraph::from_smiles_single("CCO").unwrap();
+    /// let h = Highlights { atoms: vec![(1, Rgb(0, 160, 80)), (2, Rgb(0, 160, 80))], ..Default::default() };
+    /// let svg = m.to_svg_with_highlights(&DrawOptions::default(), &h);
+    /// assert!(svg.contains("data-highlight-bond=\"1-2\""));
+    /// ```
+    fn to_svg_with_highlights(&self, options: &DrawOptions, highlights: &Highlights) -> String
+    where
+        Self: Molecule + Sized,
+    {
+        render_highlighted(self, options, highlights).0
+    }
+    /// [`Draw::to_svg_with_highlights`], with where each atom was drawn, in
+    /// SVG pixels and atom-index order. A folded hydrogen reports its
+    /// parent's position.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// let m = MolecularGraph::from_smiles_single("CCO").unwrap();
+    /// let (svg, points) = m.to_svg_with_positions(&DrawOptions::default(), &Highlights::default());
+    /// assert_eq!(points.len(), m.len());
+    /// assert!(points.iter().all(|&(x, y)| (0.0..=400.0).contains(&x) && (0.0..=300.0).contains(&y)));
+    /// assert_eq!(svg, m.to_svg());
+    /// ```
+    fn to_svg_with_positions(
+        &self,
+        options: &DrawOptions,
+        highlights: &Highlights,
+    ) -> (String, Vec<(f64, f64)>)
+    where
+        Self: Molecule + Sized,
+    {
+        render_highlighted(self, options, highlights)
     }
     /// Generate repeatable unit-bond coordinates in atom-index order.
     fn get_2d_coordinates(&self) -> Vec<(f64, f64)>
@@ -270,7 +383,11 @@ fn color(z: u8) -> &'static str {
         _ => "#243247",
     }
 }
-fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
+fn render_highlighted<M: Molecule>(
+    m: &M,
+    o: &DrawOptions,
+    h: &Highlights,
+) -> (String, Vec<(f64, f64)>) {
     let width = o.width.max(1) as f64;
     let height = o.height.max(1) as f64;
     let bond = positive(o.bond_length, 36.0);
@@ -281,12 +398,56 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
     } else {
         24.0
     };
-    let (p, rings) = layout::depiction_with_cleanup(m, o.cleanup);
-    let visible = visibility(m);
+    let (mut p, rings) = layout::depiction_with_cleanup(m, o.cleanup);
+    if let Some(given) = &o.coordinates {
+        if given.len() == m.len() && given.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            p.clone_from(given);
+        }
+    }
+    let mut visible = visibility(m);
+    let mut folded = vec![false; m.len()];
+    if o.fold_stereo_hydrogens {
+        let in_ring = |a: usize, b: usize| {
+            rings.iter().any(|r| {
+                (0..r.len()).any(|k| {
+                    let (x, y) = (r[k], r[(k + 1) % r.len()]);
+                    (x, y) == (a, b) || (x, y) == (b, a)
+                })
+            })
+        };
+        for i in 0..m.len() {
+            if !visible[i] || m.atomic_numbers()[i] != 1 || m.atom_bonds()[i].len() != 1 {
+                continue;
+            }
+            let c = m.atom_bonds()[i][0].target();
+            if !m.chiral_classes().is_some_and(|k| stereo::tetrahedral(k[c])) {
+                continue;
+            }
+            let heavy: Vec<_> = m.atom_bonds()[c]
+                .iter()
+                .filter(|b| m.atomic_numbers()[b.target()] != 1)
+                .collect();
+            if heavy.len() == 3
+                && m.atom_bonds()[c].len() == 4
+                && heavy
+                    .iter()
+                    .any(|b| b.bond_order() == BondOrder::Single && !in_ring(c, b.target()))
+            {
+                visible[i] = false;
+                folded[i] = true;
+            }
+        }
+    }
     let mut labels = vec![String::new(); m.len()];
     let mut label_widths = vec![0.0; m.len()];
     for i in 0..m.len() {
         if !visible[i] {
+            continue;
+        }
+        if let Some((_, text)) = h.atom_labels.iter().rev().find(|(j, t)| *j == i && !t.is_empty()) {
+            labels[i] = label_markup(text);
+            let plain = text.replace("<sub>", "").replace("</sub>", "").replace("<sup>", "").replace("</sup>", "");
+            label_widths[i] = plain.chars().count() as f64 * 0.62;
             continue;
         }
         let isotope = m.get_isotope(i);
@@ -348,6 +509,32 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
             label.push_str("<tspan baseline-shift=\"super\" font-size=\"70%\">•</tspan>");
         }
     }
+    // A long custom label on a terminal atom starts at the atom and runs away
+    // from its bond, as `OH/O−` or `CO2R` are usually written; `shift` holds the
+    // text-centre offset in label widths and `clip_widths` the width the bond
+    // must clear on the atom side.
+    let mut shift = vec![0.0f64; m.len()];
+    let mut clip_widths = label_widths.clone();
+    for (i, text) in h.atom_labels.iter() {
+        let i = *i;
+        if i >= m.len() || !visible[i] {
+            continue;
+        }
+        let first = text.chars().find(|c| c.is_alphanumeric()).map_or(1.0, |_| 0.62);
+        if label_widths[i] <= 2.0 * 0.62 + 1e-9 {
+            continue;
+        }
+        let ns: Vec<_> = m.atom_bonds()[i].iter().map(|b| b.target()).filter(|&j| visible[j]).collect();
+        if ns.len() != 1 {
+            continue;
+        }
+        let dx = p[ns[0]].0 - p[i].0;
+        if dx.abs() < 0.3 {
+            continue;
+        }
+        shift[i] = -dx.signum() * (label_widths[i] - first) * 0.5;
+        clip_widths[i] = first;
+    }
     let mut min = (f64::INFINITY, f64::INFINITY);
     let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (i, &(x, y)) in p.iter().enumerate() {
@@ -379,7 +566,13 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
             )
         })
         .collect();
-    let wedges: rustc_hash::FxHashMap<_, _> = stereo::wedges(m, &points)
+    let mut avoid = vec![false; m.len()];
+    for &i in &o.avoid_wedge_targets {
+        if i < m.len() {
+            avoid[i] = true;
+        }
+    }
+    let wedges: rustc_hash::FxHashMap<_, _> = stereo::wedges_avoiding(m, &points, &folded, &avoid)
         .into_iter()
         .map(|w| ((w.center.min(w.target), w.center.max(w.target)), w))
         .collect();
@@ -403,7 +596,9 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
         })
         .collect();
     let mut svg = String::with_capacity(m.len() * 320 + 512);
-    write!(svg,r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Molecular structure"><title>Molecular structure</title><g fill="none" stroke="#243247" stroke-width="{sw:.2}" stroke-linecap="round" stroke-linejoin="round">"##).unwrap();
+    write!(svg,r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Molecular structure"><title>Molecular structure</title>"##).unwrap();
+    highlight_layer(&mut svg, m, h, &visible, &points, scale);
+    write!(svg,r##"<g fill="none" stroke="#243247" stroke-width="{sw:.2}" stroke-linecap="round" stroke-linejoin="round">"##).unwrap();
     for i in 0..m.len() {
         if !visible[i] {
             continue;
@@ -424,7 +619,7 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
                 if labels[k].is_empty() {
                     0.0
                 } else {
-                    ((fs * label_widths[k] * 0.5 + fs * 0.18) / ux.abs().max(1e-9))
+                    ((fs * clip_widths[k] * 0.5 + fs * 0.18) / ux.abs().max(1e-9))
                         .min(fs * 0.68 / uy.abs().max(1e-9))
                         .min(length * 0.42)
                 }
@@ -587,6 +782,7 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
             continue;
         }
         let (x, y) = points[i];
+        let x = x + shift[i] * fs;
         let fill = if o.atom_colors {
             color(m.atomic_numbers()[i])
         } else {
@@ -598,8 +794,180 @@ fn render<M: Molecule>(m: &M, o: &DrawOptions) -> String {
         )
         .unwrap();
     }
-    svg.push_str("</g></svg>");
-    svg
+    svg.push_str("</g>");
+    note_layer(
+        &mut svg,
+        m,
+        h,
+        &visible,
+        &points,
+        &labels,
+        &label_widths,
+        fs,
+    );
+    svg.push_str("</svg>");
+    (svg, points)
+}
+fn highlight_layer<M: Molecule>(
+    svg: &mut String,
+    m: &M,
+    h: &Highlights,
+    visible: &[bool],
+    points: &[(f64, f64)],
+    scale: f64,
+) {
+    let shown = |i: usize| i < m.len() && visible[i];
+    let mut atoms: rustc_hash::FxHashMap<usize, Rgb> = Default::default();
+    for &(i, c) in &h.atoms {
+        if shown(i) {
+            atoms.insert(i, c);
+        }
+    }
+    let mut bonds: Vec<((usize, usize), Rgb)> = Vec::new();
+    let bonded = |i: usize, j: usize| m.atom_bonds()[i].iter().any(|b| b.target() == j);
+    match &h.bonds {
+        Some(list) => {
+            for &((i, j), c) in list {
+                if shown(i) && shown(j) && i != j && bonded(i, j) {
+                    bonds.push(((i.min(j), i.max(j)), c));
+                }
+            }
+        }
+        None => {
+            for (&i, &c) in &atoms {
+                for b in &m.atom_bonds()[i] {
+                    let j = b.target();
+                    if i < j && atoms.get(&j) == Some(&c) {
+                        bonds.push(((i, j), c));
+                    }
+                }
+            }
+        }
+    }
+    if atoms.is_empty() && bonds.is_empty() {
+        return;
+    }
+    bonds.sort_unstable_by_key(|&(e, _)| e);
+    bonds.dedup_by_key(|&mut (e, _)| e);
+    let radius = positive(h.radius, 0.3) * scale;
+    svg.push_str("<g data-highlights=\"true\" stroke-linecap=\"round\">");
+    for ((i, j), c) in bonds {
+        let (a, b) = (points[i], points[j]);
+        write!(
+            svg,
+            r#"<path data-highlight-bond="{i}-{j}" d="M {:.2} {:.2} L {:.2} {:.2}" stroke="{}" stroke-width="{:.2}" fill="none"/>"#,
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            c.hex(),
+            radius * 1.6
+        )
+        .unwrap();
+    }
+    let mut order: Vec<_> = atoms.into_iter().collect();
+    order.sort_unstable_by_key(|&(i, _)| i);
+    for (i, c) in order {
+        let (x, y) = points[i];
+        write!(
+            svg,
+            r#"<circle data-highlight-atom="{i}" cx="{x:.2}" cy="{y:.2}" r="{radius:.2}" fill="{}" stroke="none"/>"#,
+            c.hex()
+        )
+        .unwrap();
+    }
+    svg.push_str("</g>");
+}
+/// Escape a custom atom label, keeping `<sub>`/`<sup>` as sub- and superscripts.
+fn label_markup(text: &str) -> String {
+    escape(text)
+        .replace("&lt;sub&gt;", "<tspan baseline-shift=\"sub\" font-size=\"70%\">")
+        .replace("&lt;sup&gt;", "<tspan baseline-shift=\"super\" font-size=\"70%\">")
+        .replace("&lt;/sub&gt;", "</tspan>")
+        .replace("&lt;/sup&gt;", "</tspan>")
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+#[allow(clippy::too_many_arguments)]
+fn note_layer<M: Molecule>(
+    svg: &mut String,
+    m: &M,
+    h: &Highlights,
+    visible: &[bool],
+    points: &[(f64, f64)],
+    labels: &[String],
+    label_widths: &[f64],
+    fs: f64,
+) {
+    let notes: Vec<_> = h
+        .atom_notes
+        .iter()
+        .filter(|(i, text)| *i < m.len() && visible[*i] && !text.is_empty())
+        .collect();
+    if notes.is_empty() {
+        return;
+    }
+    let note_size = fs * if h.note_scale.is_finite() && h.note_scale > 0.0 { h.note_scale } else { 0.6 };
+    write!(svg, "<g font-family=\"Arial, Helvetica, sans-serif\" font-size=\"{note_size:.2}\" fill=\"#5b6474\" text-anchor=\"middle\" dominant-baseline=\"central\">").unwrap();
+    for (i, text) in notes {
+        let i = *i;
+        let (x, y) = points[i];
+        // Bisect the widest gap between bonds; isolated atoms take the upper right.
+        let mut angles: Vec<f64> = m.atom_bonds()[i]
+            .iter()
+            .map(|b| b.target())
+            .filter(|&j| visible[j])
+            .map(|j| (points[j].1 - y).atan2(points[j].0 - x))
+            .filter(|a| a.is_finite())
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        let tau = std::f64::consts::TAU;
+        let angle = match angles.len() {
+            0 => -std::f64::consts::FRAC_PI_4,
+            1 => angles[0] + std::f64::consts::PI,
+            n => (0..n)
+                .map(|k| {
+                    let next = if k + 1 == n {
+                        angles[0] + tau
+                    } else {
+                        angles[k + 1]
+                    };
+                    (next - angles[k], angles[k])
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(gap, start)| start + gap / 2.0)
+                .unwrap(),
+        };
+        let d = (angle.cos(), angle.sin());
+        let half = text.chars().count() as f64 * note_size * 0.3;
+        let clearance = if labels[i].is_empty() {
+            fs * 0.45
+        } else {
+            (fs * label_widths[i] * 0.5).max(fs * 0.5)
+        };
+        let reach = clearance + half.max(note_size * 0.5) + note_size * 0.15;
+        write!(
+            svg,
+            r#"<text data-atom-note="{i}" x="{:.2}" y="{:.2}">{}</text>"#,
+            x + d.0 * reach,
+            y + d.1 * reach,
+            escape(text)
+        )
+        .unwrap();
+    }
+    svg.push_str("</g>");
 }
 fn line(svg: &mut String, a: (f64, f64), b: (f64, f64), extra: &str) {
     write!(
@@ -759,6 +1127,74 @@ mod tests {
     }
 
     #[test]
+    fn highlights_atoms_bonds_and_notes() {
+        let m = mol("CCO");
+        let plain = m.to_svg();
+        assert_eq!(
+            plain,
+            m.to_svg_with_highlights(&DrawOptions::default(), &Highlights::default())
+        );
+        let green = Rgb(0, 160, 80);
+        let h = Highlights {
+            atoms: vec![(0, green), (1, green), (2, Rgb(0, 0, 255))],
+            ..Default::default()
+        };
+        let svg = m.to_svg_with_highlights(&DrawOptions::default(), &h);
+        assert_eq!(svg.matches("data-highlight-atom=").count(), 3);
+        // Only the equal-coloured pair gets an implied bond band.
+        assert!(svg.contains("data-highlight-bond=\"0-1\""));
+        assert!(!svg.contains("data-highlight-bond=\"1-2\""));
+        assert!(svg.contains("#00a050") && svg.contains("#0000ff"));
+        // The layer is under the skeleton.
+        assert!(svg.find("data-highlights").unwrap() < svg.find("data-bond=").unwrap());
+
+        let none = Highlights {
+            bonds: Some(vec![]),
+            ..h.clone()
+        };
+        let svg = m.to_svg_with_highlights(&DrawOptions::default(), &none);
+        assert!(!svg.contains("data-highlight-bond="));
+        let explicit = Highlights {
+            atoms: vec![],
+            bonds: Some(vec![((2, 1), green), ((0, 2), green)]),
+            ..Default::default()
+        };
+        let svg = m.to_svg_with_highlights(&DrawOptions::default(), &explicit);
+        assert!(svg.contains("data-highlight-bond=\"1-2\""));
+        assert_eq!(
+            svg.matches("data-highlight-bond=").count(),
+            1,
+            "0-2 is not a bond"
+        );
+
+        // Folded hydrogens and out-of-range atoms are skipped, not panicking.
+        let hidden = Highlights {
+            atoms: vec![(5, green), (99, green)],
+            atom_notes: vec![(99, "x".into())],
+            ..Default::default()
+        };
+        assert_eq!(
+            m.to_svg_with_highlights(&DrawOptions::default(), &hidden),
+            plain
+        );
+    }
+
+    #[test]
+    fn atom_index_notes_are_escaped_and_finite() {
+        let m = mol("c1ccccc1O");
+        let h = Highlights::default().with_atom_indices(&m);
+        let svg = m.to_svg_with_highlights(&DrawOptions::default(), &h);
+        assert_eq!(svg.matches("data-atom-note=").count(), 7);
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
+        let h = Highlights {
+            atom_notes: vec![(0, "<R1&>".into())],
+            ..Default::default()
+        };
+        let svg = mol("C").to_svg_with_highlights(&DrawOptions::default(), &h);
+        assert!(svg.contains(">&lt;R1&amp;&gt;</text>"));
+    }
+
+    #[test]
     fn options_and_empty_viewport() {
         let o = DrawOptions {
             width: 0,
@@ -769,10 +1205,103 @@ mod tests {
             padding: f64::NAN,
             atom_colors: false,
             cleanup: false,
+            coordinates: None,
+            fold_stereo_hydrogens: false,
+            avoid_wedge_targets: Vec::new(),
         };
         let svg = mol("CCO").to_svg_with_options(&o);
         assert!(!svg.contains("NaN") && !svg.contains("inf"));
         assert!(svg.contains("viewBox=\"0 0 1 1\""));
         assert!(!svg.contains("#dc2626"));
     }
+    #[test]
+    fn supplied_coordinates_and_labels() {
+        let m = mol("*CC(=O)O");
+        let mut points = m.get_2d_coordinates();
+        for p in &mut points {
+            p.0 = -p.0;
+        }
+        let o = DrawOptions { coordinates: Some(points.clone()), ..Default::default() };
+        let h = Highlights { atom_labels: vec![(0, "R".into()), (1, "<C>".into())], ..Default::default() };
+        let (svg, drawn) = m.to_svg_with_positions(&o, &h);
+        assert!(svg.contains(">R</text>") && svg.contains("&lt;C&gt;") && !svg.contains(">*</text>"));
+        let h = Highlights { atom_labels: vec![(0, "R<sub>1</sub>".into())], ..Default::default() };
+        let svg = m.to_svg_with_highlights(&DrawOptions::default(), &h);
+        assert!(svg.contains("R<tspan baseline-shift=\"sub\" font-size=\"70%\">1</tspan>"));
+        // Mirrored input stays mirrored: atom 0 now lies right of atom 1.
+        assert!(drawn[0].0 > drawn[1].0);
+        // A wrong-length list falls back to the generated layout.
+        let bad = DrawOptions { coordinates: Some(vec![(0.0, 0.0)]), ..Default::default() };
+        assert_eq!(m.to_svg_with_options(&bad), m.to_svg());
+    }
+
+    #[test]
+    fn mirrored_coordinates_keep_configuration() {
+        let m = mol("C[C@H](N)O");
+        let mut points = m.get_2d_coordinates();
+        let plain = m.to_svg_with_positions(&DrawOptions::default(), &Highlights::default()).0;
+        for p in &mut points {
+            p.0 = -p.0;
+        }
+        let o = DrawOptions { coordinates: Some(points), ..Default::default() };
+        let mirrored = m.to_svg_with_options(&o);
+        // The same bond is wedged and its kind flips with the mirror, so the
+        // depicted configuration is unchanged.
+        let wedges = |s: &str| -> Vec<(String, String)> {
+            s.match_indices("<g data-stereo=\"")
+                .map(|(k, _)| {
+                    let rest = &s[k + 17..];
+                    let kind = rest[..rest.find('"').unwrap()].to_string();
+                    let target = rest.split("data-target=\"").nth(1).unwrap();
+                    (target[..target.find('"').unwrap()].to_string(), kind)
+                })
+                .collect()
+        };
+        let (a, b) = (wedges(&plain), wedges(&mirrored));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a[0].0, b[0].0);
+        assert_ne!(a[0].1, b[0].1);
+    }
+
+    #[test]
+    fn folded_stereo_hydrogens() {
+        // C12-like centre: two ring bonds and an exocyclic OH; C9-like ring
+        // fusion centre: three ring bonds. Only the first loses its hydrogen.
+        let m = mol("O[C@@H]1CC[C@H]2CCCC[C@@H]2C1");
+        let o = DrawOptions { fold_stereo_hydrogens: true, ..Default::default() };
+        let plain = m.to_svg();
+        let folded = m.to_svg_with_options(&o);
+        let hs = |s: &str| s.matches(">H</text>").count();
+        assert_eq!(hs(&plain), 3);
+        assert_eq!(hs(&folded), 2);
+        // Every stereocentre still carries a wedge.
+        assert_eq!(folded.matches("<g data-stereo=").count(), 3);
+        // The wedge on the carbinol centre now sits on the C-O bond.
+        assert!(folded.contains("data-center=\"1\" data-target=\"0\""));
+    }
+
+    #[test]
+    fn wedges_avoid_listed_targets() {
+        // Atom 1 is assigned; atom 3 is stereogenic but unassigned. Without
+        // guidance the wedge on 1 may end at 3; listing 3 moves it elsewhere.
+        let m = mol("C[C@H](N)C(O)CC");
+        let o = DrawOptions { avoid_wedge_targets: vec![3], ..Default::default() };
+        let svg = m.to_svg_with_options(&o);
+        assert_eq!(svg.matches("<g data-stereo=").count(), 1);
+        assert!(!svg.contains("data-center=\"1\" data-target=\"3\""));
+    }
+
+    #[test]
+    fn long_terminal_labels_run_away_from_the_bond() {
+        let m = mol("CC(=O)[O-]");
+        let h = Highlights { atom_labels: vec![(3, "OH/O<sup>-</sup>".into())], ..Default::default() };
+        let (svg, p) = m.to_svg_with_positions(&DrawOptions::default(), &h);
+        let k = svg.find("data-atom=\"3\" x=\"").unwrap() + 17;
+        let x: f64 = svg[k..k + svg[k..].find('"').unwrap()].parse().unwrap();
+        // The text centre moves away from the carbonyl carbon.
+        assert!((x - p[3].0).abs() > 5.0);
+        assert_eq!((x - p[3].0).signum(), (p[3].0 - p[1].0).signum());
+    }
+
 }

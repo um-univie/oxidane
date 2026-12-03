@@ -389,6 +389,7 @@ fn main() {
         stroke_width: 2.0,
         atom_colors: true,
         cleanup: false,
+        ..Default::default()
     };
     let styled_svg = aspirin.to_svg_with_options(&custom_options);
     assert!(styled_svg.contains("width=\"800\""));

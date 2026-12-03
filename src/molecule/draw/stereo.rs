@@ -155,10 +155,17 @@ pub(super) struct Wedge {
 }
 
 /// Signed tetrahedral volume in Cartesian coordinates (SVG's y axis is down).
-fn volume(p: &[Point], center: usize, neighbors: &[usize], target: usize) -> f64 {
+///
+/// A neighbour marked in `hidden` is not drawn, so it is read where a reader
+/// assumes an omitted hydrogen to be: at the centre. It keeps its place in the
+/// neighbour order, so the parity of the stored tag is unchanged.
+fn volume(p: &[Point], center: usize, neighbors: &[usize], target: usize, hidden: &[bool]) -> f64 {
     let mut v: Vec<[f64; 3]> = neighbors
         .iter()
         .map(|&i| {
+            if hidden.get(i).copied().unwrap_or(false) {
+                return [0.0; 3];
+            }
             [
                 p[i].0 - p[center].0,
                 p[center].1 - p[i].1,
@@ -180,12 +187,81 @@ fn volume(p: &[Point], center: usize, neighbors: &[usize], target: usize) -> f64
         + a[2] * (b[0] * c[1] - b[1] * c[0])
 }
 
+/// Bonds that lie on a cycle (the non-bridges), as `(min, max)` pairs, by an
+/// iterative low-link search.
+fn cyclic_bonds<M: Molecule>(m: &M) -> FxHashSet<(usize, usize)> {
+    let n = m.len();
+    let mut order = vec![usize::MAX; n];
+    let mut low = vec![0; n];
+    let mut bridges = FxHashSet::default();
+    let mut counter = 0;
+    for root in 0..n {
+        if order[root] != usize::MAX {
+            continue;
+        }
+        // (atom, parent, next neighbour position)
+        let mut stack = vec![(root, usize::MAX, 0usize)];
+        order[root] = counter;
+        low[root] = counter;
+        counter += 1;
+        while let Some(&mut (v, parent, ref mut k)) = stack.last_mut() {
+            if let Some(b) = m.atom_bonds()[v].get(*k) {
+                *k += 1;
+                let w = b.target();
+                if w == parent {
+                    continue;
+                }
+                if order[w] == usize::MAX {
+                    order[w] = counter;
+                    low[w] = counter;
+                    counter += 1;
+                    stack.push((w, v, 0));
+                } else {
+                    low[v] = low[v].min(order[w]);
+                }
+            } else {
+                stack.pop();
+                if parent != usize::MAX {
+                    low[parent] = low[parent].min(low[v]);
+                    if low[v] > order[parent] {
+                        bridges.insert((v.min(parent), v.max(parent)));
+                    }
+                }
+            }
+        }
+    }
+    let mut cyclic = FxHashSet::default();
+    for a in 0..n {
+        for b in &m.atom_bonds()[a] {
+            let key = (a.min(b.target()), a.max(b.target()));
+            if !bridges.contains(&key) {
+                cyclic.insert(key);
+            }
+        }
+    }
+    cyclic
+}
+
 pub(super) fn wedges<M: Molecule>(m: &M, p: &[Point]) -> Vec<Wedge> {
+    wedges_avoiding(m, p, &[], &[])
+}
+
+/// [`wedges`], never placing a wedge on a bond to an atom marked in `hidden`
+/// (a hydrogen folded into its centre), and preferring not to end one at an
+/// atom marked in `avoid`. Hidden atoms are read at their centre, so the
+/// configuration a wedge expresses matches what a reader sees.
+pub(super) fn wedges_avoiding<M: Molecule>(
+    m: &M,
+    p: &[Point],
+    hidden: &[bool],
+    avoid: &[bool],
+) -> Vec<Wedge> {
     let Some(classes) = m.chiral_classes() else {
         return vec![];
     };
     let mut used = FxHashSet::default();
     let mut result = vec![];
+    let ring_bonds = cyclic_bonds(m);
     for center in 0..m.len() {
         if !tetrahedral(classes[center]) {
             continue;
@@ -199,14 +275,29 @@ pub(super) fn wedges<M: Molecule>(m: &M, p: &[Point]) -> Vec<Wedge> {
             .iter()
             .filter(|b| {
                 b.bond_order() == BondOrder::Single
+                    && !hidden.get(b.target()).copied().unwrap_or(false)
                     && !used.contains(&(center.min(b.target()), center.max(b.target())))
             })
             .map(|b| b.target())
             .collect();
-        candidates.sort_by_key(|&i| (tetrahedral(classes[i]), m.atom_bonds()[i].len(), i));
+        // Prefer a bond that is not shared with another stereocentre, then one
+        // outside every ring, then the least substituted target (hydrogens not
+        // counted, since they are explicit atoms here), so wedges sit on
+        // exocyclic substituents such as angular methyls rather than ring bonds.
+        let heavy_degree = |i: usize| {
+            m.atom_bonds()[i]
+                .iter()
+                .filter(|b| m.atomic_numbers()[b.target()] != 1)
+                .count()
+        };
+        let ring_bond = |i: usize| ring_bonds.contains(&(center.min(i), center.max(i)));
+        let avoided = |i: usize| avoid.get(i).copied().unwrap_or(false);
+        candidates.sort_by_key(|&i| {
+            (tetrahedral(classes[i]) || avoided(i), ring_bond(i), heavy_degree(i), i)
+        });
         if let Some((target, v)) = candidates
             .into_iter()
-            .map(|i| (i, volume(p, center, &ns, i)))
+            .map(|i| (i, volume(p, center, &ns, i, hidden)))
             .find(|&(_, v)| v.abs() > 1e-5)
         {
             used.insert((center.min(target), center.max(target)));
@@ -224,6 +315,16 @@ pub(super) fn wedges<M: Molecule>(m: &M, p: &[Point]) -> Vec<Wedge> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn cyclic_bonds_are_the_non_bridges() {
+        let m = MolecularGraph::from_smiles_single("CC1CCC2CCCCC2C1O").unwrap();
+        let cyc = super::cyclic_bonds(&m);
+        // methyl-ring and ring-OH bonds are bridges; 11 ring bonds remain
+        // (hydrogen bonds are bridges too).
+        assert_eq!(cyc.len(), 11);
+        assert!(!cyc.contains(&(0, 1)));
+    }
     const CASES: &[&str] = &[
         "F/C=C/F",
         "F/C=C\\F",

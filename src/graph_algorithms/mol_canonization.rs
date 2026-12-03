@@ -1971,7 +1971,7 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
 /// side; the first single neighbor of `b` is on the same side iff the classes are
 /// equal (cis). The second neighbor on each carbon takes the opposite side. These
 /// sides are invariant under relabeling, so classes can be rebuilt from them.
-fn compute_cistrans_sides<T: Molecule>(
+pub(crate) fn compute_cistrans_sides<T: Molecule>(
     mol: &T,
 ) -> (FxHashMap<(usize, usize), bool>, Vec<(usize, usize)>) {
     let mut sides: FxHashMap<(usize, usize), bool> = FxHashMap::default();

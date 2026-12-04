@@ -293,6 +293,56 @@ Invalid SMARTS raises `ValueError`, whereas a valid pattern that does not match
 returns `False`. Dot-separated SMILES retain all components, including
 counterions.
 
+### Descriptors, graph indices and match mappings
+
+```python
+mol = Molecule("CCO")
+assert mol.molecular_formula() == "C2H6O"
+assert abs(mol.monoisotopic_mass() - 46.04186481295) < 1e-8
+assert mol.formal_charge() == 0
+assert mol.find_matches("OC") == [[2, 1]]
+assert mol.atomic_numbers()[:3] == [6, 6, 8]
+assert (1, 2, "-") in mol.bonds()
+
+benzene = Molecule("c1ccccc1")
+assert len(benzene.find_matches("c1ccccc1", uniquify=False)) == 12
+```
+
+`find_matches(query, uniquify=True, max_matches=1000)` accepts a string or
+compiled `Smarts`. Each returned list is indexed by **query atom**, and its
+values are molecule atom indices. In particular, the first entry identifies
+the query's root; the list is never sorted by molecule index. By default,
+mappings onto the same set of molecule atoms are deduplicated. Overlapping
+occurrences on different atom sets remain distinct. Set `uniquify=False`
+to keep symmetry-equivalent mappings for positional constraints. Which
+representative is returned when deduplicating is unspecified.
+
+Enumeration stops after `max_matches` accepted results; zero returns an empty
+list and negative values are rejected. This is a result limit, not a timeout.
+Stereo specified in the query is enforced, as with `contains`; reaction SMARTS
+is rejected. Invalid queries raise rather than returning an empty result.
+
+`atomic_numbers()`, `charges()` and `isotopes()` return copies of parallel
+atom arrays. Unlabelled isotopes are `None`. `bonds()` returns each stored
+bond once as `(begin, end, symbol)`, sorted by indices with `begin < end`.
+The symbols are `-`, `=`, `#`, `:`, `$`, `->`, `/` and `\`, retaining stored
+directional markers. These arrays and match mappings use the **same native
+Oxidane indices**, including hydrogens added during parsing and every
+disconnected component. `num_atoms()` includes those hydrogens;
+`num_heavy_atoms()` counts atomic numbers greater than one. The indices are
+not RDKit indices and may change after `canonize()`; obtain new mappings
+after canonization. A `Molecule3D` can use these methods through `to_graph()`.
+
+`molecular_formula()` uses Hill notation, preserves explicit isotope labels
+(for example `C[13C]H6O`), and omits charge; use `formal_charge()` separately.
+`monoisotopic_mass()` sums neutral atomic isotope masses, **without correcting
+for missing or added electrons**. It is not an ion m/z calculator. For
+example `[H+]` gives the hydrogen atom mass, not the proton mass.
+`molecular_weight()` uses standard atomic weights for unlabelled atoms and
+exact masses for labelled isotopes. Both mass methods return NaN when an
+isotope's mass is unavailable, and wildcard atoms contribute zero. Applications
+replacing another chemistry backend must account for these conventions.
+
 The bindings originated as the standalone package
 [`um-univie/molecules-py`](https://github.com/um-univie/molecules-py) (commit
 `0f1eaed5e592d00b131da387600146d733628262`, 2026-02-06, including its SDF/XYZ

@@ -1,11 +1,13 @@
 //! Migrated from um-univie/molecules-py, commit 0f1eaed5e592d00b131da387600146d733628262.
+mod inspection;
+
 use oxidane::atom::Atom;
 use oxidane::graph_algorithms::mol_canonization::{
     canonicalize_and_sort_smiles, canonize_mol, canonize_mol_inplace,
 };
 use oxidane::io::{
     CxSMARTSPattern, MOLParseError, SDFParseError, SMILESParseError, SMILESParser,
-    SmilesParseOptions, ToSMILES, parse_cxsmarts,
+    SMARTSMatcher, SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
 use oxidane::molecule::base::MoleculeCore;
 use oxidane::molecule::draw::Draw;
@@ -64,6 +66,34 @@ fn contains(graph: &MolecularGraph, query: &Bound<'_, PyAny>) -> PyResult<bool> 
     }
 }
 
+fn find_matches(
+    graph: &MolecularGraph,
+    query: &Bound<'_, PyAny>,
+    uniquify: bool,
+    max_matches: usize,
+    use_chirality: bool,
+) -> PyResult<Vec<Vec<usize>>> {
+    let search = |pattern: &CxSMARTSPattern| {
+        if pattern.is_reaction {
+            return Err(PyValueError::new_err(
+                "expected a molecular SMARTS, not a reaction",
+            ));
+        }
+        let matcher = SMARTSMatcher::new(pattern, graph);
+        let matcher = if use_chirality { matcher } else { matcher.ignoring_stereo() };
+        Ok(matcher.find_mappings(uniquify, max_matches))
+    };
+    if let Ok(pattern) = query.extract::<PyRef<'_, Smarts>>() {
+        search(&pattern.inner)
+    } else if let Ok(source) = query.extract::<String>() {
+        search(&parse_cxsmarts(&source).map_err(value_error)?)
+    } else {
+        Err(PyTypeError::new_err(
+            "query must be a SMARTS string or Smarts object",
+        ))
+    }
+}
+
 #[pyclass(module = "oxidane")]
 struct Smarts {
     inner: CxSMARTSPattern,
@@ -82,6 +112,21 @@ impl Smarts {
     fn __repr__(&self) -> String {
         format!("Smarts({:?})", self.source)
     }
+    fn __str__(&self) -> String {
+        self.source.clone()
+    }
+    /// The pattern as it was written.
+    #[getter]
+    fn smarts(&self) -> String {
+        self.source.clone()
+    }
+    fn num_atoms(&self) -> usize { self.inner.atoms.len() }
+    fn atom_properties(&self) -> Vec<inspection::AtomProperties> {
+        self.inner.atoms.iter().map(inspection::atom_properties).collect()
+    }
+    fn bonds(&self) -> Vec<(usize, usize, String)> {
+        self.inner.bonds.iter().map(|(a,b,e)| (*a,*b,inspection::bond_symbol(e).to_owned())).collect()
+    }
 }
 
 /// The original PyMolecule API, also exported as oxidane.Molecule.
@@ -92,6 +137,40 @@ struct PyMolecule {
 
 #[pymethods]
 impl PyMolecule {
+    /// Standard InChI import. Unsupported fixed-H/reconnected layers are refused.
+    #[staticmethod]
+    fn from_inchi(inchi: &str) -> PyResult<Self> {
+        if inchi.split('/').any(|s| s.starts_with('f') || s.starts_with('r')) {
+            return Err(PyValueError::new_err("fixed-H and reconnected InChI layers are not supported"));
+        }
+        let parts = MolecularGraph::from_inchi(inchi).map_err(value_error)?;
+        if parts.is_empty() { return Err(PyValueError::new_err("InChI must contain a molecule")); }
+        Ok(Self { inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()) })
+    }
+    /// Element symbols in atom order; ``*`` for a wildcard.
+    fn atomic_symbols(&self) -> Vec<String> {
+        (0..self.inner.len())
+            .map(|i| self.inner.get_atomic_symbol(i).unwrap_or("*").to_string())
+            .collect()
+    }
+    fn aromatic_atoms(&self) -> Vec<bool> {
+        (0..self.inner.len()).map(|i| self.inner.is_atom_aromatic(i)).collect()
+    }
+    fn coordinates_2d(&self) -> Vec<(f64, f64)> { self.inner.get_2d_coordinates() }
+    /// Symmetrized smallest-ring set used by native SMARTS ring predicates.
+    fn smallest_rings(&self) -> Vec<Vec<usize>> {
+        oxidane::molecule::topology::smallest_rings(&self.inner)
+    }
+    fn rotatable_bond_count(&self) -> usize {
+        oxidane::molecule::descriptors::MolecularDescriptors::rotatable_bond_count(&self.inner)
+    }
+    fn kekulized(&self) -> PyResult<Self> {
+        use oxidane::molecule::experimental::MoleculeExperimental;
+        let mut inner = self.inner.clone();
+        inner.kekulize().map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
     #[new]
     #[pyo3(signature = (smiles, *, check_valence=false))]
     fn new(smiles: &str, check_valence: bool) -> PyResult<Self> {
@@ -154,11 +233,110 @@ impl PyMolecule {
         contains(&self.inner, query)
     }
 
+    /// Query-ordered atom mappings, including symmetry when uniquify=False.
+    /// The result limit stops enumeration, but is not a time limit.
+    #[pyo3(signature = (query, *, uniquify=true, max_matches=1000, use_chirality=true))]
+    fn find_matches(
+        &self,
+        query: &Bound<'_, PyAny>,
+        uniquify: bool,
+        max_matches: usize,
+        use_chirality: bool,
+    ) -> PyResult<Vec<Vec<usize>>> {
+        find_matches(&self.inner, query, uniquify, max_matches, use_chirality)
+    }
+
+    /// Hill formula with explicit isotope labels, without a charge suffix.
+    /// Hill formula. ``charge=True`` appends the net charge as RDKit writes
+    /// it: ``C2H3O2-``, ``H4N+``, ``C6H5+2``.
+    #[pyo3(signature = (*, charge=false))]
+    fn molecular_formula(&self, charge: bool) -> String {
+        let mut formula = self.inner.molecular_formula().to_string();
+        let net: i64 = self.inner.charges().iter().map(|&q| q as i64).sum();
+        if charge && net != 0 {
+            formula.push(if net > 0 { '+' } else { '-' });
+            if net.abs() > 1 {
+                formula.push_str(&net.abs().to_string());
+            }
+        }
+        formula
+    }
+
+    /// Sum of neutral atomic isotope masses, without electron/ion correction.
+    /// Unavailable isotope masses give NaN, and wildcard atoms contribute zero.
+    /// For a charged species use :meth:`ion_mass`.
+    fn monoisotopic_mass(&self) -> f64 {
+        self.inner.monoisotopic_mass()
+    }
+
+    /// Standard atomic weights, using exact masses for explicitly labelled isotopes.
+    fn molecular_weight(&self) -> f64 {
+        oxidane::molecule::descriptors::MolecularDescriptors::molecular_weight(&self.inner)
+    }
+
+    fn formal_charge(&self) -> i32 {
+        // Widen before summing: a disconnected input may have many charged atoms.
+        self.inner
+            .charges()
+            .iter()
+            .map(|&charge| i32::from(charge))
+            .sum()
+    }
+
+    /// Number of stored atoms, including hydrogens added during parsing.
+    fn num_atoms(&self) -> usize {
+        self.inner.number_of_atoms()
+    }
+
+    fn num_heavy_atoms(&self) -> usize {
+        self.inner
+            .atomic_numbers()
+            .iter()
+            .filter(|&&z| z > 1)
+            .count()
+    }
+
+    /// Atomic numbers in molecule-index order, including stored hydrogens.
+    fn atomic_numbers(&self) -> Vec<u16> {
+        self.inner
+            .atomic_numbers()
+            .iter()
+            .map(|&z| u16::from(z))
+            .collect()
+    }
+
+    fn charges(&self) -> Vec<i8> {
+        self.inner.charges().to_vec()
+    }
+
+    /// Explicit isotope labels in molecule-index order; None means unlabelled.
+    fn isotopes(&self) -> Vec<Option<u16>> {
+        (0..self.inner.number_of_atoms())
+            .map(|i| self.inner.get_isotope(i))
+            .collect()
+    }
+
+    /// Each stored bond once, as (begin, end, symbol), with begin < end.
+    /// Symbols are -, =, #, :, $, ->, / and \\, preserving directional bonds.
+    fn bonds(&self) -> Vec<(usize, usize, String)> {
+        let mut bonds = Vec::new();
+        for (begin, neighbours) in self.inner.atom_bonds().iter().enumerate() {
+            for bond in neighbours {
+                if begin < bond.target() {
+                    bonds.push((begin, bond.target(), bond.bond_order().to_string()));
+                }
+            }
+        }
+        bonds.sort_unstable();
+        bonds
+    }
+
     /// Export a 2D SVG without importing IPython or displaying anything.
     #[pyo3(signature = (*, width=400, height=300))]
     fn to_svg(&self, py: Python<'_>, width: u32, height: u32) -> PyResult<String> {
         svg(py, self.inner.to_svg(), width, height)
     }
+
     /// Display immediately, including inside loops. Returns None.
     #[pyo3(signature = (*, width=400, height=300))]
     fn plot(&self, py: Python<'_>, width: u32, height: u32) -> PyResult<()> {

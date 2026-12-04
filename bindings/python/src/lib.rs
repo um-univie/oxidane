@@ -30,8 +30,13 @@ fn value_error(error: impl std::fmt::Debug) -> PyErr {
 /// Refuses a SMILES with an atom bonded past every valence its element has;
 /// see `oxidane::io::check_valences`.
 fn check_valence(smiles: &str) -> Result<(), SMILESParseError> {
+    check_valence_with(smiles, false)
+}
+
+fn check_valence_with(smiles: &str, ring_closure_after_branch: bool) -> Result<(), SMILESParseError> {
     let options = SmilesParseOptions {
         check_valence: true,
+        ring_closure_after_branch,
         ..Default::default()
     };
     SMILESParser::parse_smiles_with(smiles, options).map(|_| ())
@@ -171,14 +176,18 @@ impl PyMolecule {
         Ok(Self { inner })
     }
 
+    /// ``ring_closure_after_branch=True`` also reads a ring-closure label
+    /// written after a branch (``c(O)2``), as RDKit does; it closes on the
+    /// atom the branch hangs from. Off by default, as OpenSMILES requires.
     #[new]
-    #[pyo3(signature = (smiles, *, check_valence=false))]
-    fn new(smiles: &str, check_valence: bool) -> PyResult<Self> {
+    #[pyo3(signature = (smiles, *, check_valence=false, ring_closure_after_branch=false))]
+    fn new(smiles: &str, check_valence: bool, ring_closure_after_branch: bool) -> PyResult<Self> {
         if check_valence {
-            self::check_valence(smiles.trim()).map_err(value_error)?;
+            check_valence_with(smiles.trim(), ring_closure_after_branch).map_err(value_error)?;
         }
         // Keep every dot-separated component, including counterions.
-        let molecules = MolecularGraph::from_smiles(smiles.trim()).map_err(value_error)?;
+        let options = SmilesParseOptions { ring_closure_after_branch, ..Default::default() };
+        let molecules = MolecularGraph::from_smiles_with(smiles.trim(), options).map_err(value_error)?;
         if molecules.is_empty() {
             return Err(PyValueError::new_err("SMILES must contain a molecule"));
         }
@@ -267,6 +276,13 @@ impl PyMolecule {
     /// For a charged species use :meth:`ion_mass`.
     fn monoisotopic_mass(&self) -> f64 {
         self.inner.monoisotopic_mass()
+    }
+
+    /// Monoisotopic mass of the species as charged: :meth:`monoisotopic_mass`
+    /// less one electron mass per unit of net positive charge (plus one per
+    /// negative). Equal to :meth:`monoisotopic_mass` for a neutral molecule.
+    fn ion_mass(&self) -> f64 {
+        oxidane::molecule::mass_spec::ion_mass(&self.inner)
     }
 
     /// Standard atomic weights, using exact masses for explicitly labelled isotopes.

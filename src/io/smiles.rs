@@ -2543,6 +2543,13 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         bond.bond_order() == BondOrder::Double
                             && bond.target() != carbon
                             && !(is_cis_trans(classes[s]) && is_cis_trans(classes[bond.target()]))
+                            // A double bond in a small ring has no geometry
+                            // for a mark to give it, so marking beside one
+                            // specifies nothing. Counting it made a Kekulé
+                            // furan look as risky as the open-chain C=N next
+                            // to it, the C=N was taken, and its geometry
+                            // came back stated where the input left it open.
+                            && ring_size_through(s, bond.target()).is_none()
                     })
             };
 

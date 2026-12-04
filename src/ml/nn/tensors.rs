@@ -38,6 +38,9 @@ pub struct GraphTensors {
     /// `[graph_count, 1]`, how many atoms each molecule has, floored at one so
     /// that a mean never divides by zero.
     pub atom_counts: Tensor,
+    /// `[atom_count, 1]`, how many edges arrive at each atom -- what a mean or
+    /// a degree-normalised aggregation divides by.
+    pub in_degrees: Tensor,
     /// `[graph_count, global_width]`, or `None` when the batch carried no
     /// whole-molecule descriptors.
     pub global_features: Option<Tensor>,
@@ -120,6 +123,11 @@ impl GraphTensors {
             reverse_complete: present.iter().all(|&found| found),
             batch: Tensor::from_slice(batch.batch.as_slice(), batch.atom_count, device)?,
             atom_counts: Tensor::from_slice(&counts, (batch.graph_count, 1), device)?,
+            in_degrees: Tensor::from_slice(
+                &batch.in_degrees().iter().map(|&degree| degree as f32).collect::<Vec<_>>(),
+                (batch.atom_count, 1),
+                device,
+            )?,
             global_features: if batch.global_width == 0 || global_features.is_empty() {
                 None
             } else {

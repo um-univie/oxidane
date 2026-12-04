@@ -135,6 +135,52 @@ pub struct TrainConfig {
     /// One by default. Leave it there when several runs already share the
     /// machine, as `train_mpnn`'s splits and ensemble members do.
     pub shards: usize,
+    /// Keep an exponential moving average of the weights with this decay per
+    /// step, score validation with it, and leave it behind as the model.
+    ///
+    /// The weights at any one step are wherever the last minibatch pushed
+    /// them; their average over the last few hundred steps sits nearer the
+    /// middle of the basin those steps were circling, which is both a lower
+    /// validation loss and a model that moves less from one seed to the next.
+    /// `0.999` averages over roughly the last thousand steps. `None` keeps
+    /// the weights as trained.
+    pub average: Option<f64>,
+    /// The epoch the average in [`TrainConfig::average`] starts at; the
+    /// epochs before it are scored and kept with the trained weights alone.
+    ///
+    /// An average begun at the first step carries the initialisation and the
+    /// steep first epochs along with it for a while, and a validation set that
+    /// is choosing an epoch can pick one of those: on BACE, averaging from
+    /// the start kept the second epoch of one seed, at a test ROC-AUC of 0.71.
+    /// Zero starts at the first step.
+    pub average_from: usize,
+    /// Whether training draws a random featurization of each molecule every
+    /// epoch when the dataset holds several -- see
+    /// [`crate::ml::dataset::Dataset::add_view`]. Off, it trains on the first
+    /// alone, which is how to measure what drawing them buys. Scoring and
+    /// prediction average over all of them either way.
+    pub draw_views: bool,
+    /// What picks the epoch whose weights are kept, and what patience
+    /// counts -- see [`Selection`].
+    pub selection: Selection,
+}
+
+/// What [`Trainer::fit`] chooses the epoch to keep by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Selection {
+    /// The validation loss, whatever the objective.
+    Loss,
+    /// The validation ROC-AUC for a classifier, averaged over its tasks, and
+    /// the loss for anything else.
+    ///
+    /// A classifier's cross entropy and its ROC-AUC disagree early in a run:
+    /// predictions near the base rate score a low loss and rank nothing.
+    /// Choosing by the loss then keeps an underfit model now and then -- on one
+    /// of three seeds of BACE it kept the second epoch, at a test ROC-AUC of
+    /// 0.71 against 0.82 for the others. The ROC-AUC is the number the model is
+    /// reported by, so it is the one to choose with.
+    #[default]
+    Metric,
 }
 
 impl Default for TrainConfig {
@@ -150,6 +196,10 @@ impl Default for TrainConfig {
             schedule: Schedule::default(),
             seed: 0,
             shards: 1,
+            average: None,
+            average_from: 0,
+            draw_views: true,
+            selection: Selection::Metric,
         }
     }
 }
@@ -161,8 +211,11 @@ pub struct History {
     pub train_loss: Vec<f32>,
     /// Mean validation loss per epoch, empty if there was no validation set.
     pub valid_loss: Vec<f32>,
-    /// The epoch with the lowest validation loss, or the last one run if there
-    /// was no validation set.
+    /// Validation ROC-AUC per epoch, when [`Selection::Metric`] chose by it;
+    /// empty otherwise.
+    pub valid_metric: Vec<f32>,
+    /// The epoch chosen -- by [`TrainConfig::selection`] -- or the last one
+    /// run if there was no validation set.
     pub best_epoch: usize,
     /// That epoch's validation loss.
     pub best_loss: f32,
@@ -198,6 +251,9 @@ pub struct Trainer<'a> {
     /// Steps [`Trainer::step`] declined to take since the last [`Trainer::fit`]
     /// began. See [`History::skipped_steps`].
     skipped_steps: usize,
+    /// The averaged weights [`TrainConfig::average`] keeps, in
+    /// `variables` order, and how many steps have gone into them.
+    averaged: Option<(Vec<Tensor>, u64)>,
 }
 
 impl<'a> Trainer<'a> {
@@ -249,6 +305,7 @@ impl<'a> Trainer<'a> {
             bond_class_means: None,
             device: device.clone(),
             skipped_steps: 0,
+            averaged: None,
         })
     }
 
@@ -368,16 +425,30 @@ impl<'a> Trainer<'a> {
         };
         let mut since_improvement = 0;
         let mut best_weights: Option<Vec<Tensor>> = None;
+        let mut best_criterion = f32::INFINITY;
         self.skipped_steps = 0;
+        self.averaged = None;
 
         for epoch in 0..self.config.epochs {
+            if self.config.average.is_some() && epoch == self.config.average_from {
+                self.averaged = Some((self.snapshot()?, 0));
+            }
             let factor = self.config.schedule.factor_for(epoch, self.config.epochs);
             self.optimizer
                 .set_learning_rate(self.config.learning_rate * factor);
             let seed = self.config.seed.wrapping_add(epoch as u64 + 1);
             let mut total = 0.0;
             let mut batches = 0;
-            for batch in dataset.epoch_side(split, Side::Train, self.config.batch_size, seed) {
+            // A dataset with several conformers of a molecule hands out one at
+            // random each epoch -- see `Dataset::add_view`.
+            let epoch_batches =
+                dataset.epoch_side(split, Side::Train, self.config.batch_size, seed);
+            let epoch_batches = if dataset.max_views() > 1 && self.config.draw_views {
+                epoch_batches.with_drawn_views(seed)
+            } else {
+                epoch_batches
+            };
+            for batch in epoch_batches {
                 total += if self.config.shards > 1 && batch.indices.len() > 1 {
                     self.step_sharded(dataset, &batch)?
                 } else {
@@ -398,21 +469,50 @@ impl<'a> Trainer<'a> {
                 continue;
             }
 
+            // Scored with the averaged weights when there are any, and those
+            // are what is kept: the trained ones go back afterwards, since
+            // they are the ones training carries on from.
+            let live = match &self.averaged {
+                Some((averaged, _)) => {
+                    let live = self.snapshot()?;
+                    self.restore(&averaged.clone())?;
+                    Some(live)
+                }
+                None => None,
+            };
             // A validation split with no measured target in it measures
             // nothing: its loss of zero made the first epoch the best and
             // stopped training there. Train as if there were none.
             let (validation, observed) = self.evaluate_observed(dataset, split, Side::Valid)?;
             if observed == 0 {
+                if let Some(live) = live {
+                    self.restore(&live)?;
+                }
                 history.best_epoch = epoch;
                 on_epoch(&history);
                 continue;
             }
+            // Lower is better for both: the loss, or the ROC-AUC negated.
+            let criterion = match self.validation_auc(dataset, split)? {
+                Some(auc) => {
+                    history.valid_metric.push(auc);
+                    -auc
+                }
+                None => validation,
+            };
+            let improved = criterion < best_criterion;
+            if improved {
+                best_criterion = criterion;
+                best_weights = Some(self.snapshot()?);
+            }
+            if let Some(live) = live {
+                self.restore(&live)?;
+            }
             history.valid_loss.push(validation);
-            if validation < history.best_loss {
+            if improved {
                 history.best_loss = validation;
                 history.best_epoch = epoch;
                 since_improvement = 0;
-                best_weights = Some(self.snapshot()?);
             } else {
                 since_improvement += 1;
                 if self
@@ -430,11 +530,71 @@ impl<'a> Trainer<'a> {
 
         if let Some(weights) = best_weights {
             self.restore(&weights)?;
+        } else if let Some((averaged, _)) = &self.averaged {
+            // No validation set to choose with: the average at the end.
+            self.restore(&averaged.clone())?;
         }
         if history.valid_loss.is_empty() {
             history.best_loss = *history.train_loss.last().unwrap_or(&0.0);
         }
         Ok(history)
+    }
+
+    /// The validation ROC-AUC, averaged over the molecule-level tasks that
+    /// have both classes in the validation set -- or `None` when the epoch is
+    /// to be chosen by the loss instead: [`Selection::Loss`], an objective
+    /// that is not a classification, or no task the ROC-AUC can be taken of.
+    fn validation_auc(&self, dataset: &Dataset, split: &Split) -> Result<Option<f32>> {
+        if self.config.selection != Selection::Metric
+            || self.config.objective != Objective::Classification
+            || dataset.task_count() == 0
+        {
+            return Ok(None);
+        }
+        let predictions = self.predict(dataset, &split.valid)?;
+        let tasks = dataset.task_count();
+        let mut total = 0.0;
+        let mut counted = 0;
+        for task in 0..tasks {
+            let mut scores = Vec::new();
+            let mut labels = Vec::new();
+            for (row, &index) in split.valid.iter().enumerate() {
+                let (targets, mask) = dataset.targets(index);
+                if mask[task] {
+                    scores.push(predictions[row][task] as f64);
+                    labels.push(targets[task] as f64);
+                }
+            }
+            let auc = crate::ml::metrics::roc_auc(&scores, &labels);
+            if auc.is_finite() {
+                total += auc;
+                counted += 1;
+            }
+        }
+        Ok((counted > 0).then(|| (total / counted as f64) as f32))
+    }
+
+    /// Moves the averaged weights towards the current ones, after a step.
+    ///
+    /// The decay ramps up from zero over the first steps -- `(1 + t) / (10 +
+    /// t)` until that reaches the configured decay -- so the average is not
+    /// dominated by the random initialisation it started from.
+    fn update_average(&mut self) -> Result<()> {
+        let Some(decay) = self.config.average else {
+            return Ok(());
+        };
+        let Some((averaged, steps)) = &mut self.averaged else {
+            return Ok(());
+        };
+        *steps += 1;
+        let t = *steps as f64;
+        let decay = decay.min((1.0 + t) / (10.0 + t));
+        for (average, variable) in averaged.iter_mut().zip(&self.variables) {
+            *average = average
+                .affine(decay, 0.0)?
+                .add(&variable.as_detached_tensor().affine(1.0 - decay, 0.0)?)?;
+        }
+        Ok(())
     }
 
     /// A detached copy of every weight, for putting back later.
@@ -470,6 +630,7 @@ impl<'a> Trainer<'a> {
                 scale_gradients(&mut gradients, &self.variables, norm, limit)?;
             }
             self.optimizer.step(&gradients)?;
+            self.update_average()?;
         }
         loss.to_dtype(DType::F32)?.to_scalar::<f32>()
     }
@@ -486,7 +647,8 @@ impl<'a> Trainer<'a> {
         let shards: Vec<Batch> = batch
             .indices
             .chunks(size)
-            .map(|chunk| dataset.batch(chunk))
+            .zip(batch.views.chunks(size))
+            .map(|(chunk, views)| dataset.batch_views(chunk, views))
             .collect();
 
         // Threads of their own rather than rayon's: a caller running this
@@ -555,6 +717,7 @@ impl<'a> Trainer<'a> {
                 scale_gradients(&mut gradients, &self.variables, norm, limit)?;
             }
             self.optimizer.step(&gradients)?;
+            self.update_average()?;
         }
         Ok(total)
     }
@@ -573,15 +736,24 @@ impl<'a> Trainer<'a> {
         split: &Split,
         side: Side,
     ) -> Result<(f32, usize)> {
+        // Over every featurization of every molecule, when there are several:
+        // each counts as often as the most-viewed molecule's views, so a
+        // molecule is weighted the same however many conformers it has.
         let mut sums = [0.0f64; 3];
         let mut counts = [0usize; 3];
-        for batch in dataset.epoch_side(split, side, self.config.batch_size, 0) {
-            for (head, loss) in self.head_losses(&batch, false)?.into_iter().enumerate() {
-                if let Some((loss, count)) = loss
-                    && count > 0
-                {
-                    sums[head] += loss.to_dtype(DType::F64)?.to_scalar::<f64>()? * count as f64;
-                    counts[head] += count;
+        for view in 0..dataset.max_views() {
+            let batches = dataset
+                .epoch_side(split, side, self.config.batch_size, 0)
+                .with_view(view);
+            for batch in batches {
+                for (head, loss) in self.head_losses(&batch, false)?.into_iter().enumerate() {
+                    if let Some((loss, count)) = loss
+                        && count > 0
+                    {
+                        sums[head] +=
+                            loss.to_dtype(DType::F64)?.to_scalar::<f64>()? * count as f64;
+                        counts[head] += count;
+                    }
                 }
             }
         }
@@ -659,8 +831,67 @@ impl<'a> Trainer<'a> {
         select: impl Fn(&Predictions) -> Option<&Tensor>,
         rows_in: impl Fn(&GraphBatch) -> usize,
     ) -> Result<Vec<Vec<f32>>> {
+        // The mean over every featurization of a molecule when it has several:
+        // a prediction that does not hang on which conformer the embedder
+        // happened to produce.
+        let views = dataset.max_views();
+        if views > 1 {
+            let mut total: Vec<Vec<f32>> = Vec::new();
+            for view in 0..views {
+                let one = self.predict_view(dataset, indices, view, stats, class_means, &select, &rows_in)?;
+                if total.is_empty() {
+                    total = one;
+                } else {
+                    for (sum, row) in total.iter_mut().zip(one) {
+                        for (value, add) in sum.iter_mut().zip(row) {
+                            *value += add;
+                        }
+                    }
+                }
+            }
+            for row in &mut total {
+                for value in row.iter_mut() {
+                    *value /= views as f32;
+                }
+            }
+            return Ok(total);
+        }
+        self.predict_view(dataset, indices, 0, stats, class_means, &select, &rows_in)
+    }
+
+    /// [`Trainer::predict`] once per featurization: `[view][molecule][task]`,
+    /// for seeing how far a prediction moves between conformers of the same
+    /// molecule. [`Trainer::predict`] is the mean of these.
+    pub fn predict_views(&self, dataset: &Dataset, indices: &[usize]) -> Result<Vec<Vec<Vec<f32>>>> {
+        (0..dataset.max_views())
+            .map(|view| {
+                self.predict_view(
+                    dataset,
+                    indices,
+                    view,
+                    self.target_stats.as_ref(),
+                    None,
+                    &|predictions: &Predictions| predictions.graph.as_ref(),
+                    &|graph: &GraphBatch| graph.graph_count,
+                )
+            })
+            .collect()
+    }
+
+    /// [`Trainer::predict_level`] for featurization `view` of each molecule.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn predict_view(
+        &self,
+        dataset: &Dataset,
+        indices: &[usize],
+        view: usize,
+        stats: Option<&TargetStats>,
+        class_means: Option<(&ClassMeans, fn(&Batch) -> &[u32])>,
+        select: &impl Fn(&Predictions) -> Option<&Tensor>,
+        rows_in: &impl Fn(&GraphBatch) -> usize,
+    ) -> Result<Vec<Vec<f32>>> {
         let mut out = Vec::with_capacity(indices.len());
-        for batch in dataset.epoch_of(indices, self.config.batch_size, 0) {
+        for batch in dataset.epoch_of(indices, self.config.batch_size, 0).with_view(view) {
             let graph = self.upload(&batch)?;
             let predictions = self.model.forward(&graph, false)?;
             let Some(values) = select(&predictions) else {

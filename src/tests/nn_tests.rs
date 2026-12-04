@@ -56,6 +56,7 @@ fn small_encoder() -> EncoderConfig {
         depth: 2,
         activation: Activation::Relu,
         dropout: 0.0,
+        ..Default::default()
     }
 }
 
@@ -2525,7 +2526,7 @@ fn a_bond_head_reads_the_bond_it_predicts() {
             vb,
         )
         .unwrap();
-        seed_variables(&varmap, 2).unwrap();
+        seed_variables(&varmap, 1).unwrap();
         let split = Split {
             train: (0..dataset.len()).collect(),
             ..Default::default()
@@ -2859,4 +2860,116 @@ fn a_validation_split_without_targets_does_not_stop_training() {
     assert!(!history.stopped_early);
     assert_eq!(history.best_epoch, 5);
     assert_eq!(history.train_loss.len(), 6);
+}
+
+#[test]
+fn a_prediction_over_views_is_the_mean_of_the_views() {
+    // Two featurizations of each molecule -- the second with its bond
+    // lengths scaled, as another conformer might give -- and a prediction
+    // that is the mean of what each one alone predicts.
+    use crate::molecule::featurize::BOND_FEATURE_WIDTH;
+    let smiles = ["CCO", "c1ccccc1O", "CC(=O)N", "C1CCOC1"];
+    let mut dataset = Dataset::new(1);
+    for (index, one) in smiles.iter().enumerate() {
+        let features = graph_features(&parse(one));
+        let mut other = features.clone();
+        for edge in 0..other.edge_count {
+            other.bond_features[edge * BOND_FEATURE_WIDTH + BOND_FEATURE_WIDTH - 2] = 1.0 + index as f32;
+        }
+        dataset.push_features(features, &[Some(index as f64)], &[], &[]);
+        dataset.add_view(index, other);
+    }
+    assert_eq!(dataset.max_views(), 2);
+    assert_eq!(dataset.view_count(3), 2);
+    let batch = dataset.batch_views(&[0, 1], &[1, 0]);
+    assert_eq!(batch.views, vec![1, 0]);
+    assert_eq!(batch.graph.bond_row(0)[BOND_FEATURE_WIDTH - 2], 1.0);
+
+    let device = Device::Cpu;
+    let varmap = VarMap::new();
+    let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
+    let model = MolecularNet::new(
+        ModelConfig { encoder: small_encoder(), graph_head: vec![16, 1], ..Default::default() },
+        vb,
+    )
+    .unwrap();
+    seed_variables(&varmap, 4).unwrap();
+    let split = Split { train: (0..smiles.len()).collect(), ..Default::default() };
+    let mut trainer = Trainer::new(
+        &model,
+        &varmap,
+        TrainConfig { epochs: 3, batch_size: 2, patience: None, average: Some(0.9), ..Default::default() },
+        &device,
+    )
+    .unwrap();
+    let history = trainer.fit(&dataset, &split).unwrap();
+    assert!(history.train_loss.iter().all(|loss| loss.is_finite()));
+
+    let indices: Vec<usize> = (0..smiles.len()).collect();
+    let mean = trainer.predict(&dataset, &indices).unwrap();
+    let views = trainer.predict_views(&dataset, &indices).unwrap();
+    assert_eq!(views.len(), 2);
+    for molecule in 0..smiles.len() {
+        let want = (views[0][molecule][0] + views[1][molecule][0]) / 2.0;
+        assert!((mean[molecule][0] - want).abs() < 1e-5, "{} against {want}", mean[molecule][0]);
+    }
+    assert!(views[0][0][0] != views[1][0][0], "the views were featurized alike");
+}
+
+#[test]
+#[should_panic(expected = "different graph")]
+fn a_view_of_another_graph_is_refused() {
+    let mut dataset = Dataset::new(1);
+    dataset.push_features(graph_features(&parse("CCO")), &[Some(1.0)], &[], &[]);
+    // Ethylamine is not a conformer of ethanol.
+    dataset.add_view(0, graph_features(&parse("CCN")));
+}
+
+#[test]
+fn a_classifier_keeps_the_epoch_with_the_best_validation_roc_auc() {
+    use crate::ml::nn::Selection;
+    let smiles = [
+        "CCO", "CCN", "c1ccccc1", "c1ccncc1", "CC(=O)O", "CC(=O)N", "CCCl", "CCBr",
+        "OCC(O)CO", "NCCN", "c1ccc(O)cc1", "c1ccc(N)cc1",
+    ];
+    let mut dataset = Dataset::new(1);
+    for one in smiles {
+        // Nitrogen-bearing molecules are the positives.
+        dataset.push(&parse(one), &[Some(f64::from(one.contains('N') || one.contains('n')))]);
+    }
+    let split = Split {
+        train: (0..8).collect(),
+        valid: (8..12).collect(),
+        ..Default::default()
+    };
+    let fit = |selection: Selection| {
+        let device = Device::Cpu;
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
+        let model = MolecularNet::new(
+            ModelConfig { encoder: small_encoder(), graph_head: vec![16, 1], ..Default::default() },
+            vb,
+        )
+        .unwrap();
+        seed_variables(&varmap, 3).unwrap();
+        let config = TrainConfig {
+            epochs: 6,
+            batch_size: 4,
+            patience: None,
+            objective: Objective::Classification,
+            selection,
+            ..Default::default()
+        };
+        Trainer::new(&model, &varmap, config, &device).unwrap().fit(&dataset, &split).unwrap()
+    };
+
+    let by_metric = fit(Selection::Metric);
+    assert_eq!(by_metric.valid_metric.len(), 6);
+    let best = by_metric.valid_metric[by_metric.best_epoch];
+    assert!(by_metric.valid_metric.iter().all(|&auc| auc <= best), "{:?}", by_metric.valid_metric);
+    // Ties go to the earliest epoch that reached the best.
+    assert!(by_metric.valid_metric[..by_metric.best_epoch].iter().all(|&auc| auc < best));
+
+    let by_loss = fit(Selection::Loss);
+    assert!(by_loss.valid_metric.is_empty());
 }

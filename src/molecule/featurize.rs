@@ -49,7 +49,9 @@ use crate::vector::Vector3D;
 // donor column follows RDKit's typed definition (thiols in, water out).
 // Version 8 fills the chirality columns: a tetrahedral centre's hand relative
 // to its neighbours' ranks, where before every centre landed in "other".
-pub const FEATURE_SCHEMA_VERSION: u32 = 8;
+// Version 9 adds the conformer columns: an atom's through-space contacts and
+// distance from the centroid, and a bond's torsion.
+pub const FEATURE_SCHEMA_VERSION: u32 = 9;
 
 /// The elements that get a column of their own. Anything else shares the last.
 pub const FEATURED_ELEMENTS: [u8; 13] = [1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 34, 35, 53];
@@ -65,7 +67,9 @@ pub const ATOM_FEATURE_WIDTH: usize = FEATURED_ELEMENTS.len()
     + 1  // in a ring
     + 4  // chirality: none, clockwise, anticlockwise, other -- see tetrahedral_hands
     + 1  // mass
-    + 1; // mean local bond angle (radians; 0 without 3D geometry -- see graph_features_with_geometry)
+    + 1  // mean local bond angle (radians; 0 without 3D geometry -- see graph_features_with_geometry)
+    + 1  // heavy atoms within CONTACT_RADIUS and three or more bonds away (0 without geometry)
+    + 1; // distance from the heavy-atom centroid (angstroms; 0 without geometry)
 
 /// How many element classes an atom row distinguishes: the featured elements,
 /// and one more for everything else.
@@ -99,19 +103,29 @@ pub const ATOM_VALENCE_COLUMNS: std::ops::Range<usize> =
 /// already on. These are the columns [`crate::ml::normalize::FeatureStats`]
 /// standardises; the positions are part of the schema, so a column added here
 /// is a schema change like any other.
-pub const ATOM_CONTINUOUS_COLUMNS: [usize; 2] = [ATOM_FEATURE_WIDTH - 2, ATOM_FEATURE_WIDTH - 1]; // mass, mean local bond angle
+pub const ATOM_CONTINUOUS_COLUMNS: [usize; 4] = [
+    ATOM_FEATURE_WIDTH - 4, // mass
+    ATOM_FEATURE_WIDTH - 3, // mean local bond angle
+    ATOM_FEATURE_WIDTH - 2, // through-space contacts
+    ATOM_FEATURE_WIDTH - 1, // distance from the centroid
+];
 
 /// How many numbers describe one bond.
 pub const BOND_FEATURE_WIDTH: usize = 4  // order
     + 1  // conjugated
     + 1  // in a ring
     + 4  // double-bond geometry: none, cis, trans, given but unrankable -- see double_bond_geometry
-    + 1; // 3D distance (angstroms; 0 without geometry -- see graph_features_with_geometry)
+    + 1  // 3D distance (angstroms; 0 without geometry -- see graph_features_with_geometry)
+    + 1; // mean cosine of the torsions about the bond (0 without geometry -- see mean_torsion_cosine)
 
 /// Which bond columns hold a quantity rather than an indicator -- the 3D
 /// distance alone, standardised by [`crate::ml::normalize::BondFeatureStats`]
 /// the same way [`ATOM_CONTINUOUS_COLUMNS`] are.
-pub const BOND_CONTINUOUS_COLUMNS: [usize; 1] = [BOND_FEATURE_WIDTH - 1];
+pub const BOND_CONTINUOUS_COLUMNS: [usize; 2] = [BOND_FEATURE_WIDTH - 2, BOND_FEATURE_WIDTH - 1];
+
+/// How close two atoms three or more bonds apart have to be, in angstroms, to
+/// count as a through-space contact in an atom's row.
+pub const CONTACT_RADIUS: f64 = 4.5;
 
 /// How many orbitals an atom's bonding uses, as far as a graph can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,7 +413,7 @@ pub fn add_spatial_edges<M: MoleculeCore + ?Sized>(
                 features.edge_index.push(to as u32);
                 let start = features.bond_features.len();
                 features.bond_features.resize(start + BOND_FEATURE_WIDTH, 0.0);
-                features.bond_features[start + BOND_FEATURE_WIDTH - 1] = distance as f32;
+                features.bond_features[start + BOND_FEATURE_WIDTH - 2] = distance as f32;
             }
             features.edge_count += 2;
         }
@@ -439,15 +453,18 @@ fn build_graph_features<M: MoleculeCore + ?Sized>(
         .then(|| refined_ranks(molecule));
     let hands = tetrahedral_hands(molecule, ranks.as_deref());
 
+    let conformer = positions.map(|p| conformer_columns(molecule, p));
     let mut atom_features = vec![0.0f32; atoms.len() * ATOM_FEATURE_WIDTH];
     for (row, &atom) in atoms.iter().enumerate() {
         let angle = positions.map_or(0.0, |p| mean_local_angle(molecule, atom, p));
+        let shape = conformer.as_ref().map_or([0.0; 2], |columns| columns[atom]);
         let target = &mut atom_features[row * ATOM_FEATURE_WIDTH..(row + 1) * ATOM_FEATURE_WIDTH];
         write_atom_row(
             molecule,
             atom,
             cyclic_atoms.contains(atom),
             angle,
+            shape,
             hands[atom],
             target,
         );
@@ -468,6 +485,7 @@ fn build_graph_features<M: MoleculeCore + ?Sized>(
             bond_features.resize(start + BOND_FEATURE_WIDTH, 0.0);
             let in_ring = cyclic_bonds.contains(&(atom.min(target), atom.max(target)));
             let distance = positions.map_or(0.0, |p| p[atom].distance(&p[target]) as f32);
+            let torsion = positions.map_or(0.0, |p| mean_torsion_cosine(molecule, atom, target, p));
             let stereo = geometry
                 .get(&(atom.min(target), atom.max(target)))
                 .copied()
@@ -480,6 +498,7 @@ fn build_graph_features<M: MoleculeCore + ?Sized>(
                 in_ring,
                 stereo,
                 distance,
+                torsion,
                 &mut bond_features[start..start + BOND_FEATURE_WIDTH],
             );
         }
@@ -492,6 +511,95 @@ fn build_graph_features<M: MoleculeCore + ?Sized>(
         bond_features,
         edge_index,
         atoms,
+    }
+}
+
+/// Every atom's two conformer columns: how many heavy atoms three or more
+/// bonds away sit within [`CONTACT_RADIUS`] of it, and its distance from the
+/// centroid of the heavy atoms.
+///
+/// The bond lengths and angles follow from the graph; these do not. They
+/// change with how the molecule folds -- a chain laid out straight against
+/// one folded back on itself, a polar group buried against one on the
+/// surface -- which is what one conformer can say and another can contradict.
+fn conformer_columns<M: MoleculeCore + ?Sized>(
+    molecule: &M,
+    positions: &[Vector3D],
+) -> Vec<[f32; 2]> {
+    let count = molecule.len();
+    let heavy: Vec<usize> = (0..count)
+        .filter(|&atom| molecule.get_atomic_number(atom) > 1)
+        .collect();
+    if heavy.is_empty() {
+        return vec![[0.0; 2]; count];
+    }
+    let mut centroid = Vector3D::new(0.0, 0.0, 0.0);
+    for &atom in &heavy {
+        centroid += positions[atom];
+    }
+    let centroid = centroid * (1.0 / heavy.len() as f64);
+    let neighbours = |atom: usize| -> Vec<usize> {
+        molecule.get_atom_bonds(atom).unwrap_or_default().iter().map(|bond| bond.target()).collect()
+    };
+    (0..count)
+        .map(|atom| {
+            let near = neighbours(atom);
+            let mut close: Vec<usize> = near.iter().flat_map(|&other| neighbours(other)).collect();
+            close.extend(&near);
+            close.push(atom);
+            let contacts = heavy
+                .iter()
+                .filter(|&&other| {
+                    !close.contains(&other)
+                        && positions[atom].distance(&positions[other]) <= CONTACT_RADIUS
+                })
+                .count();
+            [contacts as f32, positions[atom].distance(&centroid) as f32]
+        })
+        .collect()
+}
+
+/// The mean cosine of the torsion angles about the bond from `first` to
+/// `second`, over every pair of heavy substituents one on each end -- `0.0`
+/// where either end has none. Near 1 for a bond holding its substituents
+/// eclipsed or cis, near -1 for one holding them anti; the side a bond is
+/// read from does not change it.
+fn mean_torsion_cosine<M: MoleculeCore + ?Sized>(
+    molecule: &M,
+    first: usize,
+    second: usize,
+    positions: &[Vector3D],
+) -> f32 {
+    let substituents = |atom: usize, other: usize| -> Vec<usize> {
+        molecule
+            .get_atom_bonds(atom)
+            .unwrap_or_default()
+            .iter()
+            .map(|bond| bond.target())
+            .filter(|&target| target != other && molecule.get_atomic_number(target) > 1)
+            .collect()
+    };
+    let (before, after) = (substituents(first, second), substituents(second, first));
+    let axis = positions[second] - positions[first];
+    let mut total = 0.0f64;
+    let mut counted = 0u32;
+    for &a in &before {
+        for &d in &after {
+            // The two substituent bonds projected onto the plane across the
+            // axis; the angle between the projections is the torsion.
+            let u = (positions[a] - positions[first]).cross(&axis);
+            let v = (positions[d] - positions[second]).cross(&axis);
+            let norms = u.length() * v.length();
+            if norms > 1e-12 {
+                total += u.dot(&v) / norms;
+                counted += 1;
+            }
+        }
+    }
+    if counted == 0 {
+        0.0
+    } else {
+        (total / counted as f64) as f32
     }
 }
 
@@ -593,6 +701,7 @@ fn write_atom_row<M: MoleculeCore + ?Sized>(
     atom: usize,
     in_ring: bool,
     mean_angle: f32,
+    shape: [f32; 2],
     chirality_slot: usize,
     row: &mut [f32],
 ) {
@@ -641,11 +750,16 @@ fn write_atom_row<M: MoleculeCore + ?Sized>(
     row[cursor] = atomic_number as f32 / 100.0;
     cursor += 1;
     row[cursor] = mean_angle;
+    cursor += 1;
+    row[cursor] = shape[0];
+    cursor += 1;
+    row[cursor] = shape[1];
 }
 
 /// Fills one directed bond's row. `distance` is the bond's 3D length in
 /// angstroms, or `0.0` when no geometry was given -- see
 /// [`graph_features_with_geometry`].
+#[allow(clippy::too_many_arguments)]
 fn write_bond_row<M: MoleculeCore + ?Sized>(
     molecule: &M,
     first: usize,
@@ -654,6 +768,7 @@ fn write_bond_row<M: MoleculeCore + ?Sized>(
     in_ring: bool,
     stereo_slot: usize,
     distance: f32,
+    torsion: f32,
     row: &mut [f32],
 ) {
     let mut cursor = 0usize;
@@ -670,6 +785,8 @@ fn write_bond_row<M: MoleculeCore + ?Sized>(
     cursor += 1;
     one_hot(row, &mut cursor, 4, stereo_slot);
     row[cursor] = distance;
+    cursor += 1;
+    row[cursor] = torsion;
 }
 
 /// The stereo column of every double bond whose geometry the molecule states,

@@ -1006,8 +1006,8 @@ fn bond_target_scaling_pools_every_labelled_bond_across_every_molecule() {
 #[test]
 fn geometry_free_features_leave_the_new_columns_at_zero() {
     let features = graph_features(&parse("CCO"));
-    let angle_column = ATOM_FEATURE_WIDTH - 1;
-    let distance_column = BOND_FEATURE_WIDTH - 1;
+    let angle_column = ATOM_FEATURE_WIDTH - 3;
+    let distance_column = BOND_FEATURE_WIDTH - 2;
     for row in 0..features.atom_count {
         assert_eq!(features.atom_row(row)[angle_column], 0.0, "atom row {row}");
     }
@@ -1017,12 +1017,56 @@ fn geometry_free_features_leave_the_new_columns_at_zero() {
 }
 
 #[test]
+fn the_conformer_columns_follow_the_torsion_and_the_centroid() {
+    let molecule = parse("CCCC");
+    let carbons: Vec<usize> = (0..molecule.len())
+        .filter(|&atom| molecule.get_atomic_number(atom) == 6)
+        .collect();
+    let [a, b, c, d] = carbons[..] else {
+        panic!("butane has four carbons");
+    };
+    let positions = molecule.embed_3d().unwrap().positions;
+    let features = graph_features_with_geometry(&molecule, &positions);
+
+    // The torsion about the middle bond, taken the textbook way: the only
+    // pair of heavy substituents across it is the two end carbons.
+    let b1 = positions[b] - positions[a];
+    let b2 = positions[c] - positions[b];
+    let b3 = positions[d] - positions[c];
+    let n1 = b1.cross(&b2);
+    let n2 = b2.cross(&b3);
+    let expected = n1.dot(&n2) / (n1.length() * n2.length());
+    let torsion_column = BOND_FEATURE_WIDTH - 1;
+    let middle = (0..features.edge_count)
+        .find(|&edge| features.edge(edge) == (b, c))
+        .unwrap();
+    let stored = features.bond_row(middle)[torsion_column];
+    assert!((stored as f64 - expected).abs() < 1e-4, "{stored} != {expected}");
+    // A terminal bond has no heavy substituent on one end.
+    let terminal = (0..features.edge_count)
+        .find(|&edge| features.edge(edge) == (a, b))
+        .unwrap();
+    assert_eq!(features.bond_row(terminal)[torsion_column], 0.0);
+
+    let mut centroid = positions[a] + positions[b] + positions[c] + positions[d];
+    centroid *= 0.25;
+    let distance_column = ATOM_FEATURE_WIDTH - 1;
+    let stored = features.atom_row(a)[distance_column];
+    let expected = positions[a].distance(&centroid);
+    assert!((stored as f64 - expected).abs() < 1e-4, "{stored} != {expected}");
+    // The end carbons are three bonds apart and within a few angstroms.
+    let contacts_column = ATOM_FEATURE_WIDTH - 2;
+    assert_eq!(features.atom_row(a)[contacts_column], 1.0);
+    assert_eq!(features.atom_row(b)[contacts_column], 0.0);
+}
+
+#[test]
 fn geometry_features_carry_the_embedded_bond_length_and_a_real_angle() {
     let molecule = parse("CCO");
     let embedded = molecule.embed_3d().unwrap();
     let features = graph_features_with_geometry(&molecule, &embedded.positions);
-    let distance_column = BOND_FEATURE_WIDTH - 1;
-    let angle_column = ATOM_FEATURE_WIDTH - 1;
+    let distance_column = BOND_FEATURE_WIDTH - 2;
+    let angle_column = ATOM_FEATURE_WIDTH - 3;
 
     // Every bond's stored length is the actual distance between its two
     // embedded endpoints -- a wrong column offset would show up here.
@@ -1067,7 +1111,7 @@ fn bond_feature_scaling_centres_the_distance_column_and_leaves_indicators_alone(
     for (edge, (before, after)) in batch
         .bond_features
         .as_chunks::<BOND_FEATURE_WIDTH>().0.iter()
-        .zip(scaled.chunks_exact(BOND_FEATURE_WIDTH))
+        .zip(scaled.as_chunks::<BOND_FEATURE_WIDTH>().0)
         .enumerate()
     {
         for column in 0..BOND_FEATURE_WIDTH {
@@ -1220,7 +1264,7 @@ fn a_token_batch_of_nothing_still_has_a_step() {
 /// the atoms in ascending order and only bonds that carry one.
 fn stereo_bonds(smiles: &str) -> Vec<(usize, usize, usize)> {
     let features = graph_features(&parse(smiles));
-    let stereo = BOND_FEATURE_WIDTH - 5..BOND_FEATURE_WIDTH - 1;
+    let stereo = BOND_FEATURE_WIDTH - 6..BOND_FEATURE_WIDTH - 2;
     let mut found: Vec<(usize, usize, usize)> = (0..features.edge_count)
         .filter_map(|edge| {
             let (a, b) = features.edge(edge);
@@ -1289,7 +1333,7 @@ fn centre_hand(smiles: &str) -> usize {
     use crate::molecule::chirality::ChiralClass;
     let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
     let features = graph_features(&molecule);
-    let start = ATOM_FEATURE_WIDTH - 2 - 4;
+    let start = ATOM_FEATURE_WIDTH - 4 - 4;
     let centre = (0..molecule.len())
         .find(|&atom| matches!(molecule.get_chiral_class(atom), ChiralClass::TH(_)))
         .unwrap_or_else(|| panic!("{smiles} has no tetrahedral centre"));
@@ -1427,7 +1471,7 @@ fn a_spatial_edge_joins_atoms_the_conformer_folds_together() {
         assert!(row[..4].iter().all(|&value| value == 0.0), "a spatial edge has no bond order");
         let (a, b) = features.edge(edge);
         let want = positions[a].distance(&positions[b]) as f32;
-        assert!((row[BOND_FEATURE_WIDTH - 1] - want).abs() < 1e-5);
+        assert!((row[BOND_FEATURE_WIDTH - 2] - want).abs() < 1e-5);
     }
     // And it reaches the batch with its reverse, as a bond does.
     let batch = GraphBatch::collate(&[features]);

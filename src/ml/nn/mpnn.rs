@@ -37,6 +37,48 @@ pub struct EncoderConfig {
     pub activation: Activation,
     /// Applied after every round, and after the final atom projection.
     pub dropout: f32,
+    /// How the messages arriving at an atom are combined -- see
+    /// [`Aggregation`].
+    pub aggregation: Aggregation,
+}
+
+/// How the messages arriving at an atom are combined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Aggregation {
+    /// Added up, as Chemprop does. The sum can tell three neighbours from
+    /// two, which a mean cannot, but its size grows with the degree: a model
+    /// trained on molecules whose atoms have up to four neighbours meets a
+    /// larger sum on anything with more -- a graph with through-space edges,
+    /// a hypervalent centre -- and has to extrapolate.
+    #[default]
+    Sum,
+    /// Divided by how many messages arrived: bounded whatever the degree,
+    /// blind to the degree itself, which the atom features carry anyway.
+    Mean,
+    /// Divided by the square root of how many arrived, between the two: the
+    /// size grows with the degree, but slowly.
+    Normalized,
+}
+
+impl Aggregation {
+    /// What to multiply a sum over `count` messages by, per row; `None` for
+    /// [`Aggregation::Sum`], which needs nothing.
+    fn scale(self, count: &Tensor) -> Result<Option<Tensor>> {
+        let floored = count.maximum(1.0)?;
+        Ok(match self {
+            Aggregation::Sum => None,
+            Aggregation::Mean => Some(floored.recip()?),
+            Aggregation::Normalized => Some(floored.sqrt()?.recip()?),
+        })
+    }
+
+    /// `summed` scaled for `count` messages, row by row.
+    fn apply(self, summed: Tensor, count: &Tensor) -> Result<Tensor> {
+        match self.scale(count)? {
+            Some(scale) => summed.broadcast_mul(&scale.to_dtype(summed.dtype())?),
+            None => Ok(summed),
+        }
+    }
 }
 
 impl Default for EncoderConfig {
@@ -46,6 +88,7 @@ impl Default for EncoderConfig {
             depth: 3,
             activation: Activation::Relu,
             dropout: 0.0,
+            aggregation: Aggregation::Sum,
         }
     }
 }
@@ -142,7 +185,11 @@ impl DMpnn {
             (zeros, None)
         } else {
             let messages = self.pass_messages(graph, train)?;
-            (graph.scatter_to_atoms(&messages)?, Some(messages))
+            let arrived = self
+                .config
+                .aggregation
+                .apply(graph.scatter_to_atoms(&messages)?, &graph.in_degrees)?;
+            (arrived, Some(messages))
         };
 
         let atoms = Tensor::cat(&[&graph.atom_features, &arrived], 1)?;
@@ -164,6 +211,10 @@ impl DMpnn {
             .activation
             .apply(&self.input.forward(&initial)?)?;
 
+        // An edge out of `v` carries what arrived at `v` from every neighbour
+        // but the one it points at: one fewer message than `v`'s degree.
+        let carried_count = graph.gather_sources(&graph.in_degrees.affine(1.0, -1.0)?)?;
+
         let mut messages = initial.clone();
         for _ in 0..self.config.depth {
             // Everything that arrived at each atom...
@@ -182,7 +233,10 @@ impl DMpnn {
             } else {
                 returning.broadcast_mul(&graph.reverse_mask)?
             };
-            let carried = incoming.sub(&returning)?;
+            let carried = self
+                .config
+                .aggregation
+                .apply(incoming.sub(&returning)?, &carried_count)?;
 
             let updated = initial.add(&self.hidden.forward(&carried)?)?;
             messages = self.config.activation.apply(&updated)?;
@@ -268,7 +322,9 @@ impl Gine {
                 let bonds = self.bonds[round].forward(&graph.bond_features)?;
                 let neighbours = graph.gather_sources(&atoms)?.add(&bonds)?;
                 let messages = self.config.activation.apply(&neighbours)?;
-                graph.scatter_to_atoms(&messages)?
+                self.config
+                    .aggregation
+                    .apply(graph.scatter_to_atoms(&messages)?, &graph.in_degrees)?
             };
 
             // `(1 + eps) * h + arrived`, with eps a scalar this round learned.

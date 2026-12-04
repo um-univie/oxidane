@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "oxidane"
-version = "0.4.0"
+version = "0.4.1"
 description = "Fast cheminformatics in Rust: canonical SMILES, tautomers, parent compounds, SMARTS, common cores, isomer generation and SVG depiction"
 readme = { content-type = "text/markdown", text = """
 # Oxidane

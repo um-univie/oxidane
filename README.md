@@ -27,7 +27,7 @@ simple and wheels portable. Its name is the IUPAC name for water.
 
 ```toml
 [dependencies]
-oxidane = "0.3"
+oxidane = "0.4"
 ```
 
 Neural-network support is gated behind the optional `ml` feature and is only

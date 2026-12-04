@@ -5,32 +5,86 @@ build-backend = "maturin"
 [project]
 name = "oxidane"
 version = "0.4.0"
-description = "Python bindings for the Oxidane cheminformatics library"
+description = "Fast cheminformatics in Rust: canonical SMILES, tautomers, parent compounds, SMARTS, common cores, isomer generation and SVG depiction"
 readme = { content-type = "text/markdown", text = """
 # Oxidane
 
-Python bindings for [Oxidane](https://github.com/um-univie/oxidane), a
-cheminformatics library in pure Rust: molecules, SMARTS queries, reaction
-transformations, SVG display in Jupyter, and multithreaded canonical SMILES,
-tautomer keys and canonical tautomers.
+Oxidane is a cheminformatics library written in Rust, and this package is its
+Python interface. It reads and writes SMILES and SMARTS, normalizes compound
+records at the scale of millions, finds common substructures, enumerates
+isomers and draws molecules, with no dependency beyond Python 3.9.
 
 ```sh
-pip install oxidane              # or: uv pip install oxidane
-pip install "oxidane[notebook]"  # adds IPython for Jupyter display
+pip install oxidane                # or: uv pip install oxidane
+pip install "oxidane[notebook]"    # adds IPython for inline drawings in Jupyter
 ```
 
 ```python
 import oxidane as ox
-ox.canonical_tautomer("Oc1ccccn1")   # 'O=c1[nH]cccc1'
-ox.Molecule("CCO").plot()            # inline SVG in a notebook
+
+# Batch functions take a list or a pandas column and use every core.
+ox.canonical_smiles(["OCC", "C(O)C"])            # ['OCC', 'OCC']
+ox.canonical_tautomer("Oc1ccccn1")               # 'O=c1[nH]cccc1'
+ox.parent_compound("CC(=O)O[Na]")                # 'OC(=O)C'
+
+# Molecules, queries and masses.
+mol = ox.Molecule("CC(=O)Nc1ccc(O)cc1")          # paracetamol
+mol.contains("c1ccccc1O")                        # True
+mol.find_matches("[CX3](=O)[NX3]")               # [[1, 2, 3]]
+ox.Molecule("C[NH3+]").ion_mass()                # 32.0495 (one electron removed)
+
+# The largest substructure shared by a series, as a reusable SMARTS.
+series = [ox.Molecule(s) for s in ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"]]
+ox.find_common_core(series, bonds="aromatic_as_single").smarts
+
+# Every constitutional isomer of a formula (a port of surge 2.0).
+ox.count_isomers("C6H6")                         # 217
+ox.generate_isomers("C4H6", limit=3)             # ['C=C=CC', 'C=CC=C', 'C#CCC']
+
+svg = mol.to_svg(highlight_atoms=[1, 2, 3])     # the amide highlighted
+mol.plot()                                       # inline in a notebook
 ```
 
-The `oxidane-normalize` command appends canonical SMILES, tautomer key and
-canonical tautomer columns to a CSV, TSV or SMILES file on every core.
-Wheels are abi3 (one per platform for every Python from 3.9 on) for Linux
-x86-64/ARM64 (glibc and musl), macOS Intel and Apple silicon, and Windows
-x64/ARM64. Documentation and examples are in `bindings/python` in the
-source repository.
+## What it covers
+
+- **Normalization:** canonical SMILES, tautomer keys that group tautomers,
+  canonical tautomers and parent compounds (salts, metal salts and charged
+  forms reduced to the neutral parent), over lists, pandas columns or whole
+  files. Unreadable records are kept, returned as `None` or raised, as you
+  choose.
+- **Files:** `process_file` and the `oxidane-normalize` command append
+  normalized columns to CSV, TSV and SMILES files, gzipped or not.
+- **Queries:** SMARTS and CxSMARTS matching with atom mappings, and SMARTS
+  written from a molecule or a common core.
+- **Common substructures:** maximum common edge and induced subgraphs and
+  common cores of whole series, with chemist's options such as complete
+  rings only and a time budget.
+- **Graph editing and stereo:** add and remove bonds and hydrogens, extract
+  subgraphs, list stereocentres with CIP labels and set or clear
+  configurations.
+- **Masses:** molecular formulas, monoisotopic and average masses, and ion
+  masses that account for the electrons of charged species.
+- **Isomer generation:** a port of the surge 2.0 structure generator that
+  gives the same molecules in the same order as the C program, on one thread
+  or many.
+- **Depiction:** SVG drawings with atom and bond highlights, notes and labels,
+  shown inline in Jupyter, for molecules, SMARTS queries and reactions.
+
+## Details
+
+Wheels are abi3, one per platform for every CPython from 3.9 on, for Linux
+x86-64 and ARM64 (glibc and musl), macOS (Intel and Apple silicon) and
+Windows (x64 and ARM64). Results do not depend on the number of threads.
+
+The [Python cookbook](https://github.com/um-univie/oxidane/blob/main/bindings/python/COOKBOOK.md)
+has tested recipes for each area, and the
+[bindings README](https://github.com/um-univie/oxidane/blob/main/bindings/python/README.md)
+documents every function. The Rust crate is on
+[crates.io](https://crates.io/crates/oxidane).
+
+Oxidane is MIT licensed. The isomer generator is a translation of surge and,
+like surge, is under the Apache License 2.0. Please cite B. D. McKay,
+M. A. Yirik and C. Steinbeck, *J. Cheminform.* 14, 24 (2022) when you use it.
 """ }
 requires-python = ">=3.9"
 # oxidane is MIT; its isomer generator (a port of surge, built by default)
@@ -38,7 +92,7 @@ requires-python = ">=3.9"
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Manuel Uhlir" }]
-keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule"]
+keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule", "mcs", "isomers", "mass-spectrometry"]
 classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",

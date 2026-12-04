@@ -6,6 +6,9 @@ millions of molecules, and provides molecule objects, SMARTS queries,
 reactions and SVG rendering in Jupyter. The only requirement is Python 3.9 or
 later.
 
+[COOKBOOK.md](COOKBOOK.md) has tested recipes for common tasks and the
+practices that keep results reproducible.
+
 ## Installation
 
 Prebuilt wheels are published on PyPI for Linux x86-64 and ARM64 (glibc and

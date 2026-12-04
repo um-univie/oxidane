@@ -430,6 +430,13 @@ impl PyMolecule {
         let core = CommonCore { reference_atoms: heavy, reference_bonds, timed_out: false, observed_orders };
         Ok(core.smarts(&self.inner, &options))
     }
+    /// Export a query whose atom order equals this graph's atom order.
+    /// Includes explicit H and stereo; drop_stereo=True omits stereo predicates.
+    #[pyo3(signature = (*, drop_stereo=false))]
+    fn to_smarts(&self, drop_stereo: bool) -> PyResult<String> {
+        self.inner.to_smarts(drop_stereo)
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
     fn canonize_mol(&self) -> Self {
         Self {
             inner: canonize_mol(&self.inner),

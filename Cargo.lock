@@ -119,9 +119,9 @@ dependencies = [
 
 [[package]]
 name = "canonaut"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2925f0cc7fe7a2b0a1c42aa4720e294abf6d303f265a0dee72c37ba4734a9db"
+checksum = "d7cdbab6286b647e85676816fec1e558d588c539d64e60eb8a944bc0a955331c"
 dependencies = [
  "cc",
  "rand 0.9.5",

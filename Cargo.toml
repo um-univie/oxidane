@@ -3,7 +3,7 @@ name = "oxidane"
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 description = "Cheminformatics in pure Rust: SMILES, SMARTS, SDF, stereochemistry, canonical SMILES and tautomer keys, substructure and maximum common subgraph search, reactions, fingerprints, descriptors, 3D embedding and the MMFF94 and UFF force fields"
 documentation = "https://docs.rs/oxidane"
 repository = "https://github.com/um-univie/oxidane"
@@ -38,6 +38,9 @@ default = []
 # tensor library. candle's default feature set is pure Rust on the CPU, so
 # enabling it pulls in no BLAS, CUDA or Metal unless the dependent asks.
 ml = ["dep:candle-core", "dep:candle-nn"]
+# Constitutional isomer generation from a formula: a port of surge 2.0.
+# Unlike the rest of the crate, src/surge/ is under the Apache License 2.0.
+surge = []
 
 [dependencies]
 candle-core = { version = "0.11", optional = true }
@@ -88,3 +91,7 @@ required-features = ["ml"]
 [[example]]
 name = "pretrain_supervised"
 required-features = ["ml"]
+
+[[bin]]
+name = "surge"
+required-features = ["surge"]

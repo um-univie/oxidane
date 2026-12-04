@@ -44,6 +44,9 @@ use crate::molecule::featurize::{
 #[derive(Debug, Clone, Default)]
 pub struct Dataset {
     features: Vec<GraphFeatures>,
+    /// Further featurizations of a molecule beside `features` -- the same
+    /// graph read off other conformers. See [`Dataset::add_view`].
+    views: Vec<Vec<GraphFeatures>>,
     globals: Vec<f32>,
     global_width: usize,
     targets: Vec<f32>,
@@ -332,10 +335,68 @@ impl Dataset {
         &self.bond_class[self.bond_row_offsets[index]..self.bond_row_offsets[index + 1]]
     }
 
+    /// Adds another featurization of molecule `index`: the same graph with
+    /// different 3D columns, read off another conformer.
+    ///
+    /// A 3D feature is a property of the conformer an embedder happened to
+    /// produce, and a model trained on one conformer per molecule learns that
+    /// conformer as much as the molecule -- a second embedding of the same
+    /// structure can move its prediction. With views,
+    /// [`crate::ml::nn::Trainer`] draws one at random for each molecule every
+    /// epoch, and scores and predicts with the mean over all of them, so what
+    /// it learns is what the conformers share.
+    ///
+    /// # Panics
+    ///
+    /// If the view is not the same graph: the same rows and the same edges in
+    /// the same order. Only the numbers on them may differ.
+    pub fn add_view(&mut self, index: usize, view: GraphFeatures) {
+        let base = &self.features[index];
+        assert!(
+            base.atom_count == view.atom_count
+                && base.edge_count == view.edge_count
+                && base.edge_index == view.edge_index
+                && base.atoms == view.atoms,
+            "a view of molecule {index} is a different graph"
+        );
+        if self.views.len() < self.features.len() {
+            self.views.resize_with(self.features.len(), Vec::new);
+        }
+        self.views[index].push(view);
+    }
+
+    /// How many featurizations molecule `index` has: one, and one more for
+    /// each [`Dataset::add_view`].
+    pub fn view_count(&self, index: usize) -> usize {
+        1 + self.views.get(index).map_or(0, Vec::len)
+    }
+
+    /// The most featurizations any molecule has.
+    pub fn max_views(&self) -> usize {
+        1 + self.views.iter().map(Vec::len).max().unwrap_or(0)
+    }
+
+    /// Featurization `view` of molecule `index`, counting round its own views
+    /// so that every view number names one.
+    pub fn view(&self, index: usize, view: usize) -> &GraphFeatures {
+        match view % self.view_count(index) {
+            0 => &self.features[index],
+            other => &self.views[index][other - 1],
+        }
+    }
+
     /// The molecules named by `indices`, collated into one batch.
     pub fn batch(&self, indices: &[usize]) -> Batch {
-        let mut graph =
-            GraphBatch::collate_iter(indices.iter().map(|&index| &self.features[index]));
+        self.batch_views(indices, &vec![0; indices.len()])
+    }
+
+    /// [`Dataset::batch`] with featurization `views[i]` of molecule
+    /// `indices[i]` -- see [`Dataset::view`].
+    pub fn batch_views(&self, indices: &[usize], views: &[usize]) -> Batch {
+        debug_assert_eq!(indices.len(), views.len());
+        let mut graph = GraphBatch::collate_iter(
+            indices.iter().zip(views).map(|(&index, &view)| self.view(index, view)),
+        );
         if self.global_width > 0 {
             graph.global_width = self.global_width;
             graph.global_features = Vec::with_capacity(indices.len() * self.global_width);
@@ -378,6 +439,7 @@ impl Dataset {
             bond_task_count: self.bond_task_count,
             bond_class,
             indices: indices.to_vec(),
+            views: views.to_vec(),
         }
     }
 
@@ -421,6 +483,7 @@ impl Dataset {
             order,
             position: 0,
             batch_size: batch_size.max(1),
+            views: Views::First,
         }
     }
 }
@@ -464,6 +527,9 @@ pub struct Batch {
     /// Which molecules of the dataset these are, in batch order -- for
     /// reporting a prediction against the molecule it came from.
     pub indices: Vec<usize>,
+    /// Which featurization of each molecule this batch holds -- see
+    /// [`Dataset::view`]. All zero for a dataset without views.
+    pub views: Vec<usize>,
 }
 
 impl Batch {
@@ -492,6 +558,43 @@ pub struct Batches<'a> {
     order: Vec<usize>,
     position: usize,
     batch_size: usize,
+    views: Views,
+}
+
+/// Which featurization of each molecule a [`Batches`] hands out.
+#[derive(Debug, Clone, Copy)]
+enum Views {
+    First,
+    Each(usize),
+    Drawn(u64),
+}
+
+impl Batches<'_> {
+    /// Featurization `view` of every molecule -- see [`Dataset::view`].
+    pub fn with_view(mut self, view: usize) -> Self {
+        self.views = Views::Each(view);
+        self
+    }
+
+    /// A featurization of every molecule drawn from a stream seeded by
+    /// `seed`: one per molecule, the same for the same seed.
+    pub fn with_drawn_views(mut self, seed: u64) -> Self {
+        self.views = Views::Drawn(seed);
+        self
+    }
+
+    fn view_of(&self, index: usize) -> usize {
+        match self.views {
+            Views::First => 0,
+            Views::Each(view) => view,
+            Views::Drawn(seed) => {
+                let mut z = seed ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                ((z ^ (z >> 31)) % self.dataset.view_count(index) as u64) as usize
+            }
+        }
+    }
 }
 
 impl Iterator for Batches<'_> {
@@ -502,7 +605,9 @@ impl Iterator for Batches<'_> {
             return None;
         }
         let end = (self.position + self.batch_size).min(self.order.len());
-        let batch = self.dataset.batch(&self.order[self.position..end]);
+        let indices = &self.order[self.position..end];
+        let views: Vec<usize> = indices.iter().map(|&index| self.view_of(index)).collect();
+        let batch = self.dataset.batch_views(indices, &views);
         self.position = end;
         Some(batch)
     }

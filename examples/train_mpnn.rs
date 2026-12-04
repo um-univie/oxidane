@@ -33,6 +33,19 @@
 //!                    not when --jobs already fills the machine)
 //!   --spatial A      with --geometry, also join atom rows more than two bonds apart that sit within
 //!                    A angstroms in the conformer (a through-space edge with its distance)
+//!   --average D      keep an exponential moving average of the weights (decay D per step, e.g. 0.999)
+//!                    and score and keep that instead of the trained weights
+//!   --average-from E with --average, start the average at epoch E (default 0)
+//!   --conformers K   with --geometry, embed K conformers per molecule with different seeds: training
+//!                    draws one at random each epoch, and scoring and prediction average over all K
+//!   --conformer-cache PATH  read the conformers embedded on an earlier run from PATH, and write the
+//!                    ones embedded now back to it; worth it for repeated runs over one dataset, since
+//!                    embedding is most of what --geometry costs
+//!   --first-conformer  with --conformers, train on the first conformer alone (scoring still averages)
+//!   --aggregation sum|mean|normalized  how an atom combines the messages arriving at it: added,
+//!                    averaged, or added and divided by the root of their number   (default sum)
+//!   --select-by-loss  keep the epoch with the lowest validation loss even for --classify, rather than
+//!                    the highest validation ROC-AUC
 //!   --heavy          give rows to heavy atoms only, hydrogens counted on their neighbour (about twice as fast;
 //!                    atom/bond labels on hydrogens are dropped)
 //! ```
@@ -78,14 +91,16 @@ use candle_nn::{VarBuilder, VarMap};
 use oxidane::ml::dataset::Dataset;
 use oxidane::ml::nn::train::Objective;
 use oxidane::ml::nn::{
-    EncoderConfig, EncoderKind, ModelConfig, MolecularNet, Pooling, Schedule, TrainConfig, Trainer,
+    Aggregation, EncoderConfig, EncoderKind, ModelConfig, MolecularNet, Pooling, Schedule, Selection,
+    TrainConfig, Trainer,
     load_prefixed, seed_variables, variables_outside,
 };
 use oxidane::ml::normalize::{
     BondFeatureStats, ClassMeans, FeatureStats, GlobalStats, TargetStats,
 };
+use oxidane::ml::metrics::roc_auc;
 use oxidane::ml::split::{Fractions, Side, Split, random_split, scaffold_split_balanced};
-use oxidane::molecule::embed::Embed3D;
+use oxidane::molecule::embed::{Embed3D, EmbedConfig};
 use oxidane::molecule::featurize::{
     GraphFeatures, add_spatial_edges, graph_features, graph_features_heavy,
     graph_features_heavy_with_geometry,
@@ -143,6 +158,13 @@ struct Options {
     heavy: bool,
     shards: usize,
     spatial: Option<f64>,
+    average: Option<f64>,
+    average_from: usize,
+    conformers: usize,
+    conformer_cache: Option<std::path::PathBuf>,
+    first_conformer: bool,
+    aggregation: Aggregation,
+    select_by_loss: bool,
 }
 
 impl Default for Options {
@@ -175,6 +197,13 @@ impl Default for Options {
             heavy: false,
             shards: 1,
             spatial: None,
+            average: None,
+            average_from: 0,
+            conformers: 1,
+            conformer_cache: None,
+            first_conformer: false,
+            aggregation: Aggregation::Sum,
+            select_by_loss: false,
         }
     }
 }
@@ -255,6 +284,29 @@ fn parse_options() -> Options {
             "--heavy" => {
                 options.heavy = true;
                 consumed = 1;
+            }
+            "--select-by-loss" => {
+                options.select_by_loss = true;
+                consumed = 1;
+            }
+            "--aggregation" => {
+                options.aggregation = match value().as_str() {
+                    "mean" => Aggregation::Mean,
+                    "normalized" => Aggregation::Normalized,
+                    _ => Aggregation::Sum,
+                }
+            }
+            "--first-conformer" => {
+                options.first_conformer = true;
+                consumed = 1;
+            }
+            "--conformer-cache" => options.conformer_cache = Some(value().into()),
+            "--conformers" => {
+                options.conformers = value().parse().unwrap_or(1).max(1);
+            }
+            "--average-from" => options.average_from = value().parse().unwrap_or(0),
+            "--average" => {
+                options.average = value().parse().ok();
             }
             "--spatial" => {
                 options.spatial = value().parse().ok();
@@ -337,6 +389,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let molecule = MolecularGraph::combine(&fragments.iter().collect::<Vec<_>>());
                 parsed.push(Parsed {
                     molecule,
+                    smiles: smiles.to_string(),
                     extra: Extra::Value(value),
                     side,
                 });
@@ -359,6 +412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     parsed.push(Parsed {
                         molecule,
+                        smiles: smiles.to_string(),
                         extra: Extra::AtomLabels(labels),
                         side,
                     });
@@ -369,6 +423,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     parsed.push(Parsed {
                         molecule,
+                        smiles: smiles.to_string(),
                         extra: Extra::BondLabels(labels),
                         side,
                     });
@@ -377,17 +432,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let featurized: Vec<(GraphFeatures, bool)> = if options.geometry {
+    if options.conformers > 1 && options.spatial.is_some() {
+        eprintln!("--conformers cannot be combined with --spatial: each conformer would be a different graph");
+        return Ok(());
+    }
+    let cache = match &options.conformer_cache {
+        Some(path) if options.geometry => Some(ConformerCache::load(path)?),
+        _ => None,
+    };
+    let featurized: Vec<(Vec<GraphFeatures>, bool)> = if options.geometry {
         parsed
             .par_iter()
-            .map(|entry| featurize(&entry.molecule, true, options.heavy, options.spatial))
+            .map(|entry| {
+                featurize(
+                    &entry.molecule,
+                    &entry.smiles,
+                    cache.as_ref(),
+                    true,
+                    options.heavy,
+                    options.spatial,
+                    options.conformers,
+                )
+            })
             .collect()
     } else {
         parsed
             .iter()
-            .map(|entry| featurize(&entry.molecule, false, options.heavy, None))
+            .map(|entry| featurize(&entry.molecule, &entry.smiles, None, false, options.heavy, None, 1))
             .collect()
     };
+    if let Some(cache) = &cache {
+        cache.save()?;
+    }
 
     let mut dataset = match options.level {
         Level::Graph => Dataset::new(1),
@@ -398,7 +474,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sides: Vec<Option<Side>> = Vec::new();
     let mut geometry_failures = 0usize;
 
-    for (entry, (features, embed_failed)) in parsed.into_iter().zip(featurized) {
+    for (entry, (mut views, embed_failed)) in parsed.into_iter().zip(featurized) {
+        let features = views.remove(0);
         if embed_failed {
             geometry_failures += 1;
         }
@@ -421,6 +498,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let bond_targets = features.bond_targets_from(&labels);
                 dataset.push_features(features, &[], &[], &bond_targets);
             }
+        }
+        let index = dataset.len() - 1;
+        for view in views {
+            dataset.add_view(index, view);
         }
     }
 
@@ -583,6 +664,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// happens afterward, over all of these at once, rather than inline here.
 struct Parsed {
     molecule: MolecularGraph,
+    /// The SMILES as the line gave it, which keys its conformers in a
+    /// `--conformer-cache`.
+    smiles: String,
     extra: Extra,
     /// The side `--given-split` read for it.
     side: Option<Side>,
@@ -601,12 +685,19 @@ enum Extra {
 /// says the embedding failed and the plain 2D features were used instead; the
 /// caller counts it rather than sharing a mutable counter, since this runs
 /// across a `rayon` map over every molecule at once when `geometry` is set.
+///
+/// With `conformers` above one it embeds that many, each from its own seed,
+/// and returns one featurization per conformer that embedded; the first is the
+/// one a single-conformer run would have used.
 fn featurize(
     molecule: &MolecularGraph,
+    smiles: &str,
+    cache: Option<&ConformerCache>,
     geometry: bool,
     heavy: bool,
     spatial: Option<f64>,
-) -> (GraphFeatures, bool) {
+    conformers: usize,
+) -> (Vec<GraphFeatures>, bool) {
     let plain = || {
         if heavy {
             graph_features_heavy(molecule)
@@ -615,21 +706,153 @@ fn featurize(
         }
     };
     if !geometry {
-        return (plain(), false);
+        return (vec![plain()], false);
     }
-    match molecule.embed_3d() {
-        Ok(embedded) => {
-            let mut features = if heavy {
-                graph_features_heavy_with_geometry(molecule, &embedded.positions)
-            } else {
-                graph_features_with_geometry(molecule, &embedded.positions)
-            };
-            if let Some(cutoff) = spatial {
-                add_spatial_edges(&mut features, molecule, &embedded.positions, cutoff);
+    let mut views = Vec::with_capacity(conformers);
+    for conformer in 0..conformers {
+        let config = EmbedConfig::default();
+        let config = EmbedConfig {
+            seed: config.seed.wrapping_add(conformer as u64),
+            ..config
+        };
+        let cached = cache
+            .and_then(|cache| cache.get(smiles, conformer))
+            .filter(|positions| positions.len() == molecule.len());
+        let positions = match cached {
+            Some(positions) => positions,
+            None => {
+                let Ok(embedded) = molecule.embed_3d_with_config(&config) else {
+                    continue;
+                };
+                if let Some(cache) = cache {
+                    cache.insert(smiles, conformer, embedded.positions.clone());
+                }
+                embedded.positions
             }
-            (features, false)
+        };
+        let mut features = if heavy {
+            graph_features_heavy_with_geometry(molecule, &positions)
+        } else {
+            graph_features_with_geometry(molecule, &positions)
+        };
+        if let Some(cutoff) = spatial {
+            add_spatial_edges(&mut features, molecule, &positions, cutoff);
         }
-        Err(_) => (plain(), true),
+        views.push(features);
+    }
+    if views.is_empty() {
+        return (vec![plain()], true);
+    }
+    (views, false)
+}
+
+/// Conformers embedded on earlier runs, by the SMILES as given and the
+/// conformer's index -- see `--conformer-cache`.
+///
+/// One line per conformer: the SMILES, the index and every atom's x, y and z
+/// in the parsed molecule's atom order, tab separated, under a header naming
+/// the crate version. The embedder can change from one version to the next,
+/// and a cache from another version would hand a run conformers it would
+/// not have embedded itself, so such a cache is set aside and rebuilt. The
+/// file is written to a temporary name and renamed over the old one, so two
+/// runs sharing a cache leave one complete file or the other.
+struct ConformerCache {
+    path: std::path::PathBuf,
+    entries: std::sync::Mutex<std::collections::HashMap<(String, usize), Vec<oxidane::vector::Vector3D>>>,
+    added: std::sync::atomic::AtomicUsize,
+}
+
+impl ConformerCache {
+    fn header() -> String {
+        format!("# oxidane conformers {}", env!("CARGO_PKG_VERSION"))
+    }
+
+    fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        let mut entries = std::collections::HashMap::new();
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let mut lines = text.lines();
+                if lines.next() == Some(Self::header().as_str()) {
+                    for line in lines {
+                        if let Some((key, positions)) = Self::parse_line(line) {
+                            entries.insert(key, positions);
+                        }
+                    }
+                } else {
+                    eprintln!("{}: not a cache from this version, embedding afresh", path.display());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        eprintln!("{} conformers in the cache at {}", entries.len(), path.display());
+        Ok(Self {
+            path: path.to_path_buf(),
+            entries: std::sync::Mutex::new(entries),
+            added: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn parse_line(line: &str) -> Option<((String, usize), Vec<oxidane::vector::Vector3D>)> {
+        let mut fields = line.split('\t');
+        let smiles = fields.next()?.to_string();
+        let conformer = fields.next()?.parse().ok()?;
+        let numbers: Vec<f64> = fields
+            .next()?
+            .split(' ')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if !numbers.len().is_multiple_of(3) {
+            return None;
+        }
+        let positions = numbers
+            .chunks(3)
+            .map(|xyz| oxidane::vector::Vector3D::new(xyz[0], xyz[1], xyz[2]))
+            .collect();
+        Some(((smiles, conformer), positions))
+    }
+
+    fn get(&self, smiles: &str, conformer: usize) -> Option<Vec<oxidane::vector::Vector3D>> {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(&(smiles.to_string(), conformer))
+            .cloned()
+    }
+
+    fn insert(&self, smiles: &str, conformer: usize, positions: Vec<oxidane::vector::Vector3D>) {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert((smiles.to_string(), conformer), positions);
+        self.added.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Writes the cache back if this run embedded anything it lacked.
+    fn save(&self) -> std::io::Result<()> {
+        let added = self.added.load(std::sync::atomic::Ordering::Relaxed);
+        if added == 0 {
+            return Ok(());
+        }
+        let entries = self.entries.lock().unwrap();
+        let mut keys: Vec<&(String, usize)> = entries.keys().collect();
+        keys.sort();
+        let mut text = Self::header();
+        text.push('\n');
+        for key in keys {
+            let numbers: Vec<String> = entries[key]
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .map(|value| value.to_string())
+                .collect();
+            text.push_str(&format!("{}\t{}\t{}\n", key.0, key.1, numbers.join(" ")));
+        }
+        let temporary = self.path.with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, &self.path)?;
+        eprintln!("{added} conformers added to the cache at {}", self.path.display());
+        Ok(())
     }
 }
 
@@ -769,6 +992,7 @@ fn run(
                     hidden: options.hidden,
                     depth: options.depth,
                     dropout: options.dropout,
+                    aggregation: options.aggregation,
                     ..Default::default()
                 },
                 kind: options.kind,
@@ -813,6 +1037,10 @@ fn run(
                 },
                 seed: seed * 100 + member as u64 + 1,
                 shards: options.shards,
+                average: options.average,
+                average_from: options.average_from,
+                draw_views: !options.first_conformer,
+                selection: if options.select_by_loss { Selection::Loss } else { Selection::Metric },
                 ..Default::default()
             },
             device,
@@ -857,6 +1085,10 @@ fn run(
                     },
                     seed: seed * 100 + member as u64 + 1,
                     shards: options.shards,
+                    average: options.average,
+                    average_from: options.average_from,
+                    draw_views: !options.first_conformer,
+                    selection: if options.select_by_loss { Selection::Loss } else { Selection::Metric },
                     ..Default::default()
                 },
                 device,
@@ -917,6 +1149,25 @@ fn run(
 
         let train_predictions = predict_at_level(&trainer, dataset, &split.train, options.level)?;
         let test_predictions = predict_at_level(&trainer, dataset, &split.test, options.level)?;
+        // How far a test molecule's prediction moves between its conformers:
+        // the standard deviation over them, averaged over the test set. Zero
+        // for a model that has learned what the conformers share.
+        if dataset.max_views() > 1 && options.level == Level::Graph {
+            let views = trainer.predict_views(dataset, &split.test)?;
+            let value = |prediction: &Vec<f32>| {
+                if options.classify { sigmoid(prediction[0] as f64) } else { prediction[0] as f64 }
+            };
+            let molecules = split.test.len();
+            let spread = (0..molecules)
+                .map(|row| {
+                    let values: Vec<f64> = views.iter().map(|view| value(&view[row])).collect();
+                    let mean = values.iter().sum::<f64>() / values.len() as f64;
+                    (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+                })
+                .sum::<f64>()
+                / molecules.max(1) as f64;
+            eprintln!("  split {seed} member {member}: conformer spread {spread:.4}");
+        }
         // A classifier's head reports a logit; averaging those is not the
         // same as averaging the probabilities they stand for, and it is the
         // probabilities the ensemble is meant to pool.
@@ -965,6 +1216,9 @@ fn run(
         .map(|total| total / options.ensemble as f64)
         .collect();
     let (truth, mask) = truth_at_level(dataset, &split.test, options.level);
+    if options.ensemble > 1 {
+        report_uncertainty(seed, &outcomes, &predicted, &truth, &mask, options.classify);
+    }
     let (predicted, truth) = filter_measured(&predicted, &truth, &mask);
 
     let train_predicted: Vec<f64> = summed_train
@@ -994,6 +1248,92 @@ fn run(
             mean_absolute_error(&train_predicted, &train_truth),
         )
     })
+}
+
+/// How well the ensemble's disagreement tells its good predictions from its
+/// bad ones, on one split's test set: the rank correlation between the
+/// members' standard deviation and the error, and the score of the half the
+/// members agree on most against the half they agree on least. A useful
+/// uncertainty puts a clearly better score on the confident half.
+fn report_uncertainty(
+    seed: u64,
+    outcomes: &[(Vec<f64>, Vec<f64>)],
+    predicted: &[f64],
+    truth: &[f64],
+    mask: &[bool],
+    classify: bool,
+) {
+    let members: Vec<&Vec<f64>> = outcomes
+        .iter()
+        .map(|(_, test)| test)
+        .filter(|test| test.len() == predicted.len())
+        .collect();
+    if members.len() < 2 {
+        return;
+    }
+    // (spread, prediction, truth) for every measured row.
+    let mut rows: Vec<(f64, f64, f64)> = (0..predicted.len())
+        .filter(|&row| mask[row])
+        .map(|row| {
+            let mean = predicted[row];
+            let variance = members
+                .iter()
+                .map(|member| (member[row] - mean).powi(2))
+                .sum::<f64>()
+                / members.len() as f64;
+            (variance.sqrt(), mean, truth[row])
+        })
+        .collect();
+    if rows.len() < 4 {
+        return;
+    }
+    let spreads: Vec<f64> = rows.iter().map(|row| row.0).collect();
+    let errors: Vec<f64> = rows.iter().map(|row| (row.1 - row.2).abs()).collect();
+    let correlation = spearman(&spreads, &errors);
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = rows.len() / 2;
+    let score = |part: &[(f64, f64, f64)]| {
+        let (p, t): (Vec<f64>, Vec<f64>) = part.iter().map(|row| (row.1, row.2)).unzip();
+        if classify {
+            roc_auc(&p, &t)
+        } else {
+            root_mean_squared_error(&p, &t)
+        }
+    };
+    eprintln!(
+        "  split {seed}: uncertainty spearman = {correlation:.4}  confident half = {:.4}  uncertain half = {:.4}",
+        score(&rows[..half]),
+        score(&rows[half..])
+    );
+}
+
+/// Spearman's rank correlation, ties given their mean rank.
+fn spearman(a: &[f64], b: &[f64]) -> f64 {
+    fn ranks(values: &[f64]) -> Vec<f64> {
+        let mut order: Vec<usize> = (0..values.len()).collect();
+        order.sort_by(|&i, &j| values[i].total_cmp(&values[j]));
+        let mut ranks = vec![0.0; values.len()];
+        let mut start = 0;
+        while start < order.len() {
+            let mut end = start;
+            while end + 1 < order.len() && values[order[end + 1]] == values[order[start]] {
+                end += 1;
+            }
+            let rank = (start + end) as f64 / 2.0;
+            for &index in &order[start..=end] {
+                ranks[index] = rank;
+            }
+            start = end + 1;
+        }
+        ranks
+    }
+    let (ra, rb) = (ranks(a), ranks(b));
+    let n = ra.len() as f64;
+    let (ma, mb) = (ra.iter().sum::<f64>() / n, rb.iter().sum::<f64>() / n);
+    let covariance: f64 = ra.iter().zip(&rb).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    let va: f64 = ra.iter().map(|x| (x - ma).powi(2)).sum();
+    let vb: f64 = rb.iter().map(|y| (y - mb).powi(2)).sum();
+    covariance / (va * vb).sqrt()
 }
 
 /// Keeps only the rows a label actually measured -- every graph-level row
@@ -1033,45 +1373,3 @@ fn mean_absolute_error(predicted: &[f64], truth: &[f64]) -> f64 {
     total / predicted.len() as f64
 }
 
-/// The area under the ROC curve, by the rank-sum identity.
-///
-/// Equal to the chance that a randomly chosen positive scores above a randomly
-/// chosen negative, which is why ties count a half. Returns `NaN` when one of
-/// the classes is missing, since the question has no answer then.
-fn roc_auc(scores: &[f64], labels: &[f64]) -> f64 {
-    let mut order: Vec<usize> = (0..scores.len()).collect();
-    order.sort_by(|&a, &b| {
-        scores[a]
-            .partial_cmp(&scores[b])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    // Average the ranks of tied scores, so that a model predicting one constant
-    // scores 0.5 rather than whatever the input order happened to give.
-    let mut ranks = vec![0.0f64; scores.len()];
-    let mut start = 0;
-    while start < order.len() {
-        let mut end = start + 1;
-        while end < order.len() && scores[order[end]] == scores[order[start]] {
-            end += 1;
-        }
-        let average = (start + end - 1) as f64 / 2.0 + 1.0;
-        for &index in &order[start..end] {
-            ranks[index] = average;
-        }
-        start = end;
-    }
-
-    let positives: f64 = labels.iter().filter(|&&label| label > 0.5).count() as f64;
-    let negatives = labels.len() as f64 - positives;
-    if positives == 0.0 || negatives == 0.0 {
-        return f64::NAN;
-    }
-    let rank_sum: f64 = labels
-        .iter()
-        .zip(&ranks)
-        .filter(|(label, _)| **label > 0.5)
-        .map(|(_, rank)| *rank)
-        .sum();
-    (rank_sum - positives * (positives + 1.0) / 2.0) / (positives * negatives)
-}

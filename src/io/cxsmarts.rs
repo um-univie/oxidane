@@ -399,6 +399,14 @@ impl CxSMARTSParser {
                 "empty SMARTS pattern".to_string(),
             ));
         }
+        // SMARTS is ASCII. The parser steps through the string a byte at a
+        // time and slices it at those positions, so a multi-byte character
+        // put a slice inside it and panicked.
+        if let Some(c) = smarts_pattern.chars().find(|c| !c.is_ascii()) {
+            return Err(CxSMARTSError::InvalidSyntax(format!(
+                "non-ASCII character {c:?} in SMARTS pattern"
+            )));
+        }
         self.input = smarts_pattern.to_string();
         self.position = 0;
         self.atoms.clear();
@@ -638,10 +646,8 @@ impl CxSMARTSParser {
                 } else {
                     '\0'
                 };
-                let two_letter = matches!(
-                    (current_character, next_character),
-                    ('C', 'l') | ('B', 'r')
-                );
+                let two_letter =
+                    matches!((current_character, next_character), ('C', 'l') | ('B', 'r'));
                 if two_letter {
                     self.advance_position();
                     AtomExpression::Element(format!("{}{}", current_character, next_character))
@@ -805,11 +811,7 @@ impl CxSMARTSParser {
         // Nothing is lost: no two-letter element's reading as a primitive pair
         // describes an atom that could exist.
         if current_character.is_ascii_uppercase() {
-            let next_character = self
-                .input
-                .chars()
-                .nth(self.position + 1)
-                .unwrap_or('\0');
+            let next_character = self.input.chars().nth(self.position + 1).unwrap_or('\0');
             if next_character.is_ascii_lowercase() {
                 let symbol = format!("{current_character}{next_character}");
                 if chemistry_consts::atomic_numbers(&symbol).is_some() {
@@ -860,7 +862,9 @@ impl CxSMARTSParser {
                 // fusion carbons and matched nothing at all in
                 // bicyclo[2.2.2]octane, where no atom is in only one ring.
                 if self.position < self.input.len() && self.current_char()?.is_ascii_digit() {
-                    Ok(AtomExpression::RingMembership(self.parse_number_as::<u8>()?))
+                    Ok(AtomExpression::RingMembership(
+                        self.parse_number_as::<u8>()?,
+                    ))
                 } else {
                     Ok(AtomExpression::InRing)
                 }
@@ -1062,7 +1066,8 @@ impl CxSMARTSParser {
     fn parse_charge(&mut self) -> Result<i8, CxSMARTSError> {
         let sign = self.current_char()?;
         self.advance_position();
-        let magnitude = if self.position < self.input.len() && self.current_char()?.is_ascii_digit() {
+        let magnitude = if self.position < self.input.len() && self.current_char()?.is_ascii_digit()
+        {
             self.parse_number()?
         } else {
             let mut count = 1;
@@ -1074,9 +1079,15 @@ impl CxSMARTSParser {
         };
         let maximum = if sign == '-' { 128 } else { 127 };
         if magnitude > maximum {
-            return Err(CxSMARTSError::InvalidAtomProperty("Charge is out of range".to_string()));
+            return Err(CxSMARTSError::InvalidAtomProperty(
+                "Charge is out of range".to_string(),
+            ));
         }
-        let signed = if sign == '-' { -(magnitude as i16) } else { magnitude as i16 };
+        let signed = if sign == '-' {
+            -(magnitude as i16)
+        } else {
+            magnitude as i16
+        };
         Ok(signed as i8)
     }
 
@@ -1291,7 +1302,10 @@ impl CxSMARTSParser {
     /// Whether a character can begin a bond primitive. Nothing that can begin
     /// an atom is in this set, so a bond expression knows where it ends.
     fn starts_bond_expression(character: char) -> bool {
-        matches!(character, '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!')
+        matches!(
+            character,
+            '-' | '=' | '#' | ':' | '~' | '@' | '/' | '\\' | '!'
+        )
     }
 
     fn parse_bond_negation(&mut self) -> Result<BondExpression, CxSMARTSError> {
@@ -1371,7 +1385,9 @@ impl CxSMARTSParser {
                 number = number
                     .checked_mul(10)
                     .and_then(|value| value.checked_add(current_character as usize - '0' as usize))
-                    .ok_or_else(|| CxSMARTSError::InvalidSyntax("Number is out of range".to_string()))?;
+                    .ok_or_else(|| {
+                        CxSMARTSError::InvalidSyntax("Number is out of range".to_string())
+                    })?;
                 has_digits = true;
                 self.advance_position();
             } else {

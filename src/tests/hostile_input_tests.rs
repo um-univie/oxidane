@@ -169,3 +169,77 @@ fn subgraph_refuses_atoms_out_of_range_or_named_twice() {
     ));
     assert!(molecule.subgraph(&[1, 0]).is_ok());
 }
+
+/// Inputs found by coverage-guided fuzzing (`fuzz/`), minimized. Each read to
+/// a molecule no SMILES could spell back, panicked, or ran for half a minute.
+mod fuzzing_finds {
+    use super::*;
+
+    fn stable(smiles: &str) {
+        let once = canonicalize_and_sort_smiles(smiles, true).expect("parses");
+        let twice = canonicalize_and_sort_smiles(&once, true).expect("reparses");
+        assert_eq!(once, twice, "{smiles}");
+    }
+
+    #[test]
+    fn a_bare_symbol_outside_the_organic_subset_is_refused() {
+        for smiles in ["CH", "CHC", "NH", "YK", "C[Si]CH"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+        for smiles in ["Cl", "BrCCl", "c1ccccc1", "*C", "[H]", "C[Si](C)C"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_ok(), "{smiles}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_without_an_element_is_refused() {
+        for smiles in ["[&H]", "[?@@H]", "C[-H]", "[0:H]", "CH[Cl][2|H]"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+    }
+
+    #[test]
+    fn an_aromatic_atom_left_between_valences_is_refused() {
+        assert!(MolecularGraph::from_smiles(r"C([N]pppp1(C(P(C)C)))/C=C\C=1").is_err());
+    }
+
+    #[test]
+    fn bracket_aromatic_radicals_are_recounted_after_localizing() {
+        stable("C1pp[b]*[b]1");
+        stable("[c]1ccccc1");
+    }
+
+    #[test]
+    fn both_ends_of_a_marked_ring_closure_agree() {
+        stable(r"[H]\C/[b-]1:[C]=C:C/1=S");
+        stable(r"C[C@H]\\C/[b-]1:[13C]=C:C/1=CSC");
+    }
+
+    #[test]
+    fn a_degenerate_octahedron_gets_no_class() {
+        let file = std::fs::read("tests/fuzz/degenerate_octahedron.sdf").unwrap();
+        if let Ok(entries) = parse_sdf_file(Cursor::new(file))
+            && let Ok(molecules) = Molecule3D::from_sdf_entries(entries)
+        {
+            for molecule in molecules {
+                let _ = molecule.to_smiles();
+            }
+        }
+    }
+
+    #[test]
+    fn a_formula_without_connections_is_refused_at_once() {
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            MolecularGraph::from_inchi("InChI=1S/C3000"),
+            Err(InChIError::Inconsistent(_))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(MolecularGraph::from_inchi("InChI=1S/CH4/h1H4").is_ok());
+    }
+
+    #[test]
+    fn a_non_ascii_smarts_is_refused() {
+        assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
+    }
+}

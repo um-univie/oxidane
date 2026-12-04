@@ -332,9 +332,17 @@ pub trait MoleculeChirality: MoleculeCore {
                     }
                 }
             }
+            // Only the bond back to this atom. Restoring every marked bond of
+            // the neighbour gave its other marked bond this pair's order on
+            // one side only: in `[H]\C/[b-]1:[C]=C:C/1=S` the boron's ring
+            // closure came out aromatic from one end and single from the
+            // other, and the two ends of one bond disagreed.
             if let Some(bonds) = self.get_atom_bonds_mut(neighbor) {
                 for bond in bonds {
-                    if bond.bond_order() == BondOrder::Up || bond.bond_order() == BondOrder::Down {
+                    if bond.target() == atom_idx
+                        && (bond.bond_order() == BondOrder::Up
+                            || bond.bond_order() == BondOrder::Down)
+                    {
                         bond.bond_order = order;
                     }
                 }

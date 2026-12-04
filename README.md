@@ -73,6 +73,12 @@ and inline rendering in Jupyter.
 
 ## Quick start
 
+The [cookbook](https://github.com/um-univie/oxidane/blob/main/docs/COOKBOOK.md)
+(on docs.rs as `oxidane::cookbook`) has tested recipes for common tasks, from
+drug-likeness filters to common cores and isomer generation, and the
+practices that keep results reproducible. The Python package has its own
+[cookbook](https://github.com/um-univie/oxidane/blob/main/bindings/python/COOKBOOK.md).
+
 ```rust
 use oxidane::prelude::*;
 

@@ -274,3 +274,29 @@ def parent_compound(smiles: Iterable[Optional[str]], *, disconnect_metals: bool 
                     threads: Optional[int] = None,
                     errors: Literal["keep", "none", "raise"] = "keep",
                     check_valence: bool = False) -> List[Optional[str]]: ...
+
+# Isomer generation (port of surge 2.0; Apache-2.0). A count is an exact int or
+# a (low, high) pair with high None for no limit. threads: 1 runs on one
+# core (the default), 0 on all; the output is identical either way.
+_Count = Union[int, tuple[int, Optional[int]]]
+# aromatic_dedup: True or "carbon" is surge -R (carbon rings only); "perceived"
+# merges Kekulé structures oxidane canonicalizes alike (its aromaticity model).
+_Aromatic = Union[bool, Literal["carbon", "perceived"], None]
+
+def generate_isomers(formula: str, *, format: Literal["smiles", "sdf", "alphabetic"] = "smiles",
+                     limit: Optional[int] = None, edges: Optional[_Count] = None,
+                     three_cycles: Optional[_Count] = None, four_cycles: Optional[_Count] = None,
+                     five_cycles: Optional[_Count] = None, six_cycles: Optional[_Count] = None,
+                     carbon_six_rings: Optional[_Count] = None, max_degree: int = 4,
+                     max_coordination: int = 4, no_triple_bonds: bool = False,
+                     even_cycles_only: bool = False, planar: bool = False, forbidden: Sequence[int] = (),
+                     aromatic_dedup: _Aromatic = None, elements: Sequence[str] = (),
+                     threads: int = 1) -> List[str]: ...
+def count_isomers(formula: str, *, edges: Optional[_Count] = None,
+                  three_cycles: Optional[_Count] = None, four_cycles: Optional[_Count] = None,
+                  five_cycles: Optional[_Count] = None, six_cycles: Optional[_Count] = None,
+                  carbon_six_rings: Optional[_Count] = None, max_degree: int = 4,
+                  max_coordination: int = 4, no_triple_bonds: bool = False,
+                  even_cycles_only: bool = False, planar: bool = False, forbidden: Sequence[int] = (),
+                  aromatic_dedup: _Aromatic = None, elements: Sequence[str] = (),
+                  threads: int = 1) -> int: ...

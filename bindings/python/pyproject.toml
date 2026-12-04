@@ -33,8 +33,10 @@ x64/ARM64. Documentation and examples are in `bindings/python` in the
 source repository.
 """ }
 requires-python = ">=3.9"
-license = "MIT"
-license-files = ["LICENSE.txt"]
+# oxidane is MIT; its isomer generator (a port of surge, built by default)
+# is Apache-2.0. LICENSE-APACHE and NOTICE are copies of ../../src/surge/.
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Manuel Uhlir" }]
 keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule"]
 classifiers = [

@@ -1801,7 +1801,170 @@ pub trait ToSMILES: Molecule + Clone {
     }
 
     /// The molecule as SMILES with every bond order as stored.
+    ///
+    /// A ring of conjugated stereogenic double bonds is the one place where the
+    /// directional marks alone cannot say everything. Each single bond of the
+    /// ring lies between two of the double bonds, so its one mark serves both,
+    /// and the geometries around the ring are then tied by a parity: only half
+    /// of them can be written. Writing one hydrogen at each end of one such
+    /// single bond as an atom, `[H]`, gives those two double bonds marks of
+    /// their own and unties the ring. This is done only where the parity is
+    /// actually violated, so every other molecule is written as before.
     fn write_smiles_as_stored(&self) -> String {
+        let explicit = self.cis_trans_cycle_hydrogens();
+        if explicit.is_empty() {
+            return self.write_smiles_tree_as_stored();
+        }
+        let mut marked = self.clone();
+        for (carbon, hydrogen) in explicit {
+            // A directional order on the bond keeps the hydrogen from being
+            // folded into its carbon, and tells the mark solver to use it.
+            for (from, to) in [(carbon, hydrogen), (hydrogen, carbon)] {
+                for bond in marked.atom_bonds_mut()[from].iter_mut() {
+                    if bond.target() == to {
+                        *bond = BondTarget::new(to, BondOrder::Up);
+                    }
+                }
+            }
+        }
+        marked.write_smiles_tree_as_stored()
+    }
+
+    /// The (carbon, hydrogen) pairs to write explicitly, so that every ring of
+    /// conjugated stereogenic double bonds can be spelled. Empty for almost
+    /// every molecule.
+    fn cis_trans_cycle_hydrogens(&self) -> Vec<(usize, usize)> {
+        let Some(classes) = self.chiral_classes() else {
+            return Vec::new();
+        };
+        let n = self.atomic_numbers().len();
+        let is_ct = |c: ChiralClass| {
+            matches!(
+                c,
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
+        };
+        let bonds = |x: usize| self.get_atom_bonds(x).unwrap_or_default();
+        // Double bonds the mark solver treats as stereogenic: both ends carry a
+        // cis/trans class and the bond lies on no ring smaller than seven.
+        let in_small_ring = |a: usize, b: usize| {
+            let mut seen = vec![false; n];
+            let mut frontier = vec![a];
+            seen[a] = true;
+            for _ in 1..7 {
+                let mut next = Vec::new();
+                for &atom in &frontier {
+                    for bond in bonds(atom) {
+                        let target = bond.target();
+                        if atom == a && target == b {
+                            continue;
+                        }
+                        if target == b {
+                            return true;
+                        }
+                        if !seen[target] {
+                            seen[target] = true;
+                            next.push(target);
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            false
+        };
+        let mut partner = vec![usize::MAX; n];
+        for a in 0..n {
+            if !is_ct(classes[a]) || partner[a] != usize::MAX {
+                continue;
+            }
+            if let Some(b) = bonds(a)
+                .iter()
+                .filter(|bo| bo.bond_order() == BondOrder::Double)
+                .map(|bo| bo.target())
+                .find(|&b| is_ct(classes[b]) && partner[b] == usize::MAX)
+                && !in_small_ring(a, b)
+            {
+                partner[a] = b;
+                partner[b] = a;
+            }
+        }
+        // The single bond an end shares with the next stereogenic double bond,
+        // when there is exactly one; it is the end's reference in the solver.
+        let shared = |x: usize| -> Option<usize> {
+            let mut found = bonds(x)
+                .iter()
+                .filter(|bo| bo.bond_order() != BondOrder::Double)
+                .map(|bo| bo.target())
+                .filter(|&s| s != partner[x] && partner[s] != usize::MAX);
+            let s = found.next()?;
+            found.next().is_none().then_some(s)
+        };
+        let first_sub = |x: usize| {
+            bonds(x)
+                .iter()
+                .find(|bo| bo.bond_order() != BondOrder::Double)
+                .map(|bo| bo.target())
+        };
+        let hydrogen_of = |x: usize| {
+            bonds(x)
+                .iter()
+                .map(|bo| bo.target())
+                .find(|&h| self.hydrogen_folds_into_neighbour(h))
+        };
+        let mut seen = vec![false; n];
+        let mut explicit = Vec::new();
+        for start in 0..n {
+            if partner[start] == usize::MAX || seen[start] {
+                continue;
+            }
+            // Walk double bond, shared single bond, double bond, ... and see
+            // whether the walk closes into a ring.
+            let (mut current, mut parity, mut length) = (start, false, 0usize);
+            let mut links: Vec<(usize, usize)> = Vec::new();
+            let closed = loop {
+                let (a, b) = (current, partner[current]);
+                seen[a] = true;
+                seen[b] = true;
+                let (Some(sa), Some(sb)) = (shared(a), shared(b)) else {
+                    break false;
+                };
+                if shared(sb) != Some(b) {
+                    break false;
+                }
+                parity ^= (classes[a] != classes[b])
+                    ^ (Some(sa) != first_sub(a))
+                    ^ (Some(sb) != first_sub(b));
+                length += 1;
+                links.push((b.min(sb), b.max(sb)));
+                if sb == start {
+                    break true;
+                }
+                if seen[sb] {
+                    break false;
+                }
+                current = sb;
+            };
+            // Around a ring every shared bond is read once from each side, and
+            // its mark places the two neighbours on opposite sides, so the
+            // geometries can be written only if their parity matches the
+            // ring's length.
+            if !closed || parity == (length % 2 == 1) {
+                continue;
+            }
+            links.sort_unstable();
+            if let Some((x, y, hx, hy)) = links
+                .iter()
+                .find_map(|&(x, y)| Some((x, y, hydrogen_of(x)?, hydrogen_of(y)?)))
+            {
+                explicit.push((x, hx));
+                explicit.push((y, hy));
+            }
+        }
+        explicit
+    }
+
+    /// The molecule as SMILES with every bond order and folding as stored.
+    fn write_smiles_tree_as_stored(&self) -> String {
         if self.atomic_numbers().is_empty() {
             return String::new();
         }
@@ -2115,6 +2278,17 @@ pub(crate) trait SmilesInternals: ToSMILES {
         // could be found, and the whole bond was passed over unmarked.
         let is_usable =
             |carbon: usize, sub: usize| is_tree_edge(carbon, sub) || order.contains_key(&sub);
+        let is_written_reference = |carbon: usize, sub: usize| {
+            self.atomic_numbers()[sub] == 1
+                && self
+                    .get_atom_bonds(carbon)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|bond| {
+                        bond.target() == sub
+                            && matches!(bond.bond_order(), BondOrder::Up | BondOrder::Down)
+                    })
+        };
         // The bond's directional mark lives on the child endpoint; `before` is true
         // when the substituent is written before its carbon (the carbon is the child).
         let atom_count = self.atomic_numbers().len();
@@ -2271,6 +2445,15 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // edge (only those can carry a written directional mark); for conjugated
             // systems this selects the shared single bond, linking the constraints.
             let pick = |subs: &[usize], carbon: usize| -> Option<usize> {
+                // A hydrogen written as an atom to untie a conjugated ring is
+                // there to carry this end's mark, so it comes first.
+                if let Some(h) = subs
+                    .iter()
+                    .copied()
+                    .find(|&s| is_tree_edge(carbon, s) && is_written_reference(carbon, s))
+                {
+                    return Some(h);
+                }
                 subs.iter()
                     .copied()
                     // A substituent that is itself the carbon of another
@@ -2351,6 +2534,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // failures were whole molecules with no stereo at all rather than
             // molecules with one bond wrong.
             for (carbon, subs, reference) in [(a, &subs_a, ra), (b, &subs_b, rb)] {
+                if is_written_reference(carbon, reference) {
+                    continue;
+                }
                 let usable: Vec<usize> = subs
                     .iter()
                     .copied()
@@ -2754,8 +2940,13 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         }
                     }
                 }
-                BondOrder::Up => smiles.push('/'),
-                BondOrder::Down => smiles.push('\\'),
+                BondOrder::Up | BondOrder::Down => {
+                    let mark = directional_marks
+                        .get(&node.index())
+                        .copied()
+                        .unwrap_or(node.bond_type());
+                    smiles.push(if mark == BondOrder::Up { '/' } else { '\\' });
+                }
                 BondOrder::Double => smiles.push('='),
                 BondOrder::Triple => smiles.push('#'),
                 BondOrder::Quadruple => smiles.push('$'),

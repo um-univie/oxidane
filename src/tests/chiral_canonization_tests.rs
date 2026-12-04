@@ -802,6 +802,108 @@ mod chiral_canonization_tests {
         }
     }
 
+    /// Every geometry of a conjugated ring survives writing and reading.
+    ///
+    /// Around a ring of conjugated double bonds each single bond's mark serves
+    /// the double bonds on both sides of it, which ties the geometries by a
+    /// parity: with marks on ring bonds alone, only the patterns with an even
+    /// number of cis bonds (as seen from the ring) can be spelled, and the rest
+    /// came back with one bond flipped. RDKit's writer has the same limit. The
+    /// writer now spells the others by writing one hydrogen at each end of one
+    /// ring bond as an atom, `C(/[H])`, and every pattern of cyclooctatetraene,
+    /// [12]annulene and a cyclooctatetraene diester reads back as written.
+    #[test]
+    fn every_conjugated_ring_geometry_is_written_losslessly() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::molecule::chirality::ChiralClass;
+        use crate::prelude::*;
+        let is_ct = |c: ChiralClass| {
+            matches!(
+                c,
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
+        };
+        // Per ring double bond, sorted, whether its two ring neighbours are cis.
+        let ring_geometry = |m: &MolecularGraph| -> Vec<bool> {
+            let carbon_subs = |x: usize, y: usize| -> Vec<usize> {
+                m.atom_bonds()[x]
+                    .iter()
+                    .map(|bond| bond.target())
+                    .filter(|&s| s != y)
+                    .collect()
+            };
+            let mut cis = Vec::new();
+            for a in 0..m.len() {
+                for bond in &m.atom_bonds()[a] {
+                    let b = bond.target();
+                    if bond.bond_order() != BondOrder::Double
+                        || b < a
+                        || !is_ct(m.get_chiral_class(a))
+                        || !is_ct(m.get_chiral_class(b))
+                    {
+                        continue;
+                    }
+                    let (sa, sb) = (carbon_subs(a, b), carbon_subs(b, a));
+                    // The ring neighbour is the carbon that is itself an end of
+                    // another ring double bond.
+                    let ring = |subs: &[usize]| {
+                        *subs
+                            .iter()
+                            .find(|&&s| is_ct(m.get_chiral_class(s)))
+                            .expect("ring neighbour")
+                    };
+                    let (ra, rb) = (ring(&sa), ring(&sb));
+                    let trans = (m.get_chiral_class(a) != m.get_chiral_class(b))
+                        ^ (ra != sa[0])
+                        ^ (rb != sb[0]);
+                    cis.push(!trans);
+                }
+            }
+            cis
+        };
+        for smiles in [
+            "C1=CC=CC=CC=C1",
+            "C1=CC=CC=CC=CC=CC=C1",
+            "COC(=O)C1=C(C=CC=CC=C1)C(=O)OC",
+        ] {
+            let base = MolecularGraph::from_smiles_single(smiles).expect("parses");
+            let doubles: Vec<(usize, usize)> = (0..base.len())
+                .flat_map(|a| {
+                    base.atom_bonds()[a]
+                        .iter()
+                        .filter(move |bond| {
+                            bond.bond_order() == BondOrder::Double && a < bond.target()
+                        })
+                        .map(move |bond| (a, bond.target()))
+                })
+                .filter(|&(a, b)| base.atomic_numbers()[a] == 6 && base.atomic_numbers()[b] == 6)
+                .collect();
+            for pattern in 0u32..(1 << doubles.len()) {
+                let mut m = base.clone();
+                m.initialize_chiral_classes();
+                let classes = m.chiral_classes_mut().expect("initialized");
+                for (k, &(a, b)) in doubles.iter().enumerate() {
+                    classes[a] = ChiralClass::CisTransCounterclockwise;
+                    classes[b] = if pattern >> k & 1 == 1 {
+                        ChiralClass::CisTransClockwise
+                    } else {
+                        ChiralClass::CisTransCounterclockwise
+                    };
+                }
+                let once = canonize_mol(&m);
+                let written = once.to_smiles();
+                let back =
+                    canonize_mol(&MolecularGraph::from_smiles_single(&written).expect("reparses"));
+                let mut expected = ring_geometry(&once);
+                let mut found = ring_geometry(&back);
+                expected.sort_unstable();
+                found.sort_unstable();
+                assert_eq!(expected, found, "{smiles} pattern {pattern:b}: {written}");
+                assert_eq!(written, back.to_smiles(), "{smiles} pattern {pattern:b}");
+            }
+        }
+    }
+
     /// A three-coordinate centre's lone pair stands where an implicit hydrogen
     /// would: right after the from-atom, or first when the centre starts the
     /// string, with the atom's own bracket hydrogen after it. Read lone pair
@@ -818,7 +920,10 @@ mod chiral_canonization_tests {
             ("[P@@]([H])(C)CC", "C[P@@H]CC"),
             ("[B@@-](C)(F)Cl", "C[B@-](F)Cl"),
             ("[N@@](C)(F)Cl", "C[N@](F)Cl"),
-            ("[P@@H](/C(=C\\[P@H]C#N)P=O)C#N", "N#C[P@@H]/C=C(/P=O)[P@@H]C#N"),
+            (
+                "[P@@H](/C(=C\\[P@H]C#N)P=O)C#N",
+                "N#C[P@@H]/C=C(/P=O)[P@@H]C#N",
+            ),
         ] {
             assert_eq!(canon(first), canon(later), "{first} vs {later}");
         }

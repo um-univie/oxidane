@@ -343,6 +343,50 @@ exact masses for labelled isotopes. Both mass methods return NaN when an
 isotope's mass is unavailable, and wildcard atoms contribute zero. Applications
 replacing another chemistry backend must account for these conventions.
 
+### Exporting fragment queries with stable atom positions
+
+`Molecule.to_smarts(*, drop_stereo=False)` writes a molecular query with the
+**same atom order as the graph**. After parsing the string as `Smarts`, query
+position `i` still refers to graph atom `i`. This lets a saved core or rooted
+fragment keep its attachment positions, including when aromatic rings are cut.
+
+```python
+from oxidane import Molecule, Smarts
+
+parent = Molecule("CCOc1ccc(C)cc1")
+fragment = parent.subgraph([6, 7])  # Aromatic root first, then its methyl carbon.
+pattern = fragment.to_smarts()
+assert [6, 7] in parent.find_matches(Smarts(pattern), uniquify=False)
+# Saving pattern together with attachment=0 preserves the root's position.
+```
+
+All graph atoms are exported, including explicit hydrogens. Extract the desired
+atoms first for a heavy-atom query; hydrogen completion is unnecessary. Element,
+formal charge (including neutral charge), stated isotope and bond order are
+constrained. Unlabelled isotopes, radical states, total hydrogen counts, degree,
+ring membership and atom aromaticity are not constrained. Aromatic **bonds**
+remain aromatic; an isolated aromatic carbon becomes an element query. Atomic
+number zero becomes a wildcard, still constrained by its charge and bonds.
+
+The text uses ring-closure bonds across dot-separated atoms; these dots do not
+require separate target components. The output is deterministic for a fixed
+graph order, but is not canonical or intended as display SMILES. Bond labels
+are reused; more than 99 simultaneously open labels use the extended `%(n)`
+syntax without changing atom positions.
+
+Tetrahedral, allene, square-planar, trigonal-bipyramidal, octahedral and alkene
+stereo are retained by default, including after atom reordering. Use
+`drop_stereo=True` for a query without stereo predicates. Neither mode mutates
+the molecule. An incomplete or unrepresentable stereo annotation raises
+`ValueError` instead of silently dropping it.
+
+Quadruple (`$`) and coordinate (`->`, `<-`) bonds are supported. Coordinate
+queries constrain bond order only: Oxidane's native graph stores coordinate
+bonds without donor/acceptor direction, so either arrow matches either
+orientation. Export uses the lower atom index as the arrow's source. This
+convention must be accounted for when sharing coordinate queries with a
+toolkit that models donor/acceptor direction.
+
 ### Building and editing graphs
 
 Graph operations return new molecules and leave their inputs unchanged:

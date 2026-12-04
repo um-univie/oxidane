@@ -263,6 +263,7 @@ impl<'a> SMILESParser<'a> {
             crate::molecule::cip::normalize_allene_references(molecule, written);
             molecule.convert_directional_bonds_to_chiral();
 
+            let written_aromatic = written_aromatic_atoms(molecule);
             if let Some(model) = options.aromaticity {
                 // Reading is where a string that is not a molecule gets turned
                 // away. Perception is tolerant, so ask for the Kekulé
@@ -272,6 +273,7 @@ impl<'a> SMILESParser<'a> {
                 molecule
                     .localize_aromatic_bonds()
                     .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                check_localized_valences(molecule, &written_aromatic, smiles)?;
                 // Bonds are whole now, so an atom's count is exact; after
                 // perception an aromatic bond only counts as one and a half.
                 if options.check_valence {
@@ -291,6 +293,7 @@ impl<'a> SMILESParser<'a> {
                 localized
                     .localize_aromatic_bonds()
                     .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                check_localized_valences(&localized, &written_aromatic, smiles)?;
                 check_valences(&localized, smiles)?;
             }
         }
@@ -989,6 +992,25 @@ impl<'a> SMILESParser<'a> {
     /// isotope, chirality, and aromaticity flags.
     fn handle_atom(&mut self, byte: Option<u8>) -> Result<(), SMILESParseError> {
         if !self.element_buffer.is_empty() {
+            // Outside brackets only the organic subset may be written. Any
+            // other symbol read bare -- `CH`, `YK` -- was looked up as an
+            // element all the same, and a bare `H` became a hydrogen atom that
+            // could bond twice: `CHC` read as two carbons bridged by one
+            // hydrogen, which no writer can spell back. RDKit refuses these.
+            if !self.current_atom_is_complex
+                && !matches!(
+                    self.element_buffer.as_str(),
+                    "B" | "C" | "N" | "O" | "P" | "S" | "F" | "Cl" | "CL" | "Br" | "BR" | "I" | "*"
+                )
+                && !self
+                    .element_buffer
+                    .starts_with(|c: char| c.is_ascii_lowercase())
+            {
+                return Err(SMILESParseError::ElementNotFound(format!(
+                    "{} outside brackets",
+                    self.element_buffer
+                )));
+            }
             // The wildcard `*` is an atom with no element assigned; atomic
             // number 0 is the conventional stand-in (RDKit uses the same), and
             // is what makes it rank below every real element under CIP rule 1a.
@@ -1236,6 +1258,15 @@ impl<'a> SMILESParser<'a> {
             }
         }
 
+        // A bracket must name its element where one is due. A byte that is
+        // not a letter there -- `[&H]`, `[?@@H]`, `C[-H]` -- was stepped over,
+        // and the `H` after it read as the count of an atom with no element.
+        if self.element_buffer.is_empty() {
+            return Err(SMILESParseError::ElementNotFound(
+                (bytes[*position] as char).to_string(),
+            ));
+        }
+
         // Lower case is for the elements the aromaticity model knows: the
         // OpenSMILES set, and tellurium and silicon as RDKit adds them. Any
         // other element is never aromatic here, so `[ge]` could only be read
@@ -1434,6 +1465,51 @@ pub fn check_valences(molecule: &MolecularGraph, smiles: &str) -> Result<(), SMI
                 )
             };
             return Err(SMILESParseError::Valence(format!("{what}, in {smiles:?}")));
+        }
+    }
+    Ok(())
+}
+
+/// The atoms written with at least one aromatic bond.
+fn written_aromatic_atoms(molecule: &MolecularGraph) -> Vec<usize> {
+    (0..molecule.atomic_numbers().len())
+        .filter(|&atom| {
+            molecule.atom_bonds()[atom]
+                .iter()
+                .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+        })
+        .collect()
+}
+
+/// Refuses a Kekulé structure that leaves a neutral, closed-shell atom
+/// written aromatic at a valence its element does not have.
+///
+/// A lower-case atom takes its hydrogens before its bonds are localized, so
+/// localizing can leave it between valences: `pppp` in a ring gave one
+/// phosphorus four bonds, no hydrogen and no unpaired electron. No SMILES
+/// spells that atom. Written as `[P]` it reads back as a radical, and as `P`
+/// with a hydrogen, so the canonical form of the canonical form was not the
+/// canonical form. RDKit refuses such strings too.
+fn check_localized_valences(
+    molecule: &MolecularGraph,
+    written_aromatic: &[usize],
+    smiles: &str,
+) -> Result<(), SMILESParseError> {
+    for &atom in written_aromatic {
+        let element = molecule.atomic_numbers()[atom];
+        if !matches!(element, 5 | 6 | 7 | 8 | 15 | 16 | 33 | 34 | 52)
+            || molecule.charges()[atom] != 0
+            || molecule.radical_states()[atom] != 0
+        {
+            continue;
+        }
+        let bonded = molecule.actual_valency(atom);
+        if crate::molecule::base::saturating_valency(element, 0, bonded) != Some(bonded) {
+            let symbol = element.atomic_symbol().unwrap_or("?");
+            return Err(SMILESParseError::Kekulization(format!(
+                "atom {} ({symbol}) is left with {bonded} bonds, which is not a valence it has, in {smiles:?}",
+                atom + 1
+            )));
         }
     }
     Ok(())

@@ -180,6 +180,50 @@ impl PyMolecule {
         inner.kekulize().map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }
+    fn without_stereochemistry(&self) -> Self {
+        let mut inner = self.inner.clone();
+        inner.remove_stereochemistry();
+        Self { inner }
+    }
+    /// Tetrahedral stereocentres as ``(atom, label)``: ``R``, ``S``, ``r``,
+    /// ``s`` for assigned centres the CIP rules settle, ``?`` otherwise.
+    /// Unassigned centres are listed only with ``include_unassigned=True``.
+    #[pyo3(signature = (*, include_unassigned=false))]
+    fn stereocentres(&self, include_unassigned: bool) -> Vec<(usize, &'static str)> {
+        use oxidane::molecule::cip::CipConfig;
+        self.inner
+            .tetrahedral_stereocentres(include_unassigned)
+            .into_iter()
+            .map(|c| {
+                let label = match c.cip {
+                    Some(CipConfig::R) => "R",
+                    Some(CipConfig::S) => "S",
+                    Some(CipConfig::PseudoR) => "r",
+                    Some(CipConfig::PseudoS) => "s",
+                    _ => "?",
+                };
+                (c.atom, label)
+            })
+            .collect()
+    }
+    /// Stored tetrahedral tags are relative to native index-sorted neighbours.
+    fn tetrahedral_tags(&self) -> Vec<u16> {
+        use oxidane::molecule::chirality::ChiralClass;
+        (0..self.inner.len()).map(|i| match self.inner.get_chiral_class(i) {
+            ChiralClass::TH(n) => n as u16, _ => 0
+        }).collect()
+    }
+    /// Assign a tetrahedral tag relative to native index-sorted neighbours.
+    fn with_tetrahedral_tag(&self, atom: usize, tag: u8) -> PyResult<Self> {
+        use oxidane::molecule::chirality::ChiralClass;
+        if atom >= self.inner.len() || tag > 2 {
+            return Err(PyValueError::new_err("invalid atom index or tetrahedral tag"));
+        }
+        let mut inner = self.inner.clone();
+        inner.initialize_chiral_classes();
+        inner.chiral_classes_mut().unwrap()[atom] = if tag == 0 { ChiralClass::None } else { ChiralClass::TH(tag) };
+        Ok(Self { inner })
+    }
     /// Construct a literal graph: no implicit hydrogens or aromaticity perception.
     #[staticmethod]
     ///

@@ -1,6 +1,9 @@
 """Oxidane molecules, SMARTS queries, reactions, and notebook display."""
 
 from ._oxidane import (
+    CommonCore,
+    CommonSubgraph,
+    CommonSubgraphMatch,
     MolParser,
     PyMolecule,
     PyMolecule3D,
@@ -8,6 +11,10 @@ from ._oxidane import (
     Smarts,
     canonical_smiles,
     canonical_tautomer,
+    find_common_core,
+    find_common_edge_subgraph_multi,
+    find_maximum_common_edge_subgraph,
+    find_maximum_common_induced_subgraph,
     parent_compound,
     tautomer_key,
 )
@@ -22,4 +29,7 @@ __all__ = [
     "Smarts", "Reaction", "ReactionSmarts",
     "canonical_smiles", "canonical_tautomer", "tautomer_key", "parent_compound",
     "process_file",
+    "CommonCore", "find_common_core",
+    "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
+    "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
 ]

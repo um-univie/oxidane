@@ -1,4 +1,5 @@
 //! Migrated from um-univie/molecules-py, commit 0f1eaed5e592d00b131da387600146d733628262.
+mod common_subgraph;
 mod graph_edit;
 mod inspection;
 
@@ -384,6 +385,50 @@ impl PyMolecule {
     }
     fn to_smiles(&self) -> String {
         self.inner.to_smiles()
+    }
+    /// A readable query for this molecule's non-hydrogen atoms, written
+    /// depth-first as :func:`find_common_core` writes a core: ``atoms`` is
+    /// ``"elements"`` (``[#6]``, hydrogens and charge left open) or
+    /// ``"exact"``; ``bonds`` is ``"order"``, ``"aromatic_as_single"`` or
+    /// ``"any"``. Returns ``(smarts, atoms)``, ``atoms`` giving the molecule
+    /// atom behind each query atom.
+    #[pyo3(signature = (*, atoms="elements", bonds="order"))]
+    fn to_query_smarts(&self, atoms: &str, bonds: &str) -> PyResult<(String, Vec<usize>)> {
+        use oxidane::graph_algorithms::mcsplit::{AtomComparison, BondComparison, CommonCore, McsOptions};
+        let options = McsOptions {
+            atoms: match atoms {
+                "elements" => AtomComparison::Elements,
+                "exact" => AtomComparison::Exact,
+                _ => return Err(PyValueError::new_err("atoms must be 'elements' or 'exact'")),
+            },
+            bonds: match bonds {
+                "order" => BondComparison::Order,
+                "aromatic_as_single" => BondComparison::AromaticAsSingle,
+                "any" => BondComparison::Any,
+                _ => return Err(PyValueError::new_err("bonds must be 'order', 'aromatic_as_single' or 'any'")),
+            },
+            ..Default::default()
+        };
+        let heavy: Vec<usize> = (0..self.inner.len())
+            .filter(|&i| self.inner.atomic_numbers()[i] != 1 || !graph_edit::plain_hydrogen(&self.inner, i))
+            .collect();
+        if heavy.is_empty() {
+            return Err(PyValueError::new_err("no atoms to query"));
+        }
+        let keep: std::collections::HashSet<usize> = heavy.iter().copied().collect();
+        let mut reference_bonds = Vec::new();
+        let mut observed_orders = Vec::new();
+        for (a, neighbours) in self.inner.atom_bonds().iter().enumerate() {
+            for bond in neighbours {
+                let b = bond.target();
+                if a < b && keep.contains(&a) && keep.contains(&b) {
+                    reference_bonds.push((a, b));
+                    observed_orders.push(vec![bond.bond_order()]);
+                }
+            }
+        }
+        let core = CommonCore { reference_atoms: heavy, reference_bonds, timed_out: false, observed_orders };
+        Ok(core.smarts(&self.inner, &options))
     }
     fn canonize_mol(&self) -> Self {
         Self {
@@ -1047,6 +1092,7 @@ fn parent_compound(
 
 #[pymodule]
 fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    common_subgraph::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_smiles, module)?)?;
     module.add_function(wrap_pyfunction!(tautomer_key, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_tautomer, module)?)?;

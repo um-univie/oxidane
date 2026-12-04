@@ -273,6 +273,7 @@ impl<'a> SMILESParser<'a> {
                 molecule
                     .localize_aromatic_bonds()
                     .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                settle_localized_radicals(molecule, &written_aromatic);
                 check_localized_valences(molecule, &written_aromatic, smiles)?;
                 // Bonds are whole now, so an atom's count is exact; after
                 // perception an aromatic bond only counts as one and a half.
@@ -293,6 +294,10 @@ impl<'a> SMILESParser<'a> {
                 localized
                     .localize_aromatic_bonds()
                     .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                settle_localized_radicals(&mut localized, &written_aromatic);
+                for &atom in &written_aromatic {
+                    molecule.radical_states_mut()[atom] = localized.radical_states()[atom];
+                }
                 check_localized_valences(&localized, &written_aromatic, smiles)?;
                 check_valences(&localized, smiles)?;
             }
@@ -1479,6 +1484,30 @@ fn written_aromatic_atoms(molecule: &MolecularGraph) -> Vec<usize> {
                 .any(|bond| bond.bond_order() == BondOrder::Aromatic)
         })
         .collect()
+}
+
+/// Recounts the unpaired electrons of bracket atoms written aromatic, now
+/// that their bonds are whole.
+///
+/// A bracket atom's unpaired electrons are counted when it is read, and for
+/// one written aromatic that count can only guess at the bonds the Kekulé
+/// structure will give it. `C1pp[b]*[b]1` gave both borons an unpaired
+/// electron; localizing then gave one of them a double bond, three bonds and
+/// the electron besides. Written `[B]`, that boron reads back with none, so
+/// the canonical form changed on rereading. Only atoms already carrying an
+/// electron are recounted: an atom written in brackets with none stays so.
+fn settle_localized_radicals(molecule: &mut MolecularGraph, written_aromatic: &[usize]) {
+    for &atom in written_aromatic {
+        if molecule.radical_states()[atom] == 0 {
+            continue;
+        }
+        let element = molecule.atomic_numbers()[atom];
+        let charge = molecule.charges()[atom];
+        let bonded = molecule.actual_valency(atom);
+        if let Some(full) = crate::molecule::base::saturating_valency(element, charge, bonded) {
+            molecule.radical_states_mut()[atom] = (full - bonded).max(0) as u8;
+        }
+    }
 }
 
 /// Refuses a Kekulé structure that leaves a neutral, closed-shell atom

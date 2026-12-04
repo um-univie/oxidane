@@ -1281,11 +1281,11 @@ impl ChiralClassifier for Molecule3D {
 
         let neighbor_positions: Vec<(Vector3D, usize)> = neighbors
             .iter()
-            .map(|&neighbor| {
-                (
-                    self.get_atom_position(neighbor.target()).unwrap(),
+            .filter_map(|&neighbor| {
+                Some((
+                    self.get_atom_position(neighbor.target())?,
                     neighbor.target(),
-                )
+                ))
             })
             .collect();
 
@@ -1297,6 +1297,14 @@ impl ChiralClassifier for Molecule3D {
             .iter()
             .map(|&(pos, index)| (pos - central_position, index))
             .collect();
+
+        // Six neighbours are an octahedron only when they form three opposite
+        // pairs. A distorted or degenerate set -- coordinates read from a
+        // damaged file, two ligands on one spot -- has fewer, and reading a
+        // viewing axis off the first pair of none indexed an empty list.
+        if self.find_opposite_pairs(&vectors).len() != 3 {
+            return ChiralClass::None;
+        }
 
         let ((shape, winding), viewing_axis) = self.identify_octahedral_configuration(&vectors);
         let oh_number = self.assign_oh_number(shape, &viewing_axis, winding);

@@ -179,6 +179,20 @@ pub(super) fn build(inchi: &InChI) -> Result<Vec<MolecularGraph>, InChIError> {
             }
         })
         .collect();
+    // An InChI component is connected, so n atoms need at least n - 1 bonds.
+    // A formula with no connection layer, `InChI=1S/C3000`, was handed to the
+    // solver regardless, which searched for half a minute before finding no
+    // structure.
+    for (index, component) in inchi.components.iter().enumerate() {
+        let atoms = component.elements.len();
+        if atoms > 1 && component.bonds.len() + 1 < atoms {
+            return Err(InChIError::Inconsistent(format!(
+                "component {} has {atoms} atoms but {} bonds, too few to connect them",
+                index + 1,
+                component.bonds.len()
+            )));
+        }
+    }
     let removals = take_protons_before_solving(&mut prepared, inchi.protons);
 
     let mut solved = Vec::with_capacity(prepared.len());

@@ -1,0 +1,22 @@
+oxidane surge module (src/surge/, src/bin/surge.rs, tests/surge.rs)
+
+This module is a Rust translation of surge 2.0, the chemical structure
+generator by Brendan McKay and Christoph Steinbeck,
+https://github.com/StructureGenerator/surge (commit 3f8ad4c9, March 2026).
+surge is copyright Brendan McKay and licensed under the Apache License,
+Version 2.0, a copy of which is in LICENSE in this directory.
+
+The translation was modified from the original: it is written in Rust, uses
+the canonaut crate's graph enumeration (its port of nauty's geng) and
+automorphism-group routines in place of nauty's,
+reports errors instead of exiting, adds a multi-threaded driver whose output
+is in the single-threaded order, and does not include gzip output or the -m,
+-G and -O switches. surge's planarity.c (copyright Magma project) is not
+used: after surge's own reduction step, planarity is decided by an
+independent implementation of the left-right planarity test (Brandes 2009).
+
+These files are licensed under the Apache License, Version 2.0, unlike the
+rest of oxidane, which is MIT licensed.
+
+Please cite: B. D. McKay, M. A. Yirik and C. Steinbeck, "Surge: a fast
+open-source chemical graph generator", J. Cheminform. 14, 24 (2022).

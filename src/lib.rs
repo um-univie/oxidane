@@ -15,6 +15,8 @@ pub mod molecular_formula;
 pub mod molecule;
 pub mod prelude;
 pub mod random;
+#[cfg(feature = "surge")]
+pub mod surge;
 #[cfg(test)]
 mod tests;
 pub mod vector;

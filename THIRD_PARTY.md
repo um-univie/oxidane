@@ -106,8 +106,22 @@ implementing Rappe & Goddard, *J. Phys. Chem.* **1991**, 95, 3358.
 ## Canonaut — Apache-2.0
 
 Graph canonicalization uses the [canonaut](https://crates.io/crates/canonaut)
-crate, version 1.1.0 or later, from crates.io. Its licence and `NOTICE` ship
+crate, version 1.2.0 or later, from crates.io. Its licence and `NOTICE` ship
 with the crate.
+
+## surge — Apache-2.0
+
+`src/surge/`, `src/bin/surge.rs` and `tests/surge.rs` are a Rust translation
+of [surge](https://github.com/StructureGenerator/surge) 2.0 by Brendan McKay
+and Christoph Steinbeck, copyright Brendan McKay. Unlike the rest of oxidane,
+these files are under the Apache License, Version 2.0; the licence and a
+notice describing the changes are in `src/surge/LICENSE` and
+`src/surge/NOTICE`. They are compiled only with the `surge` feature.
+
+### Please also cite
+
+B. D. McKay, M. A. Yirik and C. Steinbeck, "Surge: a fast open-source
+chemical graph generator", *J. Cheminform.* **14**, 24 (2022).
 
 ## InChI — MIT
 

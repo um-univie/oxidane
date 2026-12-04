@@ -2,7 +2,7 @@
 name = "oxidane-python"
 version = "0.4.0"
 edition = "2024"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 publish = false
 
 [lib]
@@ -13,3 +13,8 @@ crate-type = ["cdylib"]
 oxidane = { path = "../.." }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39", "generate-import-lib"] }
 rayon = "1.12"
+
+[features]
+# Isomer generation from a formula (oxidane's Apache-2.0 surge port).
+default = ["surge"]
+surge = ["oxidane/surge"]

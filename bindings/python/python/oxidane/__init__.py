@@ -18,6 +18,10 @@ from ._oxidane import (
     parent_compound,
     tautomer_key,
 )
+try:  # absent when the bindings are built without the "surge" feature
+    from ._oxidane import count_isomers, generate_isomers
+except ImportError:  # pragma: no cover
+    pass
 from ._display import Reaction
 from ._files import process_file
 
@@ -33,3 +37,5 @@ __all__ = [
     "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
     "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
 ]
+if "generate_isomers" in globals():
+    __all__ += ["generate_isomers", "count_isomers"]

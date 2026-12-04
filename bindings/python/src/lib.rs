@@ -1369,8 +1369,200 @@ fn parent_compound(
     })
 }
 
+#[cfg(feature = "surge")]
+mod isomers {
+    use super::*;
+    use oxidane::surge::{AromaticDedup, CountRange, ElementDefinition, IsomerGenerator, IsomerOptions};
+    use std::ops::ControlFlow;
+
+    /// An int (exact count) or a `(low, high)` pair, `high` None for no limit.
+    fn count_range(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<CountRange>> {
+        let Some(value) = value else { return Ok(None) };
+        if let Ok(n) = value.extract::<usize>() {
+            return Ok(Some((n, Some(n))));
+        }
+        let (low, high): (usize, Option<usize>) = value
+            .extract()
+            .map_err(|_| PyTypeError::new_err("expected an int or a (low, high) pair"))?;
+        Ok(Some((low, high)))
+    }
+
+    /// None/False: off; True or "carbon": surge's -R; "perceived": oxidane's
+    /// aromaticity perception.
+    fn aromatic(value: Option<&Bound<'_, PyAny>>) -> PyResult<AromaticDedup> {
+        let Some(value) = value else { return Ok(AromaticDedup::Off) };
+        if let Ok(flag) = value.extract::<bool>() {
+            return Ok(if flag { AromaticDedup::CarbonRings } else { AromaticDedup::Off });
+        }
+        match value.extract::<String>().as_deref() {
+            Ok("carbon") => Ok(AromaticDedup::CarbonRings),
+            Ok("perceived") => Ok(AromaticDedup::Perceived),
+            _ => Err(PyValueError::new_err("aromatic_dedup must be a bool, \"carbon\" or \"perceived\"")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn options(
+        edges: Option<&Bound<'_, PyAny>>,
+        three_cycles: Option<&Bound<'_, PyAny>>,
+        four_cycles: Option<&Bound<'_, PyAny>>,
+        five_cycles: Option<&Bound<'_, PyAny>>,
+        six_cycles: Option<&Bound<'_, PyAny>>,
+        carbon_six_rings: Option<&Bound<'_, PyAny>>,
+        max_degree: usize,
+        max_coordination: usize,
+        no_triple_bonds: bool,
+        even_cycles_only: bool,
+        planar: bool,
+        forbidden: Vec<u8>,
+        aromatic_dedup: Option<&Bound<'_, PyAny>>,
+        elements: Vec<String>,
+    ) -> PyResult<IsomerOptions> {
+        let extra_elements = elements
+            .iter()
+            .map(|e| match ElementDefinition::parse_prefix(e) {
+                Ok((def, "")) => Ok(def),
+                Ok(_) => Err(PyValueError::new_err(format!("trailing text in element {e:?}"))),
+                Err(error) => Err(PyValueError::new_err(error.to_string())),
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(IsomerOptions {
+            edges: count_range(edges)?,
+            max_degree,
+            max_coordination,
+            no_triple_bonds,
+            three_cycles: count_range(three_cycles)?,
+            four_cycles: count_range(four_cycles)?,
+            five_cycles: count_range(five_cycles)?,
+            six_cycles: count_range(six_cycles)?,
+            carbon_six_rings: count_range(carbon_six_rings)?,
+            even_cycles_only,
+            planar,
+            forbidden,
+            aromatic_dedup: aromatic(aromatic_dedup)?,
+            extra_elements,
+            threads: 1,
+        })
+    }
+
+    /// Every constitutional isomer of `formula`, as surge would write it.
+    /// `format` is "smiles", "sdf" or "alphabetic"; `limit` stops early.
+    #[pyfunction]
+    #[pyo3(signature = (formula, *, format="smiles", limit=None, edges=None, three_cycles=None,
+        four_cycles=None, five_cycles=None, six_cycles=None, carbon_six_rings=None, max_degree=4,
+        max_coordination=4, no_triple_bonds=false, even_cycles_only=false, planar=false, forbidden=Vec::new(),
+        aromatic_dedup=None, elements=Vec::new(), threads=1))]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn generate_isomers(
+        py: Python<'_>,
+        formula: &str,
+        format: &str,
+        limit: Option<usize>,
+        edges: Option<&Bound<'_, PyAny>>,
+        three_cycles: Option<&Bound<'_, PyAny>>,
+        four_cycles: Option<&Bound<'_, PyAny>>,
+        five_cycles: Option<&Bound<'_, PyAny>>,
+        six_cycles: Option<&Bound<'_, PyAny>>,
+        carbon_six_rings: Option<&Bound<'_, PyAny>>,
+        max_degree: usize,
+        max_coordination: usize,
+        no_triple_bonds: bool,
+        even_cycles_only: bool,
+        planar: bool,
+        forbidden: Vec<u8>,
+        aromatic_dedup: Option<&Bound<'_, PyAny>>,
+        elements: Vec<String>,
+        threads: usize,
+    ) -> PyResult<Vec<String>> {
+        let options = options(
+            edges, three_cycles, four_cycles, five_cycles, six_cycles, carbon_six_rings, max_degree,
+            max_coordination, no_triple_bonds, even_cycles_only, planar, forbidden, aromatic_dedup, elements,
+        )?;
+        let kind = match format {
+            "smiles" => 0,
+            "sdf" => 1,
+            "alphabetic" => 2,
+            _ => return Err(PyValueError::new_err("format must be \"smiles\", \"sdf\" or \"alphabetic\"")),
+        };
+        let mut surge = IsomerGenerator::from_surge_formula(formula, &options).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let write = |m: &oxidane::surge::Isomer<'_>, out: &mut Vec<String>| {
+            let mut s = Vec::new();
+            match kind {
+                0 => m.write_smiles(&mut s),
+                1 => m.write_sdf(&mut s),
+                _ => m.write_alphabetic(&mut s),
+            }
+            out.push(String::from_utf8(s).expect("surge output is ASCII"));
+        };
+        py.detach(|| {
+            let mut out = Vec::new();
+            let full = |out: &Vec<String>| limit.is_some_and(|l| out.len() >= l);
+            let result = if threads == 1 {
+                surge.generate(|m| {
+                    if full(&out) {
+                        return ControlFlow::Break(());
+                    }
+                    write(m, &mut out);
+                    ControlFlow::Continue(())
+                })
+            } else {
+                surge.generate_parallel(threads, write, |batch| {
+                    out.extend(batch);
+                    if full(&out) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+                })
+            };
+            if let Some(l) = limit {
+                out.truncate(l);
+            }
+            result.map(|_| out)
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// The number of constitutional isomers `generate_isomers` would return.
+    #[pyfunction]
+    #[pyo3(signature = (formula, *, edges=None, three_cycles=None, four_cycles=None,
+        five_cycles=None, six_cycles=None, carbon_six_rings=None, max_degree=4,
+        max_coordination=4, no_triple_bonds=false, even_cycles_only=false, planar=false, forbidden=Vec::new(),
+        aromatic_dedup=None, elements=Vec::new(), threads=1))]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn count_isomers(
+        py: Python<'_>,
+        formula: &str,
+        edges: Option<&Bound<'_, PyAny>>,
+        three_cycles: Option<&Bound<'_, PyAny>>,
+        four_cycles: Option<&Bound<'_, PyAny>>,
+        five_cycles: Option<&Bound<'_, PyAny>>,
+        six_cycles: Option<&Bound<'_, PyAny>>,
+        carbon_six_rings: Option<&Bound<'_, PyAny>>,
+        max_degree: usize,
+        max_coordination: usize,
+        no_triple_bonds: bool,
+        even_cycles_only: bool,
+        planar: bool,
+        forbidden: Vec<u8>,
+        aromatic_dedup: Option<&Bound<'_, PyAny>>,
+        elements: Vec<String>,
+        threads: usize,
+    ) -> PyResult<u64> {
+        let options = options(
+            edges, three_cycles, four_cycles, five_cycles, six_cycles, carbon_six_rings, max_degree,
+            max_coordination, no_triple_bonds, even_cycles_only, planar, forbidden, aromatic_dedup, elements,
+        )?;
+        let mut surge = IsomerGenerator::from_surge_formula(formula, &options).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        py.detach(|| if threads == 1 { surge.count() } else { surge.count_parallel(threads) })
+            .map(|stats| stats.molecules)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
 #[pymodule]
 fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "surge")]
+    {
+        module.add_function(wrap_pyfunction!(isomers::generate_isomers, module)?)?;
+        module.add_function(wrap_pyfunction!(isomers::count_isomers, module)?)?;
+    }
     common_subgraph::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_smiles, module)?)?;
     module.add_function(wrap_pyfunction!(tautomer_key, module)?)?;

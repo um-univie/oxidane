@@ -534,6 +534,37 @@ errors raise `OSError`, and malformed XYZ frames raise `ValueError` instead of
 being skipped silently. Multiple XYZ frames are returned separately, including
 the blank-line-separated atom blocks accepted by the original bindings.
 
+## Isomers from a formula
+
+`generate_isomers` and `count_isomers` run oxidane's port of the surge 2.0
+structure generator: every constitutional isomer of a molecular formula,
+written as surge writes it.
+
+```python
+import oxidane as ox
+
+assert ox.count_isomers("C6H6") == 217
+assert ox.count_isomers("C6H6", three_cycles=0, no_triple_bonds=True) < 217
+smiles = ox.generate_isomers("C4H6")
+assert len(smiles) == 9
+assert len(ox.generate_isomers("C8H18", limit=5)) == 5
+assert ox.generate_isomers("C7H8O", threads=4) == ox.generate_isomers("C7H8O")
+```
+
+Ring counts (`three_cycles` to `six_cycles`, `carbon_six_rings`) and `edges`
+take an exact count or a `(low, high)` pair, with `high` None for no limit.
+`forbidden` lists surge's `-B` substructure sets, `planar` and
+`even_cycles_only` restrict the graphs, and `elements` adds surge `-E`
+element definitions. `aromatic_dedup=True` (or `"carbon"`) is surge's `-R`;
+`"perceived"` keeps one Kekulé structure per molecule under oxidane's own
+aromaticity model. `format` is `"smiles"`, `"sdf"` or `"alphabetic"`.
+`threads=0` uses every core, and the output is the same on any number of
+threads.
+
+The generator is under the Apache License 2.0, unlike the rest of oxidane
+(see `LICENSE-APACHE` and `NOTICE`). Please cite B. D. McKay, M. A. Yirik and
+C. Steinbeck, *J. Cheminform.* **14**, 24 (2022) when you use it.
+
 ## Jupyter rendering
 
 ```python

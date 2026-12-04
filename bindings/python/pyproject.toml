@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "oxidane"
-version = "0.3.2"
+version = "0.4.0"
 description = "Python bindings for the Oxidane cheminformatics library"
 readme = { content-type = "text/markdown", text = """
 # Oxidane

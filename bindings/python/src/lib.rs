@@ -12,7 +12,7 @@ use oxidane::io::{
     SMARTSMatcher, SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
 use oxidane::molecule::base::MoleculeCore;
-use oxidane::molecule::draw::Draw;
+use oxidane::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
 use oxidane::molecule::mass_spec::{ParentOptions, parent_smiles};
 use oxidane::molecule::reaction::ReactionSmarts as RustReaction;
 use oxidane::molecule::tautomer::{TautomerRules, normalized_smiles, tautomer_key_from_smiles};
@@ -52,6 +52,49 @@ fn svg(py: Python<'_>, raw: String, width: u32, height: u32) -> PyResult<String>
         .getattr("resize_svg")?
         .call1((raw, width, height))?
         .extract()
+}
+
+fn colour(value: &Bound<'_, PyAny>) -> PyResult<Rgb> {
+    let invalid = || PyValueError::new_err(format!("invalid colour {value}: use '#rrggbb' or an RGB tuple in [0, 1]"));
+    if let Ok(text) = value.extract::<String>() {
+        let hex = text.strip_prefix('#').ok_or_else(invalid)?;
+        let digits: Vec<u8> = hex
+            .chars()
+            .map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect::<Option<_>>()
+            .ok_or_else(invalid)?;
+        return match digits[..] {
+            [r, g, b] => Ok(Rgb(r * 17, g * 17, b * 17)),
+            [r1, r2, g1, g2, b1, b2] => Ok(Rgb(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2)),
+            _ => Err(invalid()),
+        };
+    }
+    let (r, g, b) = value.extract::<(f64, f64, f64)>().map_err(|_| invalid())?;
+    let channel = |x: f64| {
+        if (0.0..=1.0).contains(&x) {
+            Ok((x * 255.0).round() as u8)
+        } else {
+            Err(invalid())
+        }
+    };
+    Ok(Rgb(channel(r)?, channel(g)?, channel(b)?))
+}
+
+/// A list of keys (default colour) or a dict from key to colour.
+fn coloured<K>(
+    value: &Bound<'_, PyAny>,
+    key: impl Fn(&Bound<'_, PyAny>) -> PyResult<K>,
+) -> PyResult<Vec<(K, Rgb)>> {
+    if let Ok(mapping) = value.cast::<pyo3::types::PyDict>() {
+        return mapping
+            .iter()
+            .map(|(k, v)| Ok((key(&k)?, colour(&v)?)))
+            .collect();
+    }
+    value
+        .try_iter()?
+        .map(|item| Ok((key(&item?)?, Rgb::DEFAULT_HIGHLIGHT)))
+        .collect()
 }
 
 fn plot(py: Python<'_>, svg: String) -> PyResult<()> {
@@ -133,6 +176,60 @@ impl Smarts {
     }
     fn bonds(&self) -> Vec<(usize, usize, String)> {
         self.inner.bonds.iter().map(|(a,b,e)| (*a,*b,inspection::bond_symbol(e).to_owned())).collect()
+    }
+    /// The query's atoms and bonds as a literal graph, for drawing and layout.
+    ///
+    /// Atom *i* is query atom *i*: its element where the query fixes one,
+    /// otherwise ``*``, with any charge or isotope the query fixes. Bonds keep
+    /// their order; a bond the query leaves open (``~``, ``-,:``) is aromatic
+    /// between two aromatic atoms and single otherwise. No hydrogens are
+    /// added. This is a picture of the query, never a substitute for it.
+    fn as_graph(&self) -> PyResult<PyMolecule> {
+        Ok(PyMolecule { inner: self.display_graph()? })
+    }
+    /// Draw the query as :meth:`as_graph` lays it out; takes the same
+    /// keyword arguments as ``Molecule.to_svg``.
+    #[pyo3(signature = (**kwargs))]
+    fn to_svg(&self, py: Python<'_>, kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<String> {
+        let graph = Py::new(py, PyMolecule { inner: self.display_graph()? })?;
+        graph.bind(py).call_method("to_svg", (), kwargs)?.extract()
+    }
+    fn _repr_svg_(&self, py: Python<'_>) -> PyResult<String> {
+        self.to_svg(py, None)
+    }
+}
+
+impl Smarts {
+    fn display_graph(&self) -> PyResult<MolecularGraph> {
+        let properties: Vec<_> = self.inner.atoms.iter().map(inspection::atom_properties).collect();
+        if properties.is_empty() {
+            return Err(PyValueError::new_err("query has no atoms"));
+        }
+        let atomic_numbers: Vec<u8> = properties
+            .iter()
+            .map(|p| p.0.and_then(|z| u8::try_from(z).ok()).filter(|&z| z <= 118).unwrap_or(0))
+            .collect();
+        let charges = properties.iter().map(|p| p.2.unwrap_or(0)).collect();
+        let isotopes = properties
+            .iter()
+            .zip(&atomic_numbers)
+            .map(|(p, &z)| p.4.filter(|&i| z != 0 && i > 0))
+            .collect();
+        let aromatic = |i: usize| properties[i].1;
+        let bonds = self
+            .inner
+            .bonds
+            .iter()
+            .map(|(a, b, e)| {
+                let symbol = match inspection::bond_symbol(e) {
+                    "~" | "-,:" if aromatic(*a) && aromatic(*b) => ":",
+                    "~" | "-,:" => "-",
+                    other => other,
+                };
+                (*a, *b, symbol.to_owned())
+            })
+            .collect();
+        graph_edit::from_graph(atomic_numbers, bonds, Some(charges), Some(isotopes), None, false)
     }
 }
 
@@ -586,21 +683,196 @@ impl PyMolecule {
     }
 
     /// Export a 2D SVG without importing IPython or displaying anything.
-    #[pyo3(signature = (*, width=400, height=300))]
-    fn to_svg(&self, py: Python<'_>, width: u32, height: u32) -> PyResult<String> {
-        svg(py, self.inner.to_svg(), width, height)
+    ///
+    /// ``highlight_atoms`` is a list of atom indices (default colour) or a
+    /// dict from index to colour; ``highlight_bonds`` is ``None`` (bonds whose
+    /// atoms share a highlight colour), a list of ``(i, j)`` pairs, or a dict
+    /// from pair to colour. Colours are ``"#rgb"``, ``"#rrggbb"`` or an RGB
+    /// tuple of floats in [0, 1]. ``atom_notes`` maps indices to short text;
+    /// ``atom_indices=True`` numbers every heavy atom. ``atom_labels`` maps
+    /// indices to text drawn in place of the element symbol (``{0: "R"}``).
+    ///
+    /// ``coordinates`` gives one ``(x, y)`` per atom, in atom order, to draw
+    /// instead of the generated layout (for example a rotated
+    /// :meth:`coordinates_2d`); wedges follow the given geometry.
+    /// ``font_size``, ``stroke_width``, ``bond_length`` and ``padding`` are in
+    /// pixels; ``atom_colors=False`` draws every label in the bond colour, and
+    /// ``background=False`` leaves the background transparent; ``note_scale``
+    /// sets the note font size relative to the label font.
+    /// ``fold_stereo_hydrogens=True`` hides the hydrogen of a stereocentre that
+    /// has an exocyclic heavy substituent to carry the wedge.
+    #[pyo3(signature = (*, width=400, height=300, highlight_atoms=None, highlight_bonds=None,
+                        atom_notes=None, atom_indices=false, highlight_radius=0.3,
+                        atom_labels=None, coordinates=None, font_size=None, stroke_width=None,
+                        bond_length=None, padding=None, atom_colors=true, background=true,
+                        note_scale=0.6, fold_stereo_hydrogens=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn to_svg(
+        &self,
+        py: Python<'_>,
+        width: u32,
+        height: u32,
+        highlight_atoms: Option<&Bound<'_, PyAny>>,
+        highlight_bonds: Option<&Bound<'_, PyAny>>,
+        atom_notes: Option<HashMap<usize, String>>,
+        atom_indices: bool,
+        highlight_radius: f64,
+        atom_labels: Option<HashMap<usize, String>>,
+        coordinates: Option<Vec<(f64, f64)>>,
+        font_size: Option<f64>,
+        stroke_width: Option<f64>,
+        bond_length: Option<f64>,
+        padding: Option<f64>,
+        atom_colors: bool,
+        background: bool,
+        note_scale: f64,
+        fold_stereo_hydrogens: bool,
+    ) -> PyResult<String> {
+        Ok(self
+            .draw(py, width, height, highlight_atoms, highlight_bonds, atom_notes, atom_indices,
+                  highlight_radius, atom_labels, coordinates, font_size, stroke_width, bond_length,
+                  padding, atom_colors, background, note_scale, fold_stereo_hydrogens)?
+            .0)
     }
 
+    /// :meth:`to_svg` and the ``(x, y)`` at which each atom was drawn, in SVG
+    /// pixels and atom order, for placing click targets over the drawing. A
+    /// folded hydrogen reports its parent's position. Takes the same keyword
+    /// arguments as :meth:`to_svg`.
+    #[pyo3(signature = (*, width=400, height=300, highlight_atoms=None, highlight_bonds=None,
+                        atom_notes=None, atom_indices=false, highlight_radius=0.3,
+                        atom_labels=None, coordinates=None, font_size=None, stroke_width=None,
+                        bond_length=None, padding=None, atom_colors=true, background=true,
+                        note_scale=0.6, fold_stereo_hydrogens=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn depict(
+        &self,
+        py: Python<'_>,
+        width: u32,
+        height: u32,
+        highlight_atoms: Option<&Bound<'_, PyAny>>,
+        highlight_bonds: Option<&Bound<'_, PyAny>>,
+        atom_notes: Option<HashMap<usize, String>>,
+        atom_indices: bool,
+        highlight_radius: f64,
+        atom_labels: Option<HashMap<usize, String>>,
+        coordinates: Option<Vec<(f64, f64)>>,
+        font_size: Option<f64>,
+        stroke_width: Option<f64>,
+        bond_length: Option<f64>,
+        padding: Option<f64>,
+        atom_colors: bool,
+        background: bool,
+        note_scale: f64,
+        fold_stereo_hydrogens: bool,
+    ) -> PyResult<(String, Vec<(f64, f64)>)> {
+        self.draw(py, width, height, highlight_atoms, highlight_bonds, atom_notes, atom_indices,
+                  highlight_radius, atom_labels, coordinates, font_size, stroke_width, bond_length,
+                  padding, atom_colors, background, note_scale, fold_stereo_hydrogens)
+    }
     /// Display immediately, including inside loops. Returns None.
     #[pyo3(signature = (*, width=400, height=300))]
     fn plot(&self, py: Python<'_>, width: u32, height: u32) -> PyResult<()> {
-        plot(py, self.to_svg(py, width, height)?)
+        plot(py, self.draw(py, width, height, None, None, None, false, 0.3, None, None, None, None,
+                           None, None, true, true, 0.6, false)?.0)
     }
     fn _repr_svg_(&self, py: Python<'_>) -> PyResult<String> {
-        self.to_svg(py, 400, 300)
+        Ok(self.draw(py, 400, 300, None, None, None, false, 0.3, None, None, None, None, None, None,
+                     true, true, 0.6, false)?.0)
     }
     fn __repr__(&self) -> String {
         format!("Molecule({:?})", self.to_smiles())
+    }
+}
+
+impl PyMolecule {
+    /// Shared body of `to_svg` and `depict`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        py: Python<'_>,
+        width: u32,
+        height: u32,
+        highlight_atoms: Option<&Bound<'_, PyAny>>,
+        highlight_bonds: Option<&Bound<'_, PyAny>>,
+        atom_notes: Option<HashMap<usize, String>>,
+        atom_indices: bool,
+        highlight_radius: f64,
+        atom_labels: Option<HashMap<usize, String>>,
+        coordinates: Option<Vec<(f64, f64)>>,
+        font_size: Option<f64>,
+        stroke_width: Option<f64>,
+        bond_length: Option<f64>,
+        padding: Option<f64>,
+        atom_colors: bool,
+        background: bool,
+        note_scale: f64,
+        fold_stereo_hydrogens: bool,
+    ) -> PyResult<(String, Vec<(f64, f64)>)> {
+        if width == 0 || height == 0 {
+            return Err(PyValueError::new_err("width and height must be positive"));
+        }
+        let mut highlights = Highlights {
+            radius: highlight_radius,
+            note_scale,
+            ..Default::default()
+        };
+        if let Some(atoms) = highlight_atoms {
+            highlights.atoms = coloured(atoms, |item| item.extract::<usize>())?;
+        }
+        if let Some(bonds) = highlight_bonds {
+            highlights.bonds = Some(coloured(bonds, |item| item.extract::<(usize, usize)>())?);
+        }
+        if atom_indices {
+            highlights = highlights.with_atom_indices(&self.inner);
+        }
+        if let Some(notes) = atom_notes {
+            let mut notes: Vec<_> = notes.into_iter().collect();
+            notes.sort_unstable();
+            highlights.atom_notes.retain(|(i, _)| notes.binary_search_by_key(i, |(j, _)| *j).is_err());
+            highlights.atom_notes.extend(notes);
+        }
+        if let Some(labels) = atom_labels {
+            let mut labels: Vec<_> = labels.into_iter().collect();
+            labels.sort_unstable();
+            highlights.atom_labels = labels;
+        }
+        if let Some(points) = &coordinates {
+            if points.len() != self.inner.len() {
+                return Err(PyValueError::new_err(format!(
+                    "coordinates has {} points for {} atoms", points.len(), self.inner.len())));
+            }
+            if !points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+                return Err(PyValueError::new_err("coordinates must be finite"));
+            }
+        }
+        let defaults = DrawOptions::default();
+        let options = DrawOptions {
+            width,
+            height,
+            font_size: font_size.unwrap_or(defaults.font_size),
+            stroke_width: stroke_width.unwrap_or(defaults.stroke_width),
+            bond_length: bond_length.unwrap_or(defaults.bond_length),
+            padding: padding.unwrap_or(defaults.padding),
+            atom_colors,
+            coordinates,
+            fold_stereo_hydrogens,
+            avoid_wedge_targets: self
+                .inner
+                .tetrahedral_stereocentres(true)
+                .into_iter()
+                .filter(|c| !c.assigned)
+                .map(|c| c.atom)
+                .collect(),
+            ..defaults
+        };
+        let (raw, points) = self.inner.to_svg_with_positions(&options, &highlights);
+        let text: String = py
+            .import("oxidane._display")?
+            .getattr("resize_svg")?
+            .call1((raw, width, height, background))?
+            .extract()?;
+        Ok((text, points))
     }
 }
 

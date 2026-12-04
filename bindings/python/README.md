@@ -343,6 +343,69 @@ exact masses for labelled isotopes. Both mass methods return NaN when an
 isotope's mass is unavailable, and wildcard atoms contribute zero. Applications
 replacing another chemistry backend must account for these conventions.
 
+### Building and editing graphs
+
+Graph operations return new molecules and leave their inputs unchanged:
+
+```python
+graph = Molecule.from_graph([6, 6, 8], [(0, 1, "-"), (1, 2, "-")])
+assert graph.molecular_formula() == "C2O"       # a literal graph, no inferred H
+ethanol = graph.with_hydrogens()
+assert ethanol.molecular_formula() == "C2H6O"
+
+# Attach chlorine to atom 2 of a benzene scaffold. Existing atoms stay put.
+core = Molecule("c1ccccc1").subgraph([0, 1, 2, 3, 4, 5])
+fragment = Molecule.from_graph([17], [])
+product = core.combine(fragment).with_bond(2, 6).with_hydrogens()
+assert product.molecular_formula() == "C6H5Cl"
+```
+
+- `from_graph(atomic_numbers, bonds, charges=None, isotopes=None)` takes literal
+  atoms and `(begin, end, order)` bonds. Optional atom arrays are keyword-only
+  and must have one entry per atom. Isotopes are positive mass numbers or
+  `None`. Atomic number zero denotes a wildcard. There is no hydrogen addition,
+  aromaticity perception, stereo assignment or radical inference.
+- `subgraph(atoms, bonds=None)` keeps atoms in the supplied order. New atom
+  `i` corresponds to `atoms[i]` in the source. With `bonds=None`, all bonds
+  between selected atoms survive; with an explicit list, only those bonds
+  survive. Bond endpoints use **source** indices. An empty bond list keeps
+  the selected atoms disconnected. Empty/duplicate atom selections and
+  nonexistent/duplicate bond selections raise errors.
+- `combine(other)` appends every atom of `other` after this molecule's atoms,
+  preserving existing indices and offsetting the other's indices by
+  `self.num_atoms()`. It does not join the components with a bond.
+- `with_bond(begin, end, order="-")` adds or changes a bond without renumbering
+  atoms. `without_bond(begin, end)` removes an existing bond without removing
+  atoms. Supported input orders are `-`, `=`, `#`, `:`, `$` and `->`.
+- `with_hydrogens()` appends hydrogens according to the Rust valence model.
+  Existing atom indices survive. It does not remove existing hydrogens, so
+  use a deliberately selected scaffold when replacing H with a substituent.
+
+`from_graph` and `with_bond` check valence by default; advanced callers can
+pass `check_valence=False` for intermediate graphs. Range, duplicate-edge,
+self-edge and storage-capacity checks always apply. Valence checking is an
+upper-bound check, not full chemical sanitization: cutting an aromatic ring
+can leave aromatic bonds that do not describe a standalone molecule. Extracted
+graphs do not automatically cap broken bonds, infer radicals or re-perceive
+aromaticity. Their formulas and masses count exactly the atoms retained;
+serializing such a graph as SMILES need not produce a reparsable molecule.
+
+Extraction, bond edits and hydrogen addition preserve stereo by default. Atom
+reordering updates tetrahedral parity, allene winding and coordination classes;
+alkene geometry is carried by its substituent sides. A centre retains its local
+geometry when its defining atoms and bonds survive, even if a remote edit
+changes its CIP priority. When a defining neighbour or bond is removed, added
+or changed, only that affected stereo frame loses its annotation. Editing does
+not invent a configuration for newly created centres or assign a removed
+ligand's position to a later replacement. In particular, removing and then
+reattaching a ligand is not a stereo-retaining substitution reaction.
+
+`drop_stereo=True` explicitly discards all stereo annotations before editing,
+including directional marks while preserving their underlying bond orders.
+`combine` preserves stereo because it only offsets indices and does not change
+local connectivity. These operations track local stereo frames; they are not
+a full stereocentre-perception, RDKit sanitization or reaction API.
+
 The bindings originated as the standalone package
 [`um-univie/molecules-py`](https://github.com/um-univie/molecules-py) (commit
 `0f1eaed5e592d00b131da387600146d733628262`, 2026-02-06, including its SDF/XYZ

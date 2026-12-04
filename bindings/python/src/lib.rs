@@ -1,4 +1,5 @@
 //! Migrated from um-univie/molecules-py, commit 0f1eaed5e592d00b131da387600146d733628262.
+mod graph_edit;
 mod inspection;
 
 use oxidane::atom::Atom;
@@ -152,6 +153,10 @@ impl PyMolecule {
         if parts.is_empty() { return Err(PyValueError::new_err("InChI must contain a molecule")); }
         Ok(Self { inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()) })
     }
+    /// Ordinary terminal H atoms that the SMILES writer folds into their parent.
+    fn foldable_hydrogens(&self) -> Vec<bool> {
+        (0..self.inner.len()).map(|i| self.inner.hydrogen_folds_into_neighbour(i)).collect()
+    }
     /// Element symbols in atom order; ``*`` for a wildcard.
     fn atomic_symbols(&self) -> Vec<String> {
         (0..self.inner.len())
@@ -174,6 +179,143 @@ impl PyMolecule {
         let mut inner = self.inner.clone();
         inner.kekulize().map_err(PyValueError::new_err)?;
         Ok(Self { inner })
+    }
+    /// Construct a literal graph: no implicit hydrogens or aromaticity perception.
+    #[staticmethod]
+    ///
+    /// ``hydrogens`` gives each atom's hydrogen count, ``None`` entries taking
+    /// the valence model's; the hydrogens are appended after all given atoms.
+    #[pyo3(signature = (atomic_numbers, bonds, *, charges=None, isotopes=None, hydrogens=None, check_valence=true))]
+    fn from_graph(
+        atomic_numbers: Vec<u8>,
+        bonds: Vec<(usize, usize, String)>,
+        charges: Option<Vec<i8>>,
+        isotopes: Option<Vec<Option<u16>>>,
+        hydrogens: Option<Vec<Option<u8>>>,
+        check_valence: bool,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: graph_edit::from_graph(atomic_numbers, bonds, charges, isotopes, hydrogens, check_valence)?,
+        })
+    }
+
+    /// The same molecule with ordinary hydrogens moved after every other atom.
+    ///
+    /// Other atoms keep their relative order, so their indices become what a
+    /// hydrogen-suppressed toolkit would assign. Stereo is kept.
+    #[pyo3(signature = (*, drop_stereo=false))]
+    fn with_hydrogens_last(&self, drop_stereo: bool) -> PyResult<Self> {
+        Ok(Self { inner: graph_edit::hydrogens_last(&self.inner, drop_stereo)? })
+    }
+
+    /// Whether each atom is an ordinary hydrogen (no isotope or charge,
+    /// one bond, to a non-hydrogen).
+    fn plain_hydrogens(&self) -> Vec<bool> {
+        (0..self.inner.len()).map(|i| graph_edit::plain_hydrogen(&self.inner, i)).collect()
+    }
+
+    /// Extract atoms in the given order, optionally retaining only selected bonds.
+    /// Bond endpoints use the source molecule's indices. Hydrogens are not filled.
+    /// ``include_hydrogens=True`` appends the ordinary hydrogens bonded to the
+    /// chosen atoms, so the fragment keeps their hydrogen counts.
+    #[pyo3(signature = (atoms, *, bonds=None, drop_stereo=false, include_hydrogens=false))]
+    fn subgraph(
+        &self,
+        atoms: Vec<usize>,
+        bonds: Option<Vec<(usize, usize)>>,
+        drop_stereo: bool,
+        include_hydrogens: bool,
+    ) -> PyResult<Self> {
+        let atoms = if include_hydrogens {
+            for &atom in &atoms {
+                if atom >= self.inner.len() {
+                    return Err(pyo3::exceptions::PyIndexError::new_err(format!("atom index {atom} out of range")));
+                }
+            }
+            graph_edit::with_attached_hydrogens(&self.inner, &atoms)
+        } else {
+            atoms
+        };
+        let bonds = match (bonds, include_hydrogens) {
+            (Some(mut bonds), true) => {
+                for &h in &atoms {
+                    if graph_edit::plain_hydrogen(&self.inner, h) {
+                        let parent = self.inner.atom_bonds()[h][0].target();
+                        if atoms.contains(&parent) {
+                            bonds.push((parent, h));
+                        }
+                    }
+                }
+                bonds.sort_unstable();
+                bonds.dedup();
+                Some(bonds)
+            }
+            (bonds, _) => bonds,
+        };
+        Ok(Self {
+            inner: graph_edit::subgraph(&self.inner, &atoms, bonds, drop_stereo)?,
+        })
+    }
+
+    /// Disjoint union. The other molecule's indices are offset by self.num_atoms().
+    fn combine(&self, other: &PyMolecule) -> Self {
+        Self {
+            inner: MolecularGraph::combine(&[&self.inner, &other.inner]),
+        }
+    }
+
+    /// Add a bond or replace its order in a copy, preserving atom indices.
+    ///
+    /// ``adjust_hydrogens=True`` trades hydrogens on both ends for the change
+    /// in bond order, as a hydrogen-suppressed toolkit would; a hydrogen that
+    /// leaves a stereocentre hands its place to the new partner.
+    #[pyo3(signature = (begin, end, order="-", *, check_valence=true, drop_stereo=false, adjust_hydrogens=false))]
+    fn with_bond(
+        &self,
+        begin: usize,
+        end: usize,
+        order: &str,
+        check_valence: bool,
+        drop_stereo: bool,
+        adjust_hydrogens: bool,
+    ) -> PyResult<Self> {
+        if adjust_hydrogens {
+            let order = graph_edit::parse_bond_order(order)?;
+            return Ok(Self {
+                inner: graph_edit::rebond_adjusting_hydrogens(
+                    &self.inner, begin, end, Some(order), check_valence, drop_stereo,
+                )?,
+            });
+        }
+        Ok(Self {
+            inner: graph_edit::with_bond(
+                &self.inner, begin, end, order, check_valence, drop_stereo,
+            )?,
+        })
+    }
+
+    /// Remove an existing bond in a copy; no atoms are removed or renumbered.
+    #[pyo3(signature = (begin, end, *, drop_stereo=false, adjust_hydrogens=false))]
+    fn without_bond(&self, begin: usize, end: usize, drop_stereo: bool, adjust_hydrogens: bool) -> PyResult<Self> {
+        if adjust_hydrogens {
+            if !self.inner.atom_bonds().get(begin).is_some_and(|b| b.iter().any(|b| b.target() == end)) {
+                return Err(PyValueError::new_err("bond does not exist"));
+            }
+            return Ok(Self {
+                inner: graph_edit::rebond_adjusting_hydrogens(&self.inner, begin, end, None, false, drop_stereo)?,
+            });
+        }
+        Ok(Self {
+            inner: graph_edit::without_bond(&self.inner, begin, end, drop_stereo)?,
+        })
+    }
+
+    /// Append hydrogens according to Oxidane's valence model, keeping existing indices.
+    #[pyo3(signature = (*, drop_stereo=false))]
+    fn with_hydrogens(&self, drop_stereo: bool) -> PyResult<Self> {
+        Ok(Self {
+            inner: graph_edit::with_hydrogens(&self.inner, drop_stereo)?,
+        })
     }
 
     /// ``ring_closure_after_branch=True`` also reads a ring-closure label

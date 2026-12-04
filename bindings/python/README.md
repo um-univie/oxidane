@@ -406,6 +406,68 @@ including directional marks while preserving their underlying bond orders.
 local connectivity. These operations track local stereo frames; they are not
 a full stereocentre-perception, RDKit sanitization or reaction API.
 
+### Common-subgraph searches
+
+```python
+import oxidane as ox
+
+ring, chain = ox.Molecule("C1CCCCC1"), ox.Molecule("CCCCCC")
+match = ox.find_maximum_common_edge_subgraph(ring, chain, timeout=5.0)
+assert match.num_atoms == 6 and match.num_bonds == 5
+
+# Use BOTH atom and bond selections: the MCES omits the ring-closing bond.
+core = ring.subgraph(
+    [a for a, b in match.atom_mapping],
+    bonds=[left for left, right in match.bond_mapping],
+)
+assert len(core.bonds()) == 5
+
+result = ox.find_common_edge_subgraph_multi(
+    [ox.Molecule(s) for s in ["CCCC", "CCC", "CC"]]
+)
+assert result.num_bonds == 1 and result.heuristic
+```
+
+`find_maximum_common_edge_subgraph(a, b)` uses McSplit to maximize matched
+heavy-atom bonds. `find_maximum_common_induced_subgraph(a, b)` instead
+maximizes matched heavy atoms subject to induced adjacency; the Rust API
+reports only the bonded portion of that solution. Both return a read-only
+`CommonSubgraphMatch` with `num_atoms`, `num_bonds`, `atom_mapping` (pairs of
+input atom indices), and `bond_mapping` (pairs of input edges). Endpoint
+orientation within each edge is not a correspondence; use `atom_mapping`
+for that. Either returns `None` when no common bond is found, including
+single-atom inputs. Accessors return copies of the mapping lists.
+
+`find_common_edge_subgraph_multi(molecules)` requires at least two molecules
+and returns a read-only `CommonSubgraph` with `num_atoms`, `num_bonds`,
+`reference_atoms` and `reference_bonds` in the **first input's** indices.
+Its `heuristic` flag is always true: repeated pairwise reduction is
+order-dependent and is not a globally maximum n-ary search. `None` means
+that this reduction found no shared bond; it does not prove the inputs have
+no common bond under a different sequence of pairwise choices.
+
+All three functions accept a keyword-only `timeout` in seconds (`None` means
+unlimited). Zero expires immediately. Negative, non-finite or unrepresentable
+durations raise `ValueError`. The budget covers native preprocessing and
+search; multi-molecule reduction shares **one budget across all pairs**.
+Expiry raises `TimeoutError` rather than returning a partial optimum, a core
+validated only against a prefix of the inputs, or `None` (no result).
+The Rust recursion and line-graph construction check the deadline internally
+and unwind on expiry; there is no background search left running. Checks
+between chemistry preprocessing and reconstruction stages are cooperative:
+those individual operations are not preemptible, so a timeout is not a hard
+real-time bound on the function's total latency.
+
+All three functions accept `Molecule` objects, release the GIL during search,
+and use native atom indices, including offsets from stored hydrogens and
+disconnected components. They expose McSplit's existing policies: exact
+element/charge/isotope/aromaticity labels, bond orders, and stereo labels
+including CIP configurations. CIP priorities can differ because of substituents
+outside the common region. Searches may return disconnected cores. They do
+not expose ring-completeness, relaxed bond-order, or stereo-ignore
+options and do not reproduce RDKit `FindMCS` or Rascal semantics. Multi-molecule
+results remain heuristic even when the search finishes within its budget.
+
 The bindings originated as the standalone package
 [`um-univie/molecules-py`](https://github.com/um-univie/molecules-py) (commit
 `0f1eaed5e592d00b131da387600146d733628262`, 2026-02-06, including its SDF/XYZ

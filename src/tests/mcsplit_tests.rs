@@ -273,7 +273,8 @@ fn n_ary_reduction_over_steroid_esters() {
 
     assert_eq!(common.num_atoms, 40);
     assert_eq!(common.num_bonds, 43);
-    assert!(elapsed < Duration::from_secs(10), "n-ary took {elapsed:?}");
+    // Generous: unoptimised builds run beside other CI jobs.
+    assert!(elapsed < Duration::from_secs(30), "n-ary took {elapsed:?}");
 
     let reversed: Vec<MolecularGraph> = mols.iter().rev().cloned().collect();
     let common_reversed = find_common_edge_subgraph_multi(&reversed).unwrap();

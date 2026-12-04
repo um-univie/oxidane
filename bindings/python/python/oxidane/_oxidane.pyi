@@ -2,7 +2,9 @@
 # the column ones; the single ones come first and win, which is the intent.
 # mypy: disable-error-code="overload-overlap"
 from os import PathLike
-from typing import Iterable, List, Literal, Optional, Sequence, Union, overload
+from typing import Iterable, List, Literal, Mapping, Optional, Sequence, Union, overload
+
+_Colour = Union[str, tuple[float, float, float]]
 
 class Smarts:
     def __init__(self, smarts: str) -> None: ...
@@ -11,6 +13,9 @@ class Smarts:
     def num_atoms(self) -> int: ...
     def atom_properties(self) -> List[tuple[Optional[int], bool, Optional[int], Optional[int], Optional[int]]]: ...
     def bonds(self) -> List[tuple[int, int, str]]: ...
+    def as_graph(self) -> PyMolecule: ...
+    def to_svg(self, **kwargs: object) -> str: ...
+    def _repr_svg_(self) -> str: ...
 
 class PyMolecule:
     @staticmethod
@@ -72,7 +77,38 @@ class PyMolecule:
     def charges(self) -> List[int]: ...
     def isotopes(self) -> List[Optional[int]]: ...
     def bonds(self) -> List[tuple[int, int, str]]: ...
-    def to_svg(self, *, width: int = 400, height: int = 300) -> str: ...
+    def to_svg(self, *, width: int = 400, height: int = 300,
+               highlight_atoms: Optional[Union[Sequence[int], Mapping[int, _Colour]]] = None,
+               highlight_bonds: Optional[Union[Sequence[tuple[int, int]], Mapping[tuple[int, int], _Colour]]] = None,
+               atom_notes: Optional[Mapping[int, str]] = None,
+               atom_indices: bool = False,
+               highlight_radius: float = 0.3,
+               atom_labels: Optional[Mapping[int, str]] = None,
+               coordinates: Optional[Sequence[tuple[float, float]]] = None,
+               font_size: Optional[float] = None,
+               stroke_width: Optional[float] = None,
+               bond_length: Optional[float] = None,
+               padding: Optional[float] = None,
+               atom_colors: bool = True,
+               background: bool = True,
+               note_scale: float = 0.6,
+               fold_stereo_hydrogens: bool = False) -> str: ...
+    def depict(self, *, width: int = 400, height: int = 300,
+               highlight_atoms: Optional[Union[Sequence[int], Mapping[int, _Colour]]] = None,
+               highlight_bonds: Optional[Union[Sequence[tuple[int, int]], Mapping[tuple[int, int], _Colour]]] = None,
+               atom_notes: Optional[Mapping[int, str]] = None,
+               atom_indices: bool = False,
+               highlight_radius: float = 0.3,
+               atom_labels: Optional[Mapping[int, str]] = None,
+               coordinates: Optional[Sequence[tuple[float, float]]] = None,
+               font_size: Optional[float] = None,
+               stroke_width: Optional[float] = None,
+               bond_length: Optional[float] = None,
+               padding: Optional[float] = None,
+               atom_colors: bool = True,
+               background: bool = True,
+               note_scale: float = 0.6,
+               fold_stereo_hydrogens: bool = False) -> tuple[str, List[tuple[float, float]]]: ...
     def plot(self, *, width: int = 400, height: int = 300) -> None: ...
     def _repr_svg_(self) -> str: ...
 

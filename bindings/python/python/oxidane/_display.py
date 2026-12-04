@@ -36,7 +36,7 @@ def _root(width, height, title):
     return root
 
 
-def resize_svg(raw, width, height):
+def resize_svg(raw, width, height, background=True):
     width, height = _dimensions(width, height)
     root = ET.fromstring(raw)
     if "viewBox" not in root.attrib:
@@ -44,9 +44,10 @@ def resize_svg(raw, width, height):
     root.set("width", str(width))
     root.set("height", str(height))
     # A white background keeps chemical labels legible in dark notebooks too.
-    root.insert(0, ET.Element(f"{{{_NS}}}rect", {
-        "width": "100%", "height": "100%", "fill": "white",
-    }))
+    if background:
+        root.insert(0, ET.Element(f"{{{_NS}}}rect", {
+            "width": "100%", "height": "100%", "fill": "white",
+        }))
     return ET.tostring(root, encoding="unicode")
 
 

@@ -317,6 +317,22 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn a_selenophosphonate_centre_survives_renumbering() {
+        use crate::graph_algorithms::mol_canonization::{canonize_mol, reorder_molecule};
+        let smiles = "C1=CC=C(C=C1)[P@](=[Se])(F)[Se-]";
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        let canonical = canonize_mol(&molecule).to_smiles();
+        let n = molecule.len();
+        for shift in 1..n {
+            let order: Vec<usize> = (0..n).map(|i| (i + shift) % n).collect();
+            let mut permuted = molecule.clone();
+            reorder_molecule(&mut permuted, &order);
+            let again = MolecularGraph::from_smiles_single(&permuted.to_smiles()).unwrap();
+            assert_eq!(canonize_mol(&again).to_smiles(), canonical, "shift {shift}");
+        }
+    }
+
+    #[test]
     fn a_non_ascii_smarts_is_refused() {
         assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
     }

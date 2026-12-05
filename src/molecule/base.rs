@@ -1246,7 +1246,24 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if doubles == 0 || doubles == partners.len() {
                     continue;
                 }
-                partners.sort_by_key(|&(atom, _)| (isotope(self, atom), atom));
+                // Only where the isotopes ask for it. Between partners of one
+                // isotope the written assignment stays: at a stereocentre such
+                // as `[P@](=[Se])[Se-]` the bond orders tell the two apart,
+                // and moving the double bond by atom index inverted the centre
+                // under renumbering.
+                let mut isotopes: Vec<u16> =
+                    partners.iter().map(|&(atom, _)| isotope(self, atom)).collect();
+                isotopes.sort_unstable();
+                let mut held: Vec<u16> = partners
+                    .iter()
+                    .filter(|&&(_, double)| double)
+                    .map(|&(atom, _)| isotope(self, atom))
+                    .collect();
+                held.sort_unstable();
+                if held == isotopes[..doubles] {
+                    continue;
+                }
+                partners.sort_by_key(|&(atom, double)| (isotope(self, atom), !double, atom));
                 for (rank, &(atom, _)) in partners.iter().enumerate() {
                     let double = rank < doubles;
                     set_order(

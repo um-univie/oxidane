@@ -362,7 +362,7 @@ def test_valence_check_is_opt_in(tmp_path, capsys):
     with pytest.raises(ValueError, match="more than the 4"):
         ox.canonical_tautomer("C(C)(C)(C)(C)C", check_valence=True, errors="raise")
     assert ox.tautomer_key("[O-]Cl(=O)(=O)=O", check_valence=True, errors="raise")
-    with pytest.raises(ValueError, match="Valence"):
+    with pytest.raises(ValueError, match="has 4 bonds, more than the 3 it can have"):
         ox.Molecule("C[N](C)(C)C", check_valence=True)
     assert ox.Molecule("C[N+](C)(C)C", check_valence=True).to_smiles()
     from oxidane.__main__ import main

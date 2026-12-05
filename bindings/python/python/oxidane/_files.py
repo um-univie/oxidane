@@ -68,30 +68,35 @@ def process_file(
     check_valence: bool = False,
     chunk_size: int = 100_000,
 ) -> Dict[str, int]:
-    """Append canonical SMILES, tautomer keys and/or canonical tautomers to every
-    row of a file.
+    r"""Append canonical SMILES, tautomer keys and canonical tautomers to every row
+    of a CSV, TSV or SMILES file.
 
     Each output row is the input row followed by one field per entry of
-    `columns`. Rows are read `chunk_size` at a time and each chunk is computed on
-    every core, so files of any size stream through in bounded memory.
+    ``columns`` (``canonical_smiles``, ``tautomer_key``, ``canonical_tautomer``,
+    and ``parent`` on request). Rows are read ``chunk_size`` at a time and each
+    chunk runs on every core, so files of any size stream through in bounded
+    memory.
 
-    The delimiter follows the extension unless given: `,` for .csv, tab for .tsv,
-    and whitespace for .smi and anything else (written back as tabs). A `.gz`
-    suffix on either path compresses that side, and `-` reads standard input or
-    writes standard output. `smiles_column` is a 0-based
-    index, or a column name, which implies a header row. With a header, the
-    output header gains the names in `columns`.
+    The delimiter follows the extension unless given: ``,`` for .csv, tab for
+    .tsv, whitespace for .smi and anything else. A ``.gz`` suffix compresses
+    that side, and ``-`` reads standard input or writes standard output.
+    ``smiles_column`` is a 0-based index or a column name (which implies a
+    header row). Unreadable SMILES are handled as ``errors`` says, as in
+    :func:`canonical_smiles`; with ``"keep"`` they are copied into each field
+    and reported on stderr. ``parent=True`` computes every column from the
+    record's parent compound (see :func:`parent_compound`). Returns
+    ``{"rows": ..., "unparsed": ...}``.
 
-    A SMILES that does not parse is handled as `errors` says: "keep" (default)
-    writes the input SMILES unchanged in each result field and reports the line
-    on stderr (the first ten, then a count), "none" leaves the fields empty
-    silently, "raise" stops with ValueError. With `check_valence`, a SMILES with
-    an atom bonded past its element's valences counts as not parsing. Returns
-    counts of rows written and SMILES that did not parse.
-
-    With `parent=True` every result is computed on the parent compound (see
-    `parent_compound`) instead of the SMILES as written; the column "parent"
-    writes the parent itself.
+    >>> import oxidane as ox, os, tempfile
+    >>> folder = tempfile.mkdtemp()
+    >>> source, target = os.path.join(folder, "in.csv"), os.path.join(folder, "out.csv")
+    >>> _ = open(source, "w").write("id,smiles\n1,Oc1ccccn1\n")
+    >>> ox.process_file(source, target, smiles_column="smiles")
+    {'rows': 1, 'unparsed': 0}
+    >>> import csv
+    >>> row = list(csv.reader(open(target)))[1]
+    >>> row[2], row[4]
+    ('Oc1ncccc1', 'O=c1[nH]cccc1')
     """
     unknown = [name for name in columns if name not in COLUMNS + OPTIONAL_COLUMNS]
     if unknown:

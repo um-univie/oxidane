@@ -54,8 +54,10 @@ def test_edge_search_does_not_restore_an_unmatched_ring_bond():
 def test_no_shared_bond_is_none(search):
     assert search(ox.Molecule("C"), ox.Molecule("C")) is None
     assert search(ox.Molecule("CC"), ox.Molecule("NN")) is None
-    with pytest.raises(TypeError):
-        search("CC", ox.Molecule("CC"))
+    # A SMILES string is parsed as Molecule(smiles) would parse it.
+    assert search("CC", ox.Molecule("CC")).num_bonds == 1
+    with pytest.raises(TypeError, match="must be an oxidane.Molecule or a SMILES string"):
+        search(42, ox.Molecule("CC"))
 
 
 def test_native_charge_isotope_and_stereo_matching_policy():
@@ -87,8 +89,9 @@ def test_multiple_molecules_return_reference_edges_and_heuristic_flag():
     for molecules in [[], [ox.Molecule("CC")]]:
         with pytest.raises(ValueError, match="at least two"):
             ox.find_common_edge_subgraph_multi(molecules)
-    with pytest.raises(TypeError):
-        ox.find_common_edge_subgraph_multi(["CC", "CCC"])
+    assert ox.find_common_edge_subgraph_multi(["CC", "CCC"]).num_bonds == 1
+    with pytest.raises(TypeError, match="not a single string"):
+        ox.find_common_edge_subgraph_multi("CC")
 
 
 def test_mappings_use_native_indices_for_disconnected_components():

@@ -39,3 +39,12 @@ __all__ = [
 ]
 if "generate_isomers" in globals():
     __all__ += ["generate_isomers", "count_isomers"]
+
+from typing import TYPE_CHECKING
+
+if not TYPE_CHECKING:  # type checkers should still flag unknown names
+
+    def __getattr__(name):
+        from ._hints import message
+
+        raise AttributeError(message("module 'oxidane'", name, __all__))

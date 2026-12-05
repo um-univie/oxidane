@@ -251,7 +251,7 @@ assert flat.with_tetrahedral_tag(1, 1).stereocentres() == [(1, "R")]
 
 ## 8. Building and editing graphs
 
-Molecules are immutable. Every edit returns a new molecule. `with_bond` and
+Every edit returns a new molecule and leaves the original as it was. `with_bond` and
 `without_bond` add and remove bonds, and `adjust_hydrogens=True` takes or
 gives back the hydrogens the new valences need. `subgraph` extracts atoms by
 index. Without `include_hydrogens=True` it leaves the hydrogens behind and

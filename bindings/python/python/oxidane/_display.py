@@ -75,10 +75,16 @@ def _molecule(value):
 
 
 class Reaction:
-    """A concrete reaction scheme, without asserting chemical validity or balance.
+    r"""A reaction scheme for drawing: sequences of reactants and products, and a
+    ``name`` for the SVG title.
 
-    Participants may be molecules or SMILES strings. Repeated participants are
-    retained, and empty sides represent sources or sinks.
+    Participants are molecules or SMILES strings. Repeated participants are
+    kept, and an empty side stands for a source or sink. Nothing is checked
+    for balance or chemical validity.
+
+    >>> import oxidane as ox
+    >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
+    True
     """
 
     def __init__(self, reactants, products, *, name="Reaction"):
@@ -91,7 +97,12 @@ class Reaction:
         self.name = name
 
     def to_svg(self, *, width=800, height=260):
-        """Return an SVG scheme without displaying it or importing IPython."""
+        r"""The scheme as SVG text, without displaying it or importing IPython.
+
+        >>> import oxidane as ox
+        >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
+        True
+        """
         width, height = _dimensions(width, height)
         root = _root(width, height, self.name)
         root.set("viewBox", "0 0 800 260")
@@ -116,7 +127,11 @@ class Reaction:
         return ET.tostring(root, encoding="unicode")
 
     def plot(self, *, width=800, height=260):
-        """Display once, even inside loops. Returns None."""
+        r"""Show the scheme in a Jupyter notebook right away. Returns ``None``.
+
+        >>> import oxidane as ox
+        >>> ox.Reaction(["CCO"], ["CC=O"]).plot()  # doctest: +SKIP
+        """
         plot_svg(self.to_svg(width=width, height=height))
 
     def _repr_svg_(self):

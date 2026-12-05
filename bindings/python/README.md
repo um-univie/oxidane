@@ -616,6 +616,12 @@ uv run --with maturin maturin develop --uv --release
 uv run pytest
 ```
 
+Docstrings live in the doc comments of `src/*.rs`, and every public item has
+a `>>>` example that `tests/test_api_docs.py` runs. Editors and coding agents
+read docstrings from the `.pyi` stubs, so after changing a doc comment run
+`uv run python tools/stub_docs.py --write`; the same test fails while a stub
+is out of date.
+
 Wheels target Python's stable ABI, so a single wheel serves Python 3.9 and
 later. The following command, run from the repository root, builds a wheel for
 any x86-64 Linux system with glibc 2.17 or newer, using zig in place of a legacy

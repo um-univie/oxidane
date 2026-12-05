@@ -1,0 +1,3175 @@
+# Oxidane
+
+> Oxidane is a cheminformatics library written in Rust with a Python package
+> (`pip install oxidane`, import as `ox`). It reads and writes SMILES and SMARTS,
+> normalizes compound records (canonical SMILES, tautomer keys, canonical
+> tautomers, parent compounds), computes Morgan/ECFP and MACCS fingerprints and
+> Lipinski descriptors, finds maximum common substructures, enumerates isomers
+> of a formula (a port of surge 2.0), applies reaction SMARTS and draws SVG.
+> Batch functions take a list or pandas column of SMILES and run on every core
+> with the GIL released. Version 0.4.1.
+
+## Mental model
+
+- Everything is on the top-level module: `import oxidane as ox`. There is no
+  `Chem` submodule and no RDKit-style CamelCase API.
+- Two ways in. Module-level batch functions (`canonical_smiles`,
+  `tautomer_key`, `canonical_tautomer`, `parent_compound`,
+  `morgan_fingerprint`, `maccs_keys`, `descriptors`) take one SMILES or a
+  sequence and return one result per input. `ox.Molecule(smiles)` is a parsed
+  graph for per-molecule work.
+- A `Molecule` stores every hydrogen as an explicit atom after the heavy atoms.
+  Atom indices never change on edits; edits return a new molecule.
+- Functions that compare molecules (`find_common_core`, the MCS functions,
+  `ReactionSmarts.apply`) accept SMILES strings or `Molecule`s.
+- Fingerprints are `bytes`; keys and fingerprints are comparable only within
+  one oxidane version and one set of options.
+- Results never depend on the number of threads.
+
+## Core idioms (Python)
+
+```python
+import oxidane as ox  # everything is on the top-level module
+
+# 1. Batch functions take one SMILES or a list/pandas column and use every core.
+ox.canonical_smiles(["OCC", "C(O)C"])                 # ['OCC', 'OCC']
+ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])        # two equal keys
+ox.canonical_tautomer("Oc1ccccn1")                    # 'O=c1[nH]cccc1'
+ox.parent_compound("CC(=O)O[Na]")                     # 'OC(=O)C', salts stripped
+
+# 2. Unreadable SMILES: errors="keep" (default for normalization), "none" or "raise".
+assert ox.canonical_smiles(["CCO", "C1CC"], errors="none") == ["OCC", None]
+
+# 3. Fingerprints are packed bytes; compare with tanimoto / bulk_tanimoto.
+fps = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1O"])  # radius 2 (ECFP4), 2048 bits
+scores = ox.bulk_tanimoto(fps[0], fps)                    # [1.0, 0.33..., 0.07...]
+keys = ox.maccs_keys("c1ccccc1O")                         # 21 bytes, 167 bits
+
+# 4. Descriptors: one dict per molecule, ready for pandas.DataFrame.
+d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+assert (d["num_h_donors"], d["num_h_acceptors"], round(d["tpsa"], 2)) == (2, 2, 49.33)
+
+# 5. A Molecule for per-molecule work. Hydrogens are explicit atoms after the heavy ones.
+mol = ox.Molecule("CC(=O)Nc1ccc(O)cc1")
+assert (mol.num_atoms(), mol.num_heavy_atoms()) == (20, 11)
+assert mol.molecular_formula() == "C8H9NO2"
+
+# 6. Substructure search: SMARTS strings, or a compiled ox.Smarts reused across molecules.
+amide = ox.Smarts("[CX3](=O)[NX3]")
+assert mol.contains(amide) and mol.find_matches(amide) == [[1, 2, 3]]  # query-ordered atoms
+
+# 7. Common cores: SMILES strings or Molecules; always give a timeout.
+core = ox.find_common_core(["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"],
+                           bonds="aromatic_as_single", ring_matches_ring_only=True,
+                           complete_rings_only=True, timeout=10)
+assert core.num_bonds == 11 and not core.timed_out
+
+# 8. Edits return new molecules; indices are stable.
+ring = ox.Molecule("CCCC").with_bond(0, 3, adjust_hydrogens=True)
+assert ring.to_canonical_smiles() == "C1CCC1"
+
+# 9. Stereo: CIP labels, '?' for centres the input left open.
+assert ox.Molecule("C[C@@H](C(=O)O)N").stereocentres() == [(1, "S")]
+
+# 10. Masses: monoisotopic_mass for neutral molecules, ion_mass for m/z of charged species.
+assert round(ox.Molecule("C[NH3+]").ion_mass(), 4) == 32.0495
+
+# 11. Reactions: mapped reaction SMARTS; each result is one molecule holding all products.
+rxn = ox.ReactionSmarts("[C:1](=[O:2])[OH:3]>>[C:1](=[O:2])[O-:3]")
+assert [p.to_canonical_smiles() for p in rxn.apply("CC(=O)O")] == ["O=C([O-])C"]
+
+# 12. Drawing: SVG text, highlights from find_matches; mol.plot() in Jupyter.
+svg = mol.to_svg(highlight_atoms=[1, 2, 3])
+
+# 13. Isomers of a formula (surge 2.0 port): count first, then generate.
+assert ox.count_isomers("C6H6") == 217
+assert ox.generate_isomers("C4H6", limit=3) == ["C=C=CC", "C=CC=C", "C#CCC"]
+
+# 14. Whole files, streamed in bounded memory: ox.process_file("in.csv", "out.csv", smiles_column="smiles")
+```
+
+## Do not
+
+- Do not use RDKit names: there is no `Chem`, `MolFromSmiles`, `GetNumAtoms` or
+  `GetMorganFingerprintAsBitVect`. The error message names the oxidane spelling.
+- Do not loop over SMILES calling `ox.Molecule` when a batch function exists; the
+  batch functions are many times faster and release the GIL.
+- Do not compare oxidane fingerprints with RDKit fingerprints, or keys from
+  different oxidane versions or options.
+- Do not expect `num_atoms()` to count heavy atoms only; use `num_heavy_atoms()`.
+- Do not treat a tautomer key as a SMILES; use `canonical_tautomer` for a structure.
+- Do not run `find_common_core` on large or symmetric molecules without `timeout`,
+  and check `core.timed_out`.
+
+## Docs
+
+- [Python README](https://github.com/um-univie/oxidane/blob/main/bindings/python/README.md): every Python function with examples
+- [Python cookbook](https://github.com/um-univie/oxidane/blob/main/bindings/python/COOKBOOK.md): tested recipes and good practice
+- [Type stubs](https://github.com/um-univie/oxidane/blob/main/bindings/python/python/oxidane/_oxidane.pyi): signatures and docstrings of the whole Python API
+- [Morgan fingerprints for millions of SMILES](https://github.com/um-univie/oxidane/blob/main/bindings/python/docs/morgan-fingerprints-for-millions-of-smiles.md): timings against RDKit
+- [Multithreaded SMILES standardization](https://github.com/um-univie/oxidane/blob/main/bindings/python/docs/multithreaded-smiles-standardization.md)
+- [Lipinski descriptors for a compound library](https://github.com/um-univie/oxidane/blob/main/bindings/python/docs/lipinski-descriptors-for-a-compound-library.md): agreement with RDKit
+- [Rust cookbook](https://github.com/um-univie/oxidane/blob/main/docs/COOKBOOK.md) and [API on docs.rs](https://docs.rs/oxidane)
+- [AGENTS.md](https://github.com/um-univie/oxidane/blob/main/AGENTS.md): conventions for working on the repository
+
+## Optional
+
+- [llms-full.txt](https://github.com/um-univie/oxidane/blob/main/llms-full.txt): this file plus the full Python API reference and both cookbooks
+
+
+# Python API reference (type stubs with docstrings)
+
+### bindings/python/python/oxidane/_oxidane.pyi
+
+```python
+# A `str` is also an `Iterable[str]`, so the single-SMILES overloads overlap
+# the column ones; the single ones come first and win, which is the intent.
+# mypy: disable-error-code="overload-overlap"
+from os import PathLike
+from typing import Iterable, List, Literal, Mapping, Optional, Sequence, TypedDict, Union, overload
+
+_Colour = Union[str, tuple[float, float, float]]
+
+class Smarts:
+    r"""A compiled SMARTS (or CxSMARTS) query. Compile once and pass it to
+    :meth:`Molecule.contains` or :meth:`Molecule.find_matches` for every
+    molecule. Invalid SMARTS raises ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> phenol = ox.Smarts("c[OH]")
+    >>> [ox.Molecule(s).contains(phenol) for s in ["c1ccccc1O", "CCO"]]
+    [True, False]
+    """
+    def __init__(self, smarts: str) -> None:
+        r"""A compiled SMARTS (or CxSMARTS) query. Compile once and pass it to
+        :meth:`Molecule.contains` or :meth:`Molecule.find_matches` for every
+        molecule. Invalid SMARTS raises ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> phenol = ox.Smarts("c[OH]")
+        >>> [ox.Molecule(s).contains(phenol) for s in ["c1ccccc1O", "CCO"]]
+        [True, False]
+        """
+    @property
+    def smarts(self) -> str:
+        r"""The pattern as it was written.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("c[OH]").smarts
+        'c[OH]'
+        """
+    def num_atoms(self) -> int:
+        r"""The number of query atoms.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("c1ccccc1").num_atoms()
+        6
+        """
+    def atom_properties(self) -> List[tuple[Optional[int], bool, Optional[int], Optional[int], Optional[int]]]:
+        r"""What the query fixes for each atom, as display hints:
+        ``(atomic number, aromatic, charge, hydrogen count, isotope)`` with
+        ``None`` where the query leaves it open. OR, NOT and recursive expressions
+        fix nothing.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("[#6]=[O-]").atom_properties()
+        [(6, False, None, None, None), (8, False, -1, None, None)]
+        """
+    def bonds(self) -> List[tuple[int, int, str]]:
+        r"""The query's bonds as ``(begin, end, symbol)``.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("[#6]=[#8]").bonds()
+        [(0, 1, '=')]
+        """
+    def as_graph(self) -> PyMolecule:
+        r"""The query's atoms and bonds as a literal :class:`Molecule`, for drawing and
+        layout.
+
+        Atom *i* is query atom *i*: its element where the query fixes one,
+        otherwise ``*``, with any charge or isotope the query fixes. A bond the
+        query leaves open is aromatic between two aromatic atoms and single
+        otherwise. No hydrogens are added. This is a picture of the query, not a
+        substitute for it.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("[#6]=[#8]").as_graph().to_smiles()
+        '[C]=O'
+        """
+    def to_svg(self, **kwargs: object) -> str:
+        r"""A drawing of the query as :meth:`as_graph` lays it out; takes the keyword
+        arguments of :meth:`Molecule.to_svg`.
+
+        >>> import oxidane as ox
+        >>> ox.Smarts("c1ccccc1[OH]").to_svg().startswith("<svg")
+        True
+        """
+    def _repr_svg_(self) -> str: ...
+
+class PyMolecule:
+    r"""A molecule parsed from SMILES, with explicit hydrogens after the heavy atoms.
+
+    ``Molecule(smiles)`` parses one SMILES; a dotted SMILES gives one molecule
+    with several components. Parsing fails with ``ValueError`` on invalid
+    SMILES. ``check_valence=True`` also rejects atoms bonded past their
+    element's valences, and ``ring_closure_after_branch=True`` accepts ring
+    closure digits written after a branch, as some toolkits emit.
+
+    Indices are stable: atom *i* is the *i*-th atom of the SMILES, then the
+    hydrogens. Methods that edit the graph return a new molecule. For many
+    SMILES at once, the module-level batch functions (:func:`canonical_smiles`
+    and friends) are much faster than a loop over ``Molecule``.
+    ``PyMolecule`` is the same class under its original name.
+
+    >>> import oxidane as ox
+    >>> mol = ox.Molecule("CCO")
+    >>> mol.num_atoms(), mol.num_heavy_atoms(), mol.molecular_formula()
+    (9, 3, 'C2H6O')
+    """
+    @staticmethod
+    def from_graph(atomic_numbers: Sequence[int], bonds: Sequence[tuple[int, int, str]], *,
+                   charges: Optional[Sequence[int]] = None,
+                   isotopes: Optional[Sequence[Optional[int]]] = None,
+                   hydrogens: Optional[Sequence[Optional[int]]] = None,
+                   check_valence: bool = True) -> PyMolecule:
+        r"""Build a molecule from element numbers and bonds exactly as given, without
+        perceiving aromaticity or adding hydrogens.
+
+        ``bonds`` holds ``(begin, end, symbol)`` with the symbols of
+        :meth:`bonds`. ``hydrogens`` gives each atom's hydrogen count; ``None``
+        entries take the valence model's count, and the hydrogens are appended
+        after all given atoms. ``check_valence`` rejects impossible valences.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule.from_graph([6, 8], [(0, 1, "=")], hydrogens=[None, None]).to_canonical_smiles()
+        'O=C'
+        """
+    def subgraph(self, atoms: Sequence[int], *, bonds: Optional[Sequence[tuple[int, int]]] = None,
+                 drop_stereo: bool = False, include_hydrogens: bool = False) -> PyMolecule:
+        r"""A new molecule made of the given atoms, in the given order.
+
+        ``bonds`` restricts which bonds are kept (in this molecule's indices).
+        Hydrogens are not filled in, so cut atoms become radicals;
+        ``include_hydrogens=True`` also takes the ordinary hydrogens bonded to the
+        chosen atoms. ``drop_stereo=True`` discards stereo tags.
+
+        >>> import oxidane as ox
+        >>> ethanol = ox.Molecule("CCO")
+        >>> ethanol.subgraph([0, 1, 2], include_hydrogens=True).to_canonical_smiles()
+        'OCC'
+        """
+    def with_hydrogens_last(self, *, drop_stereo: bool = False) -> PyMolecule:
+        r"""A copy with the ordinary hydrogens moved after every other atom.
+
+        The other atoms keep their relative order, so their indices become what a
+        hydrogen-suppressed toolkit would assign. Stereo is kept unless
+        ``drop_stereo=True``.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("[H]C([H])([H])O").with_hydrogens_last().atomic_symbols()
+        ['C', 'O', 'H', 'H', 'H', 'H']
+        """
+    def plain_hydrogens(self) -> List[bool]:
+        r"""Whether each atom is an ordinary hydrogen: no isotope or charge, one bond,
+        to a non-hydrogen.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("[2H]OC").plain_hydrogens()
+        [False, False, False, True, True, True]
+        """
+    def combine(self, other: PyMolecule) -> PyMolecule:
+        r"""The disjoint union of two molecules. The other molecule's atom indices are
+        shifted by ``self.num_atoms()``.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C").combine(ox.Molecule("O")).to_canonical_smiles()
+        'C.O'
+        """
+    def with_bond(self, begin: int, end: int, order: str = "-", *,
+                  check_valence: bool = True, drop_stereo: bool = False,
+                  adjust_hydrogens: bool = False) -> PyMolecule:
+        r"""A copy with a bond added, or its order changed; atom indices are kept.
+
+        ``order`` is a bond symbol from :meth:`bonds`. ``adjust_hydrogens=True``
+        takes or returns the hydrogens the change in valence needs, as a
+        hydrogen-suppressed toolkit would; a hydrogen that leaves a stereocentre
+        hands its place to the new partner. ``check_valence`` rejects impossible
+        valences, and ``drop_stereo=True`` discards stereo tags.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCCC").with_bond(0, 3, adjust_hydrogens=True).to_canonical_smiles()
+        'C1CCC1'
+        """
+    def without_bond(self, begin: int, end: int, *, drop_stereo: bool = False,
+                     adjust_hydrogens: bool = False) -> PyMolecule:
+        r"""A copy with an existing bond removed; no atom is removed or renumbered.
+        ``adjust_hydrogens=True`` gives each end the hydrogen it needs.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCCC").without_bond(1, 2, adjust_hydrogens=True).to_canonical_smiles()
+        'CC.CC'
+        """
+    def with_hydrogens(self, *, drop_stereo: bool = False) -> PyMolecule:
+        r"""A copy with hydrogens appended wherever the valence model expects more;
+        existing atom indices are kept.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule.from_graph([6], []).with_hydrogens().molecular_formula()
+        'CH4'
+        """
+    def __init__(self, smiles: str, *, check_valence: bool = False,
+                 ring_closure_after_branch: bool = False) -> None:
+        r"""A molecule parsed from SMILES, with explicit hydrogens after the heavy atoms.
+
+        ``Molecule(smiles)`` parses one SMILES; a dotted SMILES gives one molecule
+        with several components. Parsing fails with ``ValueError`` on invalid
+        SMILES. ``check_valence=True`` also rejects atoms bonded past their
+        element's valences, and ``ring_closure_after_branch=True`` accepts ring
+        closure digits written after a branch, as some toolkits emit.
+
+        Indices are stable: atom *i* is the *i*-th atom of the SMILES, then the
+        hydrogens. Methods that edit the graph return a new molecule. For many
+        SMILES at once, the module-level batch functions (:func:`canonical_smiles`
+        and friends) are much faster than a loop over ``Molecule``.
+        ``PyMolecule`` is the same class under its original name.
+
+        >>> import oxidane as ox
+        >>> mol = ox.Molecule("CCO")
+        >>> mol.num_atoms(), mol.num_heavy_atoms(), mol.molecular_formula()
+        (9, 3, 'C2H6O')
+        """
+    @staticmethod
+    def from_inchi(inchi: str) -> PyMolecule:
+        r"""Parse a standard InChI. Fixed-hydrogen and reconnected layers are refused
+        with ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule.from_inchi("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3").to_canonical_smiles()
+        'OCC'
+        """
+    def foldable_hydrogens(self) -> List[bool]:
+        r"""Whether each atom is an ordinary terminal hydrogen that the SMILES writer
+        folds into its parent's label.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CO").foldable_hydrogens()
+        [False, False, True, True, True, True]
+        """
+    def atomic_symbols(self) -> List[str]:
+        r"""Element symbols in atom order; ``*`` for a wildcard.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C*O").atomic_symbols()[:3]
+        ['C', '*', 'O']
+        """
+    def aromatic_atoms(self) -> List[bool]:
+        r"""Whether each atom is aromatic, in atom order.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccccc1O").aromatic_atoms()[:7]
+        [True, True, True, True, True, True, False]
+        """
+    def coordinates_2d(self) -> List[tuple[float, float]]:
+        r"""The 2D layout used for drawing, one ``(x, y)`` per atom in bond-length
+        units.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("CCO").coordinates_2d())
+        9
+        """
+    def smallest_rings(self) -> List[List[int]]:
+        r"""The symmetrized smallest set of smallest rings, as lists of atom indices;
+        the ring set SMARTS ring predicates use.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("C1CC2CCC1C2").smallest_rings())
+        2
+        """
+    def rotatable_bond_count(self) -> int:
+        r"""The number of rotatable bonds: single, not in a ring, between two
+        non-terminal heavy atoms, excluding amide C-N bonds.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCCCO").rotatable_bond_count()
+        2
+        """
+    def kekulized(self) -> PyMolecule:
+        r"""A copy with aromatic bonds written as alternating single and double bonds.
+        Raises ``ValueError`` when no Kekulé structure exists.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccccc1O").kekulized().to_smiles()
+        'C1=CC=CC=C1O'
+        """
+    def without_stereochemistry(self) -> PyMolecule:
+        r"""A copy with every tetrahedral and double-bond configuration removed, for
+        comparing constitutions.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C[C@@H](O)N").without_stereochemistry().to_smiles()
+        'CC(O)N'
+        """
+    def stereocentres(self, *, include_unassigned: bool = False) -> List[tuple[int, str]]:
+        r"""Tetrahedral stereocentres as ``(atom, label)``.
+
+        Labels are ``R``, ``S``, ``r`` or ``s`` where the CIP rules settle the
+        configuration and ``?`` otherwise. Centres without a stored configuration
+        are listed, as ``?``, only with ``include_unassigned=True``, which flags
+        records whose stereochemistry is incomplete.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C[C@@H](C(=O)O)N").stereocentres()
+        [(1, 'S')]
+        >>> ox.Molecule("CC(C)Cc1ccc(cc1)C(C)C(=O)O").stereocentres(include_unassigned=True)
+        [(10, '?')]
+        """
+    def tetrahedral_tags(self) -> List[int]:
+        r"""The stored tetrahedral tag of every atom: 1 or 2 for the two
+        configurations, relative to the atom's neighbours in index order, and 0 for
+        none. Use :meth:`stereocentres` for CIP labels.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C[C@@H](O)N").tetrahedral_tags()[:3]
+        [0, 2, 0]
+        """
+    def with_tetrahedral_tag(self, atom: int, tag: int) -> PyMolecule:
+        r"""A copy with atom ``atom`` given tetrahedral tag ``tag``: 1 or 2 for the
+        two configurations, relative to the neighbours in index order, or 0 to
+        clear it. See :meth:`tetrahedral_tags`.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(C(=O)O)N").with_tetrahedral_tag(1, 1).stereocentres()
+        [(1, 'R')]
+        """
+    def to_smiles(self) -> str:
+        r"""SMILES in this molecule's atom order, not canonical; use
+        :meth:`to_canonical_smiles` to compare molecules.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C(O)C").to_smiles()
+        'C(O)C'
+        """
+    def to_smarts(self, *, drop_stereo: bool = False) -> str:
+        r"""A SMARTS query whose atom *i* is this molecule's atom *i*, explicit
+        hydrogens and stereo included, so match mappings refer to known positions.
+        ``drop_stereo=True`` leaves stereo out. The text is deterministic for a
+        given atom order but not canonical.
+
+        >>> import oxidane as ox
+        >>> alanine = ox.Molecule("C[C@@H](C(=O)O)N")
+        >>> alanine.contains(alanine.to_smarts()), ox.Molecule("C[C@H](C(=O)O)N").contains(alanine.to_smarts())
+        (True, False)
+        """
+    def to_query_smarts(self, *, atoms: Literal["elements", "exact"] = "elements",
+                        bonds: Literal["order", "aromatic_as_single", "any"] = "order") -> tuple[str, List[int]]:
+        r"""A readable SMARTS query over the heavy atoms, written as
+        :func:`find_common_core` writes a core, and the molecule atom behind each
+        query atom.
+
+        ``atoms="elements"`` leaves hydrogens and charge open (``[#6]``);
+        ``"exact"`` fixes them. ``bonds`` is ``"order"``,
+        ``"aromatic_as_single"`` or ``"any"``.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C[C@@H](C(=O)O)N").to_query_smarts()
+        ('[#6]-[#6](-[#6](=[#8])-[#8])-[#7]', [0, 1, 2, 3, 4, 5])
+        """
+    def canonize_mol(self) -> PyMolecule:
+        r"""A copy with the atoms in canonical order; this molecule is unchanged.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C(O)C").canonize_mol().to_smiles()
+        'OCC'
+        """
+    def canonize(self) -> None:
+        r"""Renumber this molecule's atoms into canonical order, in place. Returns
+        ``None``; use :meth:`canonize_mol` for a renumbered copy.
+
+        >>> import oxidane as ox
+        >>> mol = ox.Molecule("C(O)C")
+        >>> mol.canonize()
+        >>> mol.to_smiles()
+        'OCC'
+        """
+    def morgan_fingerprint(self, *, radius: int = 2, n_bits: int = 2048) -> bytes:
+        r"""This molecule's Morgan (ECFP-style) fingerprint as packed bytes; the
+        same bytes :func:`morgan_fingerprint` gives for its SMILES. ``radius=2``
+        corresponds to ECFP4.
+
+        >>> import oxidane as ox
+        >>> fp = ox.Molecule("CCO").morgan_fingerprint(n_bits=1024)
+        >>> len(fp), fp == ox.morgan_fingerprint("CCO", n_bits=1024)
+        (128, True)
+        """
+    def maccs_keys(self) -> bytes:
+        r"""This molecule's 167 MACCS keys as 21 packed bytes; see
+        :func:`maccs_keys`.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("c1ccccc1O").maccs_keys())
+        21
+        """
+    def descriptors(self) -> Descriptors:
+        r"""The drug-likeness descriptors of :func:`descriptors` as one dict.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccccc1O").descriptors()["ring_count"]
+        1
+        """
+    def crippen_log_p(self) -> float:
+        r"""The Wildman-Crippen logP estimate.
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").crippen_log_p(), 2)
+        1.35
+        """
+    def tpsa(self) -> float:
+        r"""The topological polar surface area in Å², from N, O, S and P
+        contributions (Ertl's method).
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").tpsa(), 2)
+        49.33
+        """
+    def num_h_donors(self) -> int:
+        r"""Hydrogen-bond donors by RDKit's NumHDonors rules.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_donors()
+        2
+        """
+    def num_h_acceptors(self) -> int:
+        r"""Hydrogen-bond acceptors by RDKit's NumHAcceptors rules: the amide
+        nitrogen of paracetamol does not count.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_acceptors()
+        2
+        """
+    def ring_count(self) -> int:
+        r"""The number of rings in the smallest set of smallest rings.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccc2ccccc2c1").ring_count()
+        2
+        """
+    def fraction_csp3(self) -> float:
+        r"""The fraction of carbons that are sp3.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCc1ccccc1").fraction_csp3()
+        0.25
+        """
+    def to_canonical_smiles(self) -> str:
+        r"""This molecule's canonical SMILES; the same string :func:`canonical_smiles`
+        gives for its SMILES.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C(O)C").to_canonical_smiles()
+        'OCC'
+        """
+    def tautomer_key(self, *, carbon_endpoints: bool = False,
+                     ionizable_endpoints: bool = True,
+                     charge_reduced: bool = False) -> str:
+        r"""This molecule's tautomer key; the same string :func:`tautomer_key` gives
+        for its SMILES, with the same options.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("Oc1ccccn1").tautomer_key() == ox.tautomer_key("O=c1[nH]cccc1")
+        True
+        """
+    def canonical_tautomer(self, *, carbon_endpoints: bool = False,
+                           ionizable_endpoints: bool = False) -> str:
+        r"""This molecule's canonical tautomer as SMILES; the same string
+        :func:`canonical_tautomer` gives for its SMILES.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("Oc1ccccn1").canonical_tautomer()
+        'O=c1[nH]cccc1'
+        """
+    def contains_smarts(self, smarts: str) -> bool:
+        r"""Whether the molecule contains a SMARTS pattern given as a string. Invalid
+        SMARTS raises ``ValueError``. Same as :meth:`contains` with a string.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccccc1O").contains_smarts("c[OH]")
+        True
+        """
+    def contains(self, query: Union[str, Smarts]) -> bool:
+        r"""Whether the molecule contains a SMARTS pattern.
+
+        ``query`` is a SMARTS string or a compiled :class:`Smarts`; compile a query
+        you run on many molecules once. Invalid SMARTS raises ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> acid = ox.Smarts("[CX3](=O)[OX2H1]")
+        >>> ox.Molecule("CC(=O)O").contains(acid), ox.Molecule("CCO").contains(acid)
+        (True, False)
+        """
+    def find_matches(self, query: Union[str, Smarts], *, uniquify: bool = True,
+                     max_matches: int = 1000, use_chirality: bool = True) -> List[List[int]]:
+        r"""Every match of a SMARTS pattern, as lists of molecule atoms in query order.
+
+        ``query`` is a SMARTS string or a compiled :class:`Smarts`. The first entry
+        of each match is the atom the query's first atom matched. By default
+        mappings onto the same set of atoms are reported once; ``uniquify=False``
+        keeps symmetric mappings. ``max_matches`` caps the number of results (it is
+        not a time limit), and ``use_chirality=False`` ignores stereo in the query.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").find_matches("[CX3](=O)[NX3]")
+        [[1, 2, 3]]
+        >>> len(ox.Molecule("c1ccccc1").find_matches("c1ccccc1", uniquify=False))
+        12
+        """
+    def molecular_formula(self, *, charge: bool = False) -> str:
+        r"""The Hill formula, with explicit isotope labels. ``charge=True`` appends the
+        net charge as RDKit writes it (``C2H3O2-``, ``H4N+``, ``C6H5+2``).
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)[O-]").molecular_formula(charge=True)
+        'C2H3O2-'
+        """
+    def monoisotopic_mass(self) -> float:
+        r"""The sum of the neutral atoms' monoisotopic masses, with exact masses for
+        labelled isotopes. NaN if a written isotope has no tabulated mass;
+        wildcards count zero. For a charged species use :meth:`ion_mass`.
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CCO").monoisotopic_mass(), 6)
+        46.041865
+        """
+    def ion_mass(self) -> float:
+        r"""The monoisotopic mass of the species as charged: :meth:`monoisotopic_mass`
+        less one electron mass per positive charge, plus one per negative. Equal
+        to :meth:`monoisotopic_mass` for a neutral molecule. Use it for m/z.
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("C[NH3+]").ion_mass(), 6)
+        32.049476
+        """
+    def molecular_weight(self) -> float:
+        r"""The average molecular weight in g/mol from standard atomic weights, with
+        exact masses for labelled isotopes. NaN if a written isotope has no
+        tabulated mass.
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CCO").molecular_weight(), 3)
+        46.068
+        """
+    def formal_charge(self) -> int:
+        r"""The net formal charge of the molecule.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)[O-]").formal_charge()
+        -1
+        """
+    def num_atoms(self) -> int:
+        r"""The number of atoms, including the hydrogens added during parsing.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCO").num_atoms()
+        9
+        """
+    def num_heavy_atoms(self) -> int:
+        r"""The number of atoms other than hydrogen.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCO").num_heavy_atoms()
+        3
+        """
+    def atomic_numbers(self) -> List[int]:
+        r"""Atomic numbers in atom order, hydrogens included; 0 for a wildcard.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CO").atomic_numbers()
+        [6, 8, 1, 1, 1, 1]
+        """
+    def charges(self) -> List[int]:
+        r"""Formal charges in atom order.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C[NH3+]").charges()[:2]
+        [0, 1]
+        """
+    def isotopes(self) -> List[Optional[int]]:
+        r"""Explicit isotope labels in atom order; ``None`` for an unlabelled atom.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("[13CH4]").isotopes()[:2]
+        [13, None]
+        """
+    def bonds(self) -> List[tuple[int, int, str]]:
+        r"""Every bond once, as ``(begin, end, symbol)`` with ``begin < end``.
+
+        Symbols are ``-``, ``=``, ``#``, ``:``, ``$``, ``->`` and the directional
+        ``/`` and ``\\``.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("C=O").bonds()[0]
+        (0, 1, '=')
+        """
+    def to_svg(self, *, width: int = 400, height: int = 300,
+               highlight_atoms: Optional[Union[Sequence[int], Mapping[int, _Colour]]] = None,
+               highlight_bonds: Optional[Union[Sequence[tuple[int, int]], Mapping[tuple[int, int], _Colour]]] = None,
+               atom_notes: Optional[Mapping[int, str]] = None,
+               atom_indices: bool = False,
+               highlight_radius: float = 0.3,
+               atom_labels: Optional[Mapping[int, str]] = None,
+               coordinates: Optional[Sequence[tuple[float, float]]] = None,
+               font_size: Optional[float] = None,
+               stroke_width: Optional[float] = None,
+               bond_length: Optional[float] = None,
+               padding: Optional[float] = None,
+               atom_colors: bool = True,
+               background: bool = True,
+               note_scale: float = 0.6,
+               fold_stereo_hydrogens: bool = False) -> str:
+        r"""A 2D drawing as SVG text, without importing IPython.
+
+        ``highlight_atoms`` is a list of atom indices (default colour) or a dict
+        from index to colour. ``highlight_bonds`` is ``None`` (bonds whose atoms
+        share a highlight colour), a list of ``(i, j)`` pairs or a dict from pair
+        to colour. Colours are ``"#rgb"``, ``"#rrggbb"`` or an RGB tuple of floats
+        in [0, 1]. ``atom_notes`` maps indices to short text beside the atom,
+        ``atom_labels`` to text drawn in place of the symbol, and
+        ``atom_indices=True`` numbers the heavy atoms. ``coordinates`` draws given
+        ``(x, y)`` positions instead of the generated layout. ``font_size``,
+        ``stroke_width``, ``bond_length`` and ``padding`` are in pixels.
+        ``atom_colors=False`` draws all labels in the bond colour,
+        ``background=False`` leaves the background transparent, ``note_scale``
+        sets the note size relative to labels, and ``fold_stereo_hydrogens=True``
+        hides a stereocentre's hydrogen when another substituent can carry the
+        wedge.
+
+        >>> import oxidane as ox
+        >>> aspirin = ox.Molecule("CC(=O)Oc1ccccc1C(=O)O")
+        >>> svg = aspirin.to_svg(highlight_atoms=[1, 2, 3], atom_notes={1: "ester"})
+        >>> svg.startswith("<svg"), "ester" in svg
+        (True, True)
+        """
+    def depict(self, *, width: int = 400, height: int = 300,
+               highlight_atoms: Optional[Union[Sequence[int], Mapping[int, _Colour]]] = None,
+               highlight_bonds: Optional[Union[Sequence[tuple[int, int]], Mapping[tuple[int, int], _Colour]]] = None,
+               atom_notes: Optional[Mapping[int, str]] = None,
+               atom_indices: bool = False,
+               highlight_radius: float = 0.3,
+               atom_labels: Optional[Mapping[int, str]] = None,
+               coordinates: Optional[Sequence[tuple[float, float]]] = None,
+               font_size: Optional[float] = None,
+               stroke_width: Optional[float] = None,
+               bond_length: Optional[float] = None,
+               padding: Optional[float] = None,
+               atom_colors: bool = True,
+               background: bool = True,
+               note_scale: float = 0.6,
+               fold_stereo_hydrogens: bool = False) -> tuple[str, List[tuple[float, float]]]:
+        r"""The SVG of :meth:`to_svg` together with the ``(x, y)`` pixel position of
+        every atom, for placing click targets over the drawing.
+
+        Takes the same keyword arguments as :meth:`to_svg`. A hydrogen folded into
+        its parent's label reports its parent's position.
+
+        >>> import oxidane as ox
+        >>> svg, positions = ox.Molecule("CO").depict()
+        >>> svg.startswith("<svg"), len(positions)
+        (True, 6)
+        """
+    def plot(self, *, width: int = 400, height: int = 300) -> None:
+        r"""Show the molecule in a Jupyter notebook right away, also inside a loop.
+        Returns ``None``. Takes ``width`` and ``height`` in pixels; for highlights
+        build the SVG with :meth:`to_svg`.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCO").plot() is None  # doctest: +SKIP
+        True
+        """
+    def _repr_svg_(self) -> str: ...
+
+class PyMolecule3D:
+    r"""A molecule with 3D coordinates, as :meth:`MolParser.parse_file` returns
+    them. Convert with :meth:`to_graph` to use the full :class:`Molecule` API.
+    ``PyMolecule3D`` is the same class under its original name.
+
+    >>> import oxidane as ox, os, tempfile
+    >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+    >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+    >>> ox.MolParser().parse_file(path)[0]
+    Molecule3D("O")
+    """
+    def to_smiles(self) -> str:
+        r"""SMILES of the stored topology in atom order, not canonical.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.to_smiles()
+        'O'
+        """
+    def canonize_mol(self) -> PyMolecule3D:
+        r"""A copy with the atoms in canonical order; this molecule is unchanged.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.canonize_mol().to_smiles()
+        'O'
+        """
+    def canonize(self) -> None:
+        r"""Renumber the atoms into canonical order, in place. Returns ``None``.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.canonize()
+        >>> water.to_smiles()
+        'O'
+        """
+    def to_canonical_smiles(self) -> str:
+        r"""Canonical SMILES of the stored topology; the same string
+        :func:`canonical_smiles` gives.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.to_canonical_smiles()
+        'O'
+        """
+    def to_graph(self) -> PyMolecule:
+        r"""The topology as a :class:`Molecule`, without coordinates.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.to_graph().molecular_formula()
+        'H2O'
+        """
+    def contains_smarts(self, smarts: str) -> bool:
+        r"""Whether the molecule contains a SMARTS pattern given as a string.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.contains_smarts("[OX2H2]")
+        True
+        """
+    def contains(self, query: Union[str, Smarts]) -> bool:
+        r"""Whether the molecule contains a SMARTS pattern (a string or a compiled
+        :class:`Smarts`), using the stored topology. For many queries, convert once
+        with :meth:`to_graph`.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.contains(ox.Smarts("[OX2H2]"))
+        True
+        """
+    def to_svg(self, *, width: int = 400, height: int = 300) -> str:
+        r"""A 2D drawing of the stored bonds as SVG text; the coordinates are not
+        changed.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.to_svg().startswith("<svg")
+        True
+        """
+    def plot(self, *, width: int = 400, height: int = 300) -> None:
+        r"""Show a 2D drawing in a Jupyter notebook right away. Returns ``None``.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.plot()  # doctest: +SKIP
+        """
+    def _repr_svg_(self) -> str: ...
+
+class CommonSubgraphMatch:
+    r"""Atom and bond correspondences between two molecules, as the pairwise
+    searches return them, each side in its own molecule's indices.
+
+    >>> import oxidane as ox
+    >>> match = ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN"))
+    >>> match.num_atoms, match.num_bonds
+    (2, 1)
+    """
+    @property
+    def num_atoms(self) -> int:
+        r"""The number of matched atoms.
+
+        >>> import oxidane as ox
+        >>> ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN")).num_atoms
+        2
+        """
+    @property
+    def num_bonds(self) -> int:
+        r"""The number of matched bonds.
+
+        >>> import oxidane as ox
+        >>> ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN")).num_bonds
+        1
+        """
+    @property
+    def atom_mapping(self) -> List[tuple[int, int]]:
+        r"""Matched atoms as ``(atom in a, atom in b)`` pairs, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN")).atom_mapping
+        [(0, 0), (1, 1)]
+        """
+    @property
+    def bond_mapping(self) -> List[tuple[tuple[int, int], tuple[int, int]]]:
+        r"""Matched bonds as ``((a1, a2), (b1, b2))`` pairs, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN")).bond_mapping
+        [((0, 1), (0, 1))]
+        """
+
+class CommonSubgraph:
+    r"""A common edge subgraph of several molecules, as
+    :func:`find_common_edge_subgraph_multi` returns it, in the first molecule's
+    indices.
+
+    >>> import oxidane as ox
+    >>> common = ox.find_common_edge_subgraph_multi([ox.Molecule("CCCO"), ox.Molecule("CCCN")])
+    >>> common.num_atoms, common.num_bonds
+    (3, 2)
+    """
+    @property
+    def num_atoms(self) -> int:
+        r"""The number of atoms in the common subgraph.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_edge_subgraph_multi([ox.Molecule("CCCO"), ox.Molecule("CCCN")]).num_atoms
+        3
+        """
+    @property
+    def num_bonds(self) -> int:
+        r"""The number of bonds in the common subgraph.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_edge_subgraph_multi([ox.Molecule("CCCO"), ox.Molecule("CCCN")]).num_bonds
+        2
+        """
+    @property
+    def reference_atoms(self) -> List[int]:
+        r"""Atoms of the first molecule in the common subgraph, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_edge_subgraph_multi([ox.Molecule("CCCO"), ox.Molecule("CCCN")]).reference_atoms
+        [0, 1, 2]
+        """
+    @property
+    def reference_bonds(self) -> List[tuple[int, int]]:
+        r"""Bonds of the first molecule in the common subgraph, as ``(a, b)`` with
+        ``a < b``, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_edge_subgraph_multi([ox.Molecule("CCCO"), ox.Molecule("CCCN")]).reference_bonds
+        [(0, 1), (1, 2)]
+        """
+    @property
+    def heuristic(self) -> bool:
+        r"""Always ``True``: the pairwise reduction depends on the input order and is
+        not a search for the global maximum.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_edge_subgraph_multi([ox.Molecule("CCO"), ox.Molecule("CCN")]).heuristic
+        True
+        """
+
+class CommonCore:
+    r"""A substructure common to every molecule of a search, as
+    :func:`find_common_core` returns it, in the first molecule's atom indices.
+
+    >>> import oxidane as ox
+    >>> core = ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")])
+    >>> core
+    CommonCore("[#6]-[#6]", atoms=2, bonds=1, timed_out=False)
+    """
+    @property
+    def reference_atoms(self) -> List[int]:
+        r"""Atoms of the first molecule that belong to the core, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).reference_atoms
+        [0, 1]
+        """
+    @property
+    def reference_bonds(self) -> List[tuple[int, int]]:
+        r"""Bonds of the first molecule that belong to the core, as ``(a, b)`` with
+        ``a < b``, ascending.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).reference_bonds
+        [(0, 1)]
+        """
+    @property
+    def smarts(self) -> str:
+        r"""The core as a SMARTS query that every input molecule matches, written
+        depth-first over the first molecule.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).smarts
+        '[#6]-[#6]'
+        """
+    @property
+    def smarts_atoms(self) -> List[int]:
+        r"""For each atom of :attr:`smarts`, in SMARTS order, the first molecule's atom
+        it stands for.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("OCC"), ox.Molecule("NCC")]).smarts_atoms
+        [1, 2]
+        """
+    @property
+    def timed_out(self) -> bool:
+        r"""Whether the time budget ran out. A timed-out core is common to all
+        molecules, but a larger one may exist.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).timed_out
+        False
+        """
+    @property
+    def num_atoms(self) -> int:
+        r"""The number of atoms in the core.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).num_atoms
+        2
+        """
+    @property
+    def num_bonds(self) -> int:
+        r"""The number of bonds in the core.
+
+        >>> import oxidane as ox
+        >>> ox.find_common_core([ox.Molecule("CCO"), ox.Molecule("CCN")]).num_bonds
+        1
+        """
+
+def find_common_core(molecules: Sequence[Union[PyMolecule, str]], *, atoms: Literal["elements", "exact"] = "elements",
+                     bonds: Literal["order", "aromatic_as_single", "any"] = "order", ring_matches_ring_only: bool = False,
+                     complete_rings_only: bool = False, connected: bool = True,
+                     timeout: Optional[float] = None) -> Optional[CommonCore]:
+    r"""The largest substructure shared by every molecule, in the first molecule's
+    atom indices, or ``None`` when no bond is shared.
+
+    ``molecules`` is a sequence of :class:`Molecule` (parse SMILES with
+    ``ox.Molecule(smiles)`` first). The search is exact: unless
+    ``core.timed_out`` is set, no larger core exists, and its size does not
+    depend on the order of the molecules.
+
+    ``atoms`` is ``"elements"`` (element only) or ``"exact"`` (also charge,
+    aromaticity, isotope and stereo). ``bonds`` is ``"order"``,
+    ``"aromatic_as_single"`` (aromatic and single bonds match) or ``"any"``.
+    ``ring_matches_ring_only`` keeps ring atoms and bonds apart from chain ones,
+    ``complete_rings_only`` drops rings that are only partly shared, and
+    ``connected`` (default ``True``) asks for one piece. With the two ring
+    options and ``bonds="aromatic_as_single"`` this is what RDKit's FMCS
+    computes with ``ringMatchesRingOnly`` and ``completeRingsOnly``.
+
+    ``timeout`` is one budget in seconds for the whole search. When it runs out,
+    the best core found so far comes back with ``timed_out`` set; it is common
+    to all molecules but may be smaller than the maximum.
+
+    >>> import oxidane as ox
+    >>> series = [ox.Molecule(s) for s in ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"]]
+    >>> core = ox.find_common_core(series, bonds="aromatic_as_single", timeout=10)
+    >>> core.num_atoms, core.num_bonds, core.timed_out
+    (11, 11, False)
+    >>> all(m.contains(core.smarts) for m in series)
+    True
+    """
+def find_maximum_common_edge_subgraph(a: Union[PyMolecule, str], b: Union[PyMolecule, str], *, timeout: Optional[float] = None) -> Optional[CommonSubgraphMatch]:
+    r"""The maximum common edge subgraph of two molecules: the most bonds that map
+    onto each other with matching elements and bond orders.
+
+    Heavy atoms only. Returns a :class:`CommonSubgraphMatch` with atom and bond
+    correspondences in each molecule's own indices, or ``None`` when no bond is
+    shared. ``timeout`` is in seconds; when it expires ``TimeoutError`` is
+    raised. For a core over many molecules, or with ring rules, use
+    :func:`find_common_core`.
+
+    >>> import oxidane as ox
+    >>> match = ox.find_maximum_common_edge_subgraph(ox.Molecule("CCO"), ox.Molecule("CCN"))
+    >>> match.num_bonds, match.atom_mapping
+    (1, [(0, 0), (1, 1)])
+    """
+def find_maximum_common_induced_subgraph(a: Union[PyMolecule, str], b: Union[PyMolecule, str], *, timeout: Optional[float] = None) -> Optional[CommonSubgraphMatch]:
+    r"""The maximum common induced subgraph of two molecules: the most atoms whose
+    bonds among themselves agree exactly in both molecules.
+
+    Heavy atoms only, and only atoms that keep at least one matched bond are
+    reported. Returns a :class:`CommonSubgraphMatch` or ``None`` when no bond is
+    shared. ``timeout`` is in seconds; when it expires ``TimeoutError`` is
+    raised.
+
+    >>> import oxidane as ox
+    >>> match = ox.find_maximum_common_induced_subgraph(ox.Molecule("C1CC1"), ox.Molecule("CC(C)C"))
+    >>> match.num_atoms, match.num_bonds
+    (2, 1)
+    """
+def find_common_edge_subgraph_multi(molecules: Sequence[Union[PyMolecule, str]], *, timeout: Optional[float] = None) -> Optional[CommonSubgraph]:
+    r"""A common edge subgraph of two or more molecules, found by reducing them
+    pairwise against the first.
+
+    Fast but heuristic: the result depends on the order of ``molecules`` and
+    need not be the largest. For an exact answer use :func:`find_common_core`.
+    Returns a :class:`CommonSubgraph` in the first molecule's indices, or
+    ``None``. ``timeout`` is one budget in seconds for all pairs; expiry raises
+    ``TimeoutError``.
+
+    >>> import oxidane as ox
+    >>> common = ox.find_common_edge_subgraph_multi([ox.Molecule(s) for s in ["CCCO", "CCCN", "CCCS"]])
+    >>> common.reference_bonds
+    [(0, 1), (1, 2)]
+    """
+
+class MolParser:
+    r"""A reader for 3D structure files: SDF and multi-frame XYZ.
+
+    >>> import oxidane as ox, os, tempfile
+    >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+    >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+    >>> [m.to_smiles() for m in ox.MolParser().parse_file(path)]
+    ['O']
+    """
+    def __init__(self) -> None:
+        r"""A reader for 3D structure files: SDF and multi-frame XYZ.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> [m.to_smiles() for m in ox.MolParser().parse_file(path)]
+        ['O']
+        """
+    def parse_file(self, file_path: Union[str, PathLike[str]]) -> List[PyMolecule3D]:
+        r"""Read every structure of an SDF or XYZ file as a list of
+        :class:`Molecule3D`.
+
+        XYZ files may hold several counted frames; bonds are inferred from the
+        coordinates. I/O errors raise ``OSError`` and malformed input
+        ``ValueError``. Other Python threads keep running while the file is read.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
+        >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        >>> water = ox.MolParser().parse_file(path)[0]
+        >>> water.to_graph().molecular_formula()
+        'H2O'
+        """
+
+class ReactionSmarts:
+    r"""A reaction template written as reaction SMARTS (``reactants>>products``).
+
+    Mapped atoms carry their bonds, charges and elements from one side to the
+    other, and hydrogens are recomputed where the template changes something.
+    Every template atom needs its own map number. Invalid templates raise
+    ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> deprotonate = ox.ReactionSmarts("[C:1](=[O:2])[OH:3]>>[C:1](=[O:2])[O-:3]")
+    >>> [p.to_canonical_smiles() for p in deprotonate.apply(ox.Molecule("CC(=O)O"))]
+    ['O=C([O-])C']
+    """
+    def __init__(self, smarts: str) -> None:
+        r"""A reaction template written as reaction SMARTS (``reactants>>products``).
+
+        Mapped atoms carry their bonds, charges and elements from one side to the
+        other, and hydrogens are recomputed where the template changes something.
+        Every template atom needs its own map number. Invalid templates raise
+        ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> deprotonate = ox.ReactionSmarts("[C:1](=[O:2])[OH:3]>>[C:1](=[O:2])[O-:3]")
+        >>> [p.to_canonical_smiles() for p in deprotonate.apply(ox.Molecule("CC(=O)O"))]
+        ['O=C([O-])C']
+        """
+    @property
+    def smarts(self) -> str:
+        r"""The template as it was written.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").smarts
+        '[C:1][OH:2]>>[C:1][O-:2]'
+        """
+    def apply(self, molecule: Union[PyMolecule, str]) -> List[PyMolecule]:
+        r"""Apply a one-reactant template to a molecule; one product molecule per
+        match.
+
+        >>> import oxidane as ox
+        >>> rxn = ox.ReactionSmarts("[C:1](=[O:2])[OH:3]>>[C:1](=[O:2])[O-:3]")
+        >>> [p.to_canonical_smiles() for p in rxn.apply(ox.Molecule("CC(=O)O"))]
+        ['O=C([O-])C']
+        """
+    def apply_to(self, reactants: Sequence[Union[PyMolecule, str]]) -> List[PyMolecule]:
+        r"""Apply the template to one molecule per reactant template, in order.
+
+        Each result holds the whole rewritten graph, so disconnected products come
+        back as components of one molecule.
+
+        >>> import oxidane as ox
+        >>> coupling = ox.ReactionSmarts("[C:1](=[O:2])[O;H1:3].[N;H2:4]>>[C:1](=[O:2])[N:4].[O:3]")
+        >>> [p.to_canonical_smiles() for p in coupling.apply_to([ox.Molecule("c1ccccc1C(=O)O"), ox.Molecule("CN")])]
+        ['O.O=C(NC)c1ccccc1']
+        """
+    def to_svg(self, *, reactants: Optional[Sequence[PyMolecule]] = None,
+               width: int = 800, height: int = 260) -> str:
+        r"""The template as SVG text, or every concrete outcome when ``reactants`` are
+        given.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").to_svg().startswith("<svg")
+        True
+        """
+    def plot(self, *, reactants: Optional[Sequence[PyMolecule]] = None,
+             width: int = 800, height: int = 260) -> None:
+        r"""Show the template in a Jupyter notebook, or the outcomes when
+        ``reactants`` are given. Returns ``None``.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").plot()  # doctest: +SKIP
+        """
+    def _repr_svg_(self) -> str: ...
+
+# A missing entry (None, NaN, pandas.NA) gives None; whitespace around a SMILES is ignored.
+@overload
+def canonical_smiles(smiles: str, *, threads: Optional[int] = None,
+                     errors: Literal["keep", "raise"] = "keep",
+                     check_valence: bool = False) -> str:
+    r"""Canonical SMILES for one SMILES or a whole sequence of them.
+
+    Atom order and Kekulé structure no longer matter: every way of writing a
+    molecule gives the same string. Components of a dotted SMILES are
+    canonicalized separately and sorted. A sequence (list, tuple, pandas Series)
+    is processed on every core with the GIL released and comes back as a list in
+    input order; ``threads`` caps the number of cores.
+
+    A SMILES that does not parse is handled as ``errors`` says: ``"keep"``
+    returns it unchanged and warns on stderr, ``"none"`` returns ``None``,
+    ``"raise"`` raises ``ValueError``. A missing entry (``None``, ``NaN``,
+    ``pandas.NA``) always gives ``None``. ``check_valence=True`` treats an atom
+    bonded past its element's valences as unreadable.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_smiles("C(O)C")
+    'OCC'
+    >>> ox.canonical_smiles(["OCC", "C(O)C", None])
+    ['OCC', 'OCC', None]
+    """
+@overload
+def canonical_smiles(smiles: str, *, threads: Optional[int] = None,
+                     errors: Literal["none"],
+                     check_valence: bool = False) -> Optional[str]:
+    r"""Canonical SMILES for one SMILES or a whole sequence of them.
+
+    Atom order and Kekulé structure no longer matter: every way of writing a
+    molecule gives the same string. Components of a dotted SMILES are
+    canonicalized separately and sorted. A sequence (list, tuple, pandas Series)
+    is processed on every core with the GIL released and comes back as a list in
+    input order; ``threads`` caps the number of cores.
+
+    A SMILES that does not parse is handled as ``errors`` says: ``"keep"``
+    returns it unchanged and warns on stderr, ``"none"`` returns ``None``,
+    ``"raise"`` raises ``ValueError``. A missing entry (``None``, ``NaN``,
+    ``pandas.NA``) always gives ``None``. ``check_valence=True`` treats an atom
+    bonded past its element's valences as unreadable.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_smiles("C(O)C")
+    'OCC'
+    >>> ox.canonical_smiles(["OCC", "C(O)C", None])
+    ['OCC', 'OCC', None]
+    """
+@overload
+def canonical_smiles(smiles: None, *, threads: Optional[int] = None,
+                     errors: Literal["keep", "none", "raise"] = "keep",
+                     check_valence: bool = False) -> None:
+    r"""Canonical SMILES for one SMILES or a whole sequence of them.
+
+    Atom order and Kekulé structure no longer matter: every way of writing a
+    molecule gives the same string. Components of a dotted SMILES are
+    canonicalized separately and sorted. A sequence (list, tuple, pandas Series)
+    is processed on every core with the GIL released and comes back as a list in
+    input order; ``threads`` caps the number of cores.
+
+    A SMILES that does not parse is handled as ``errors`` says: ``"keep"``
+    returns it unchanged and warns on stderr, ``"none"`` returns ``None``,
+    ``"raise"`` raises ``ValueError``. A missing entry (``None``, ``NaN``,
+    ``pandas.NA``) always gives ``None``. ``check_valence=True`` treats an atom
+    bonded past its element's valences as unreadable.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_smiles("C(O)C")
+    'OCC'
+    >>> ox.canonical_smiles(["OCC", "C(O)C", None])
+    ['OCC', 'OCC', None]
+    """
+@overload
+def canonical_smiles(smiles: Iterable[Optional[str]], *, threads: Optional[int] = None,
+                     errors: Literal["keep", "none", "raise"] = "keep",
+                     check_valence: bool = False) -> List[Optional[str]]:
+    r"""Canonical SMILES for one SMILES or a whole sequence of them.
+
+    Atom order and Kekulé structure no longer matter: every way of writing a
+    molecule gives the same string. Components of a dotted SMILES are
+    canonicalized separately and sorted. A sequence (list, tuple, pandas Series)
+    is processed on every core with the GIL released and comes back as a list in
+    input order; ``threads`` caps the number of cores.
+
+    A SMILES that does not parse is handled as ``errors`` says: ``"keep"``
+    returns it unchanged and warns on stderr, ``"none"`` returns ``None``,
+    ``"raise"`` raises ``ValueError``. A missing entry (``None``, ``NaN``,
+    ``pandas.NA``) always gives ``None``. ``check_valence=True`` treats an atom
+    bonded past its element's valences as unreadable.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_smiles("C(O)C")
+    'OCC'
+    >>> ox.canonical_smiles(["OCC", "C(O)C", None])
+    ['OCC', 'OCC', None]
+    """
+
+@overload
+def tautomer_key(smiles: str, *, carbon_endpoints: bool = False,
+                 ionizable_endpoints: bool = True,
+                 charge_reduced: bool = False, threads: Optional[int] = None,
+                 errors: Literal["keep", "raise"] = "keep",
+                 check_valence: bool = False) -> str:
+    r"""A key every tautomer of a molecule shares, for one SMILES or a sequence.
+
+    The key erases where mobile protons and the bond orders between them sit,
+    so 2-pyridone and 2-hydroxypyridine get the same key. It is an opaque,
+    versioned string for grouping and joining, not a SMILES. Compare keys only
+    when both came from the same options and oxidane version.
+
+    ``carbon_endpoints=True`` also moves protons on and off carbon (keto-enol).
+    ``ionizable_endpoints`` (default ``True``) lets charged endpoints exchange
+    protons; ``charge_reduced=True`` additionally merges forms that differ only
+    by a proton gained or lost. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> a, b = ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])
+    >>> a == b
+    True
+    """
+@overload
+def tautomer_key(smiles: str, *, carbon_endpoints: bool = False,
+                 ionizable_endpoints: bool = True,
+                 charge_reduced: bool = False, threads: Optional[int] = None,
+                 errors: Literal["none"],
+                 check_valence: bool = False) -> Optional[str]:
+    r"""A key every tautomer of a molecule shares, for one SMILES or a sequence.
+
+    The key erases where mobile protons and the bond orders between them sit,
+    so 2-pyridone and 2-hydroxypyridine get the same key. It is an opaque,
+    versioned string for grouping and joining, not a SMILES. Compare keys only
+    when both came from the same options and oxidane version.
+
+    ``carbon_endpoints=True`` also moves protons on and off carbon (keto-enol).
+    ``ionizable_endpoints`` (default ``True``) lets charged endpoints exchange
+    protons; ``charge_reduced=True`` additionally merges forms that differ only
+    by a proton gained or lost. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> a, b = ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])
+    >>> a == b
+    True
+    """
+@overload
+def tautomer_key(smiles: None, *, carbon_endpoints: bool = False,
+                 ionizable_endpoints: bool = True,
+                 charge_reduced: bool = False, threads: Optional[int] = None,
+                 errors: Literal["keep", "none", "raise"] = "keep",
+                 check_valence: bool = False) -> None:
+    r"""A key every tautomer of a molecule shares, for one SMILES or a sequence.
+
+    The key erases where mobile protons and the bond orders between them sit,
+    so 2-pyridone and 2-hydroxypyridine get the same key. It is an opaque,
+    versioned string for grouping and joining, not a SMILES. Compare keys only
+    when both came from the same options and oxidane version.
+
+    ``carbon_endpoints=True`` also moves protons on and off carbon (keto-enol).
+    ``ionizable_endpoints`` (default ``True``) lets charged endpoints exchange
+    protons; ``charge_reduced=True`` additionally merges forms that differ only
+    by a proton gained or lost. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> a, b = ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])
+    >>> a == b
+    True
+    """
+@overload
+def tautomer_key(smiles: Iterable[Optional[str]], *, carbon_endpoints: bool = False,
+                 ionizable_endpoints: bool = True,
+                 charge_reduced: bool = False, threads: Optional[int] = None,
+                 errors: Literal["keep", "none", "raise"] = "keep",
+                 check_valence: bool = False) -> List[Optional[str]]:
+    r"""A key every tautomer of a molecule shares, for one SMILES or a sequence.
+
+    The key erases where mobile protons and the bond orders between them sit,
+    so 2-pyridone and 2-hydroxypyridine get the same key. It is an opaque,
+    versioned string for grouping and joining, not a SMILES. Compare keys only
+    when both came from the same options and oxidane version.
+
+    ``carbon_endpoints=True`` also moves protons on and off carbon (keto-enol).
+    ``ionizable_endpoints`` (default ``True``) lets charged endpoints exchange
+    protons; ``charge_reduced=True`` additionally merges forms that differ only
+    by a proton gained or lost. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> a, b = ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])
+    >>> a == b
+    True
+    """
+
+@overload
+def canonical_tautomer(smiles: str, *, carbon_endpoints: bool = False,
+                       ionizable_endpoints: bool = False, threads: Optional[int] = None,
+                       errors: Literal["keep", "raise"] = "keep",
+                       check_valence: bool = False) -> str:
+    r"""The canonical SMILES of the one tautomer that every tautomer of the input
+    normalizes to, for one SMILES or a sequence.
+
+    Unlike :func:`tautomer_key` the result is a valid SMILES, so it can be
+    parsed, drawn and stored as the record's structure. It is a fixed
+    representative, not a prediction of the dominant tautomer in solution.
+    Options, sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`tautomer_key` and :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_tautomer("Oc1ccccn1")
+    'O=c1[nH]cccc1'
+    >>> ox.canonical_tautomer(["Oc1ccccn1", "O=c1[nH]cccc1"])
+    ['O=c1[nH]cccc1', 'O=c1[nH]cccc1']
+    """
+@overload
+def canonical_tautomer(smiles: str, *, carbon_endpoints: bool = False,
+                       ionizable_endpoints: bool = False, threads: Optional[int] = None,
+                       errors: Literal["none"],
+                       check_valence: bool = False) -> Optional[str]:
+    r"""The canonical SMILES of the one tautomer that every tautomer of the input
+    normalizes to, for one SMILES or a sequence.
+
+    Unlike :func:`tautomer_key` the result is a valid SMILES, so it can be
+    parsed, drawn and stored as the record's structure. It is a fixed
+    representative, not a prediction of the dominant tautomer in solution.
+    Options, sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`tautomer_key` and :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_tautomer("Oc1ccccn1")
+    'O=c1[nH]cccc1'
+    >>> ox.canonical_tautomer(["Oc1ccccn1", "O=c1[nH]cccc1"])
+    ['O=c1[nH]cccc1', 'O=c1[nH]cccc1']
+    """
+@overload
+def canonical_tautomer(smiles: None, *, carbon_endpoints: bool = False,
+                       ionizable_endpoints: bool = False, threads: Optional[int] = None,
+                       errors: Literal["keep", "none", "raise"] = "keep",
+                       check_valence: bool = False) -> None:
+    r"""The canonical SMILES of the one tautomer that every tautomer of the input
+    normalizes to, for one SMILES or a sequence.
+
+    Unlike :func:`tautomer_key` the result is a valid SMILES, so it can be
+    parsed, drawn and stored as the record's structure. It is a fixed
+    representative, not a prediction of the dominant tautomer in solution.
+    Options, sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`tautomer_key` and :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_tautomer("Oc1ccccn1")
+    'O=c1[nH]cccc1'
+    >>> ox.canonical_tautomer(["Oc1ccccn1", "O=c1[nH]cccc1"])
+    ['O=c1[nH]cccc1', 'O=c1[nH]cccc1']
+    """
+@overload
+def canonical_tautomer(smiles: Iterable[Optional[str]], *, carbon_endpoints: bool = False,
+                       ionizable_endpoints: bool = False, threads: Optional[int] = None,
+                       errors: Literal["keep", "none", "raise"] = "keep",
+                       check_valence: bool = False) -> List[Optional[str]]:
+    r"""The canonical SMILES of the one tautomer that every tautomer of the input
+    normalizes to, for one SMILES or a sequence.
+
+    Unlike :func:`tautomer_key` the result is a valid SMILES, so it can be
+    parsed, drawn and stored as the record's structure. It is a fixed
+    representative, not a prediction of the dominant tautomer in solution.
+    Options, sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`tautomer_key` and :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.canonical_tautomer("Oc1ccccn1")
+    'O=c1[nH]cccc1'
+    >>> ox.canonical_tautomer(["Oc1ccccn1", "O=c1[nH]cccc1"])
+    ['O=c1[nH]cccc1', 'O=c1[nH]cccc1']
+    """
+
+@overload
+def parent_compound(smiles: str, *, disconnect_metals: bool = True,
+                    neutralize: bool = True, strip_salts: bool = True,
+                    threads: Optional[int] = None,
+                    errors: Literal["keep", "raise"] = "keep",
+                    check_valence: bool = False) -> str:
+    r"""The parent compound M that a spectral library records, as canonical SMILES.
+
+    Bonds from alkali and alkaline-earth metals to heteroatoms are broken
+    (``disconnect_metals``), each component becomes its canonical tautomer,
+    protons move until the net charge is as close to zero as the fixed charges
+    allow (``neutralize``), and known counterions are dropped
+    (``strip_salts``). Two unrelated organic components are both kept.
+    Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.parent_compound("CC(C)NCC(O)COc1cccc2ccccc12.Cl")
+    'OC(COc1cccc2ccccc12)CNC(C)C'
+    >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
+    ['OC(=O)C', 'NCC']
+    """
+@overload
+def parent_compound(smiles: str, *, disconnect_metals: bool = True,
+                    neutralize: bool = True, strip_salts: bool = True,
+                    threads: Optional[int] = None,
+                    errors: Literal["none"],
+                    check_valence: bool = False) -> Optional[str]:
+    r"""The parent compound M that a spectral library records, as canonical SMILES.
+
+    Bonds from alkali and alkaline-earth metals to heteroatoms are broken
+    (``disconnect_metals``), each component becomes its canonical tautomer,
+    protons move until the net charge is as close to zero as the fixed charges
+    allow (``neutralize``), and known counterions are dropped
+    (``strip_salts``). Two unrelated organic components are both kept.
+    Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.parent_compound("CC(C)NCC(O)COc1cccc2ccccc12.Cl")
+    'OC(COc1cccc2ccccc12)CNC(C)C'
+    >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
+    ['OC(=O)C', 'NCC']
+    """
+@overload
+def parent_compound(smiles: None, *, disconnect_metals: bool = True,
+                    neutralize: bool = True, strip_salts: bool = True,
+                    threads: Optional[int] = None,
+                    errors: Literal["keep", "none", "raise"] = "keep",
+                    check_valence: bool = False) -> None:
+    r"""The parent compound M that a spectral library records, as canonical SMILES.
+
+    Bonds from alkali and alkaline-earth metals to heteroatoms are broken
+    (``disconnect_metals``), each component becomes its canonical tautomer,
+    protons move until the net charge is as close to zero as the fixed charges
+    allow (``neutralize``), and known counterions are dropped
+    (``strip_salts``). Two unrelated organic components are both kept.
+    Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.parent_compound("CC(C)NCC(O)COc1cccc2ccccc12.Cl")
+    'OC(COc1cccc2ccccc12)CNC(C)C'
+    >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
+    ['OC(=O)C', 'NCC']
+    """
+@overload
+def parent_compound(smiles: Iterable[Optional[str]], *, disconnect_metals: bool = True,
+                    neutralize: bool = True, strip_salts: bool = True,
+                    threads: Optional[int] = None,
+                    errors: Literal["keep", "none", "raise"] = "keep",
+                    check_valence: bool = False) -> List[Optional[str]]:
+    r"""The parent compound M that a spectral library records, as canonical SMILES.
+
+    Bonds from alkali and alkaline-earth metals to heteroatoms are broken
+    (``disconnect_metals``), each component becomes its canonical tautomer,
+    protons move until the net charge is as close to zero as the fixed charges
+    allow (``neutralize``), and known counterions are dropped
+    (``strip_salts``). Two unrelated organic components are both kept.
+    Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
+    :func:`canonical_smiles`.
+
+    >>> import oxidane as ox
+    >>> ox.parent_compound("CC(C)NCC(O)COc1cccc2ccccc12.Cl")
+    'OC(COc1cccc2ccccc12)CNC(C)C'
+    >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
+    ['OC(=O)C', 'NCC']
+    """
+
+# Isomer generation (port of surge 2.0; Apache-2.0). A count is an exact int or
+# a (low, high) pair with high None for no limit. threads: 1 runs on one
+# core (the default), 0 on all; the output is identical either way.
+_Count = Union[int, tuple[int, Optional[int]]]
+# aromatic_dedup: True or "carbon" is surge -R (carbon rings only); "perceived"
+# merges Kekulé structures oxidane canonicalizes alike (its aromaticity model).
+_Aromatic = Union[bool, Literal["carbon", "perceived"], None]
+
+def generate_isomers(formula: str, *, format: Literal["smiles", "sdf", "alphabetic"] = "smiles",
+                     limit: Optional[int] = None, edges: Optional[_Count] = None,
+                     three_cycles: Optional[_Count] = None, four_cycles: Optional[_Count] = None,
+                     five_cycles: Optional[_Count] = None, six_cycles: Optional[_Count] = None,
+                     carbon_six_rings: Optional[_Count] = None, max_degree: int = 4,
+                     max_coordination: int = 4, no_triple_bonds: bool = False,
+                     even_cycles_only: bool = False, planar: bool = False, forbidden: Sequence[int] = (),
+                     aromatic_dedup: _Aromatic = None, elements: Sequence[str] = (),
+                     threads: int = 1) -> List[str]:
+    r"""Every constitutional isomer of a molecular formula, written as the surge
+    2.0 structure generator writes it.
+
+    ``formula`` uses surge's syntax: ``C6H6``, with ``Nx``, ``Px``, ``Sx``,
+    ``Sy`` for higher valences and ``elements`` for surge ``-E`` definitions.
+    ``format`` is ``"smiles"``, ``"sdf"`` or ``"alphabetic"``; ``limit`` stops
+    after that many isomers. Ring counts (``three_cycles`` to ``six_cycles``,
+    ``carbon_six_rings``) and ``edges`` take an exact count or a
+    ``(low, high)`` pair with ``high=None`` for no limit. ``forbidden`` lists
+    surge's ``-B`` substructure sets; ``aromatic_dedup`` is ``True`` or
+    ``"carbon"`` for surge's ``-R``, or ``"perceived"`` for oxidane's own
+    aromaticity. ``threads=0`` uses every core; the output is the same on any
+    number of threads. Counts grow steeply with size, so call
+    :func:`count_isomers` first. Invalid formulas raise ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> ox.generate_isomers("C4H6", limit=3)
+    ['C=C=CC', 'C=CC=C', 'C#CCC']
+    """
+def count_isomers(formula: str, *, edges: Optional[_Count] = None,
+                  three_cycles: Optional[_Count] = None, four_cycles: Optional[_Count] = None,
+                  five_cycles: Optional[_Count] = None, six_cycles: Optional[_Count] = None,
+                  carbon_six_rings: Optional[_Count] = None, max_degree: int = 4,
+                  max_coordination: int = 4, no_triple_bonds: bool = False,
+                  even_cycles_only: bool = False, planar: bool = False, forbidden: Sequence[int] = (),
+                  aromatic_dedup: _Aromatic = None, elements: Sequence[str] = (),
+                  threads: int = 1) -> int:
+    r"""The number of constitutional isomers :func:`generate_isomers` would return,
+    without building them.
+
+    Takes the same formula and restriction arguments as
+    :func:`generate_isomers`.
+
+    >>> import oxidane as ox
+    >>> ox.count_isomers("C6H6")
+    217
+    >>> ox.count_isomers("C6H6", three_cycles=0, no_triple_bonds=True)
+    40
+    """
+
+class Descriptors(TypedDict):
+    molecular_weight: float
+    crippen_log_p: float
+    tpsa: float
+    num_h_donors: int
+    num_h_acceptors: int
+    rotatable_bond_count: int
+    ring_count: int
+    num_heavy_atoms: int
+    fraction_csp3: float
+    formal_charge: int
+
+# A missing entry (None, NaN, pandas.NA) gives None, as does an unreadable SMILES with errors="none".
+@overload
+def morgan_fingerprint(smiles: str, *, radius: int = 2, n_bits: int = 2048, threads: Optional[int] = None,
+                       errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> Optional[bytes]:
+    r"""Morgan (ECFP-style) fingerprints for one SMILES or a sequence, as packed
+    bytes.
+
+    ``radius=2`` corresponds to ECFP4 and ``radius=3`` to ECFP6; the
+    identifiers are folded onto ``n_bits`` bits. Each fingerprint is a
+    ``bytes`` of ``ceil(n_bits / 8)`` bytes, bit *i* in bit ``i % 8`` of byte
+    ``i // 8``, so ``numpy.unpackbits(numpy.frombuffer(fp, numpy.uint8),
+    bitorder="little")`` gives the bit vector. The bits are oxidane's own:
+    compare fingerprints only with fingerprints from oxidane, the same radius
+    and length, and the same version, not with RDKit's.
+
+    A sequence is processed on every core with the GIL released; ``threads``
+    caps the number of cores. An unreadable SMILES gives ``None`` with
+    ``errors="none"`` (the default) or raises ``ValueError`` with
+    ``errors="raise"``; missing entries give ``None``.
+
+    >>> import oxidane as ox
+    >>> fp = ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1")
+    >>> len(fp)
+    256
+    >>> a, b = ox.morgan_fingerprint(["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"])
+    >>> round(ox.tanimoto(a, b), 3)
+    0.516
+    """
+@overload
+def morgan_fingerprint(smiles: Iterable[Optional[str]], *, radius: int = 2, n_bits: int = 2048,
+                       threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+                       check_valence: bool = False) -> List[Optional[bytes]]:
+    r"""Morgan (ECFP-style) fingerprints for one SMILES or a sequence, as packed
+    bytes.
+
+    ``radius=2`` corresponds to ECFP4 and ``radius=3`` to ECFP6; the
+    identifiers are folded onto ``n_bits`` bits. Each fingerprint is a
+    ``bytes`` of ``ceil(n_bits / 8)`` bytes, bit *i* in bit ``i % 8`` of byte
+    ``i // 8``, so ``numpy.unpackbits(numpy.frombuffer(fp, numpy.uint8),
+    bitorder="little")`` gives the bit vector. The bits are oxidane's own:
+    compare fingerprints only with fingerprints from oxidane, the same radius
+    and length, and the same version, not with RDKit's.
+
+    A sequence is processed on every core with the GIL released; ``threads``
+    caps the number of cores. An unreadable SMILES gives ``None`` with
+    ``errors="none"`` (the default) or raises ``ValueError`` with
+    ``errors="raise"``; missing entries give ``None``.
+
+    >>> import oxidane as ox
+    >>> fp = ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1")
+    >>> len(fp)
+    256
+    >>> a, b = ox.morgan_fingerprint(["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"])
+    >>> round(ox.tanimoto(a, b), 3)
+    0.516
+    """
+@overload
+def maccs_keys(smiles: str, *, threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+               check_valence: bool = False) -> Optional[bytes]:
+    r"""MACCS structural keys for one SMILES or a sequence, as packed bytes.
+
+    167 bits with bit 0 unused, as RDKit numbers them, packed like
+    :func:`morgan_fingerprint` into 21 bytes. Sequences, ``threads``,
+    ``errors`` and ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> keys = ox.maccs_keys("c1ccccc1O")
+    >>> len(keys)
+    21
+    >>> ox.tanimoto(keys, ox.maccs_keys("Oc1ccccc1"))
+    1.0
+    """
+@overload
+def maccs_keys(smiles: Iterable[Optional[str]], *, threads: Optional[int] = None,
+               errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> List[Optional[bytes]]:
+    r"""MACCS structural keys for one SMILES or a sequence, as packed bytes.
+
+    167 bits with bit 0 unused, as RDKit numbers them, packed like
+    :func:`morgan_fingerprint` into 21 bytes. Sequences, ``threads``,
+    ``errors`` and ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> keys = ox.maccs_keys("c1ccccc1O")
+    >>> len(keys)
+    21
+    >>> ox.tanimoto(keys, ox.maccs_keys("Oc1ccccc1"))
+    1.0
+    """
+@overload
+def descriptors(smiles: str, *, threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+                check_valence: bool = False) -> Optional[Descriptors]:
+    r"""Drug-likeness descriptors for one SMILES or a sequence, as a dict per
+    molecule.
+
+    Keys: ``molecular_weight`` (g/mol), ``crippen_log_p`` (Wildman-Crippen),
+    ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
+    ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
+    ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
+    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
+    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+    >>> round(d["molecular_weight"], 2), d["num_h_donors"], d["num_h_acceptors"]
+    (151.16, 2, 2)
+    >>> [row["ring_count"] if row else None for row in ox.descriptors(["c1ccccc1", "not a smiles"])]
+    [1, None]
+    """
+@overload
+def descriptors(smiles: Iterable[Optional[str]], *, threads: Optional[int] = None,
+                errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> List[Optional[Descriptors]]:
+    r"""Drug-likeness descriptors for one SMILES or a sequence, as a dict per
+    molecule.
+
+    Keys: ``molecular_weight`` (g/mol), ``crippen_log_p`` (Wildman-Crippen),
+    ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
+    ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
+    ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
+    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
+    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+    >>> round(d["molecular_weight"], 2), d["num_h_donors"], d["num_h_acceptors"]
+    (151.16, 2, 2)
+    >>> [row["ring_count"] if row else None for row in ox.descriptors(["c1ccccc1", "not a smiles"])]
+    [1, None]
+    """
+def tanimoto(a: bytes, b: bytes) -> float:
+    r"""The Tanimoto similarity of two fingerprints from :func:`morgan_fingerprint`
+    or :func:`maccs_keys`: shared bits over bits set in either. Two empty
+    fingerprints count as identical (1.0). Fingerprints of different lengths
+    raise ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> ox.tanimoto(ox.morgan_fingerprint("CCO"), ox.morgan_fingerprint("OCC"))
+    1.0
+    """
+def bulk_tanimoto(query: bytes, fingerprints: Sequence[Optional[bytes]], *,
+                  threads: Optional[int] = None) -> List[Optional[float]]:
+    r"""The Tanimoto similarity of ``query`` to every fingerprint in
+    ``fingerprints``, in order, computed on every core with the GIL released.
+    ``None`` entries (unreadable SMILES) give ``None``.
+
+    >>> import oxidane as ox
+    >>> library = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1", "bad smiles"])
+    >>> [round(s, 2) if s is not None else None for s in ox.bulk_tanimoto(ox.morgan_fingerprint("CCO"), library)]
+    [1.0, 0.33, 0.0, None]
+    """
+```
+
+### bindings/python/python/oxidane/_display.pyi
+
+```python
+from typing import Sequence, Union
+from ._oxidane import PyMolecule, PyMolecule3D
+
+class Reaction:
+    r"""A reaction scheme for drawing: sequences of reactants and products, and a
+    ``name`` for the SVG title.
+
+    Participants are molecules or SMILES strings. Repeated participants are
+    kept, and an empty side stands for a source or sink. Nothing is checked
+    for balance or chemical validity.
+
+    >>> import oxidane as ox
+    >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
+    True
+    """
+    reactants: tuple[PyMolecule, ...]
+    products: tuple[PyMolecule, ...]
+    name: str
+    def __init__(self, reactants: Sequence[Union[str, PyMolecule, PyMolecule3D]],
+                 products: Sequence[Union[str, PyMolecule, PyMolecule3D]], *, name: str = "Reaction") -> None:
+        r"""A reaction scheme for drawing: sequences of reactants and products, and a
+        ``name`` for the SVG title.
+
+        Participants are molecules or SMILES strings. Repeated participants are
+        kept, and an empty side stands for a source or sink. Nothing is checked
+        for balance or chemical validity.
+
+        >>> import oxidane as ox
+        >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
+        True
+        """
+    def to_svg(self, *, width: int = 800, height: int = 260) -> str:
+        r"""The scheme as SVG text, without displaying it or importing IPython.
+
+        >>> import oxidane as ox
+        >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
+        True
+        """
+    def plot(self, *, width: int = 800, height: int = 260) -> None:
+        r"""Show the scheme in a Jupyter notebook right away. Returns ``None``.
+
+        >>> import oxidane as ox
+        >>> ox.Reaction(["CCO"], ["CC=O"]).plot()  # doctest: +SKIP
+        """
+    def _repr_svg_(self) -> str: ...
+```
+
+
+# bindings/python/COOKBOOK.md
+
+# Oxidane Python Cookbook
+
+Recipes for common tasks with the `oxidane` Python package. `pytest` runs
+every code block in this file (`tests/test_cookbook.py`), so the code and the
+numbers in it match the current release. Each block stands alone.
+
+The Rust crate has its own cookbook in `docs/COOKBOOK.md` of the repository,
+with recipes for scaffolds, 3D conformers and machine-learning data, which
+the Python package does not expose yet. Task pages with timings against RDKit
+are in `docs/`.
+
+## Contents
+
+1. [Canonical SMILES, tautomer keys and parents for many records](#1-canonical-smiles-tautomer-keys-and-parents-for-many-records)
+2. [Normalizing a file](#2-normalizing-a-file)
+3. [Formulas and ion masses](#3-formulas-and-ion-masses)
+4. [Substructure queries](#4-substructure-queries)
+5. [Common cores of a compound series](#5-common-cores-of-a-compound-series)
+6. [Queries written from molecules](#6-queries-written-from-molecules)
+7. [Stereocentres and stereo editing](#7-stereocentres-and-stereo-editing)
+8. [Building and editing graphs](#8-building-and-editing-graphs)
+9. [Reaction templates](#9-reaction-templates)
+10. [Depictions and highlights](#10-depictions-and-highlights)
+11. [Isomers from a molecular formula](#11-isomers-from-a-molecular-formula)
+12. [Fingerprints, similarity and descriptors](#12-fingerprints-similarity-and-descriptors)
+
+## Good practice
+
+**Pass lists, not loops.** `canonical_smiles`, `tautomer_key`,
+`canonical_tautomer` and `parent_compound` accept one SMILES or a whole
+sequence, such as a list or a pandas column. Given a sequence they release the
+GIL and spread the work over every core, which is many times faster than a
+Python loop over single strings. `threads` caps the number of cores.
+
+**Decide what a bad record should become.** The batch functions never stop on
+a SMILES they cannot read. With `errors="keep"`, the default, the input comes
+back unchanged and a warning names it. `errors="none"` returns `None`, which
+pandas shows as missing, and `errors="raise"` stops at the first one. Missing
+inputs (`None`, `NaN`, `pandas.NA`) always come back as `None`.
+
+**Compile a query you reuse.** `molecule.contains("...")` parses the SMARTS on
+every call. For a query run over many molecules, build `Smarts("...")` once
+and pass that.
+
+**Compare like with like.** Canonical SMILES and tautomer keys are only
+comparable when both sides come from the same options and the same oxidane
+version. Store `oxidane.__version__` next to any key you persist.
+
+**Give long searches a time budget.** A maximum common substructure search
+over large or symmetric molecules can take minutes. Pass `timeout` and check
+`core.timed_out`: a timed-out core is common to every molecule, but a larger
+one may exist.
+
+**Expect identical output on any number of threads.** The batch functions and
+the isomer generator return the same results in the same order on one thread
+or many.
+
+---
+
+## 1. Canonical SMILES, tautomer keys and parents for many records
+
+Canonical SMILES removes differences in atom order and Kekulé structure.
+Tautomer keys also erase where mobile protons sit, so 2-pyridone and
+2-hydroxypyridine share one key. The key is an opaque string for grouping, not
+a SMILES. `canonical_tautomer` instead writes one representative tautomer as
+SMILES. `parent_compound` reduces salts, metal salts drawn with bonds and
+protonated forms to the neutral parent compound, the form spectral libraries
+record.
+
+```python
+import oxidane as ox
+
+smiles = ["OCC", "C(O)C", "not a smiles", None]
+assert ox.canonical_smiles(smiles) == ["OCC", "OCC", "not a smiles", None]
+assert ox.canonical_smiles(smiles, errors="none") == ["OCC", "OCC", None, None]
+
+pyridone, hydroxypyridine = ox.tautomer_key(["O=c1[nH]cccc1", "Oc1ncccc1"])
+assert pyridone == hydroxypyridine
+assert ox.canonical_tautomer("Oc1ncccc1") == "O=c1[nH]cccc1"
+
+# Propranolol hydrochloride and sodium acetate drawn with an O-Na bond.
+assert ox.parent_compound(["CC(C)NCC(O)COc1cccc2ccccc12.Cl", "CC(=O)O[Na]"]) == [
+    "OC(COc1cccc2ccccc12)CNC(C)C",
+    "OC(=O)C",
+]
+```
+
+With pandas, pass the column and assign the result:
+`frame["key"] = ox.tautomer_key(frame["smiles"], errors="none")`.
+
+---
+
+## 2. Normalizing a file
+
+`process_file` reads a CSV, TSV or SMILES file, optionally gzipped, and writes
+it back with `canonical_smiles`, `tautomer_key` and `canonical_tautomer`
+columns appended. Unreadable records are kept as they were, named on stderr
+and counted in the returned summary. `parent=True` computes the columns from
+each record's parent compound. The `oxidane-normalize` command does the same
+from a shell.
+
+```python
+import os
+import tempfile
+
+import oxidane as ox
+
+folder = tempfile.mkdtemp()
+source = os.path.join(folder, "compounds.csv")
+target = os.path.join(folder, "normalized.csv")
+with open(source, "w") as handle:
+    handle.write("id,smiles\n1,Oc1ccccn1\n2,CC(=O)O[Na]\n3,nonsense\n")
+
+summary = ox.process_file(source, target, smiles_column="smiles", parent=True)
+assert summary == {"rows": 3, "unparsed": 1}
+
+lines = open(target).read().splitlines()
+assert lines[0] == "id,smiles,canonical_smiles,tautomer_key,canonical_tautomer"
+assert lines[1].startswith("1,Oc1ccccn1,O=c1[nH]cccc1,")
+assert lines[2].startswith("2,CC(=O)O[Na],OC(=O)C,")
+```
+
+---
+
+## 3. Formulas and ion masses
+
+`monoisotopic_mass` sums neutral atoms, which is right for a neutral molecule.
+For an ion, `ion_mass` also subtracts one electron per positive charge. At
+m/z 195 the difference is 0.55 mDa, or 2.8 ppm, enough to matter at the
+tolerances of high-resolution instruments.
+
+```python
+import oxidane as ox
+
+protonated_caffeine = ox.Molecule("Cn1c[nH+]c2c1c(=O)n(C)c(=O)n2C")
+assert protonated_caffeine.molecular_formula() == "C8H11N4O2"
+assert protonated_caffeine.molecular_formula(charge=True) == "C8H11N4O2+"
+assert protonated_caffeine.formal_charge() == 1
+assert abs(protonated_caffeine.ion_mass() - 195.087652) < 1e-6
+assert abs(protonated_caffeine.monoisotopic_mass() - 195.088201) < 1e-6
+```
+
+---
+
+## 4. Substructure queries
+
+A match is a monomorphism: every query atom and bond maps onto a distinct
+molecule atom and bond. `find_matches` lists molecule atoms in query order, so
+the first entry is the atom matched by the query's first atom. By default it
+drops mappings onto the same set of atoms, so a phenyl ring appears once.
+`uniquify=False` keeps all twelve symmetric mappings of benzene onto itself.
+
+```python
+import oxidane as ox
+
+penicillin = ox.Molecule("CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(=O)O")
+
+assert penicillin.contains_smarts("[C&r4](=O)[N&r4]")  # the beta-lactam
+
+acid = ox.Smarts("[CX3](=O)[OX2H1]")  # compiled once, reused below
+assert penicillin.contains(acid)
+assert penicillin.find_matches(acid) == [[20, 21, 22]]
+
+assert len(penicillin.find_matches("c1ccccc1")) == 1
+assert len(penicillin.find_matches("c1ccccc1", uniquify=False)) == 12
+```
+
+---
+
+## 5. Common cores of a compound series
+
+`find_common_core` returns the largest substructure shared by every molecule,
+in the first molecule's atom indices, together with a SMARTS that matches each
+input. The options decide what counts as the same. The defaults compare
+elements, require equal bond orders and ask for one connected piece. For a
+chemist's core, also let aromatic bonds match single ones, keep ring atoms on
+rings and keep rings whole.
+
+```python
+import oxidane as ox
+
+series = [ox.Molecule(s) for s in
+          ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1", "CC(=O)Nc1ccc(OC(C)=O)cc1"]]
+
+core = ox.find_common_core(
+    series,
+    bonds="aromatic_as_single",
+    ring_matches_ring_only=True,
+    complete_rings_only=True,
+    timeout=10,
+)
+assert not core.timed_out
+assert (core.num_atoms, core.num_bonds) == (11, 11)  # the 4-acetamidophenol skeleton
+assert all(molecule.contains(core.smarts) for molecule in series)
+
+# Two molecules: the maximum common edge subgraph.
+pair = ox.find_maximum_common_edge_subgraph(series[0], series[1], timeout=10)
+assert pair.num_bonds == 11
+```
+
+---
+
+## 6. Queries written from molecules
+
+`to_smarts` writes a query whose atom `i` is the molecule's atom `i`, explicit
+hydrogens and stereo included, so match mappings refer to positions you
+already know. `to_query_smarts` writes a shorter, readable query over the
+heavy atoms, with hydrogens and charges left open, and returns which molecule
+atom each query atom came from.
+
+```python
+import oxidane as ox
+
+alanine = ox.Molecule("C[C@@H](C(=O)O)N")  # L-alanine
+exact = alanine.to_smarts()
+assert "@" in exact and "@" not in alanine.to_smarts(drop_stereo=True)
+
+d_alanine = ox.Molecule("C[C@H](C(=O)O)N")
+assert alanine.contains(exact)
+assert not d_alanine.contains(exact)
+
+readable, atoms = alanine.to_query_smarts()
+assert readable == "[#6]-[#6](-[#6](=[#8])-[#8])-[#7]"
+assert atoms == [0, 1, 2, 3, 4, 5]
+assert d_alanine.contains(readable)
+```
+
+---
+
+## 7. Stereocentres and stereo editing
+
+`stereocentres` lists tetrahedral centres with their CIP labels. With
+`include_unassigned=True` it also lists centres the input left open, marked
+`?`, which flags records with incomplete stereochemistry. Stored tags are 1 or
+2, relative to the atom's neighbours in index order, and 0 for none.
+
+```python
+import oxidane as ox
+
+alanine = ox.Molecule("C[C@@H](C(=O)O)N")
+assert alanine.stereocentres() == [(1, "S")]
+
+racemic_ibuprofen = ox.Molecule("CC(C)Cc1ccc(cc1)C(C)C(=O)O")
+assert racemic_ibuprofen.stereocentres() == []
+assert racemic_ibuprofen.stereocentres(include_unassigned=True) == [(10, "?")]
+
+flat = alanine.without_stereochemistry()
+assert flat.to_smiles() == "CC(C(=O)O)N"
+assert flat.with_tetrahedral_tag(1, 1).stereocentres() == [(1, "R")]
+```
+
+---
+
+## 8. Building and editing graphs
+
+Every edit returns a new molecule and leaves the original as it was. `with_bond` and
+`without_bond` add and remove bonds, and `adjust_hydrogens=True` takes or
+gives back the hydrogens the new valences need. `subgraph` extracts atoms by
+index. Without `include_hydrogens=True` it leaves the hydrogens behind and
+the extracted atoms become radicals. `from_graph` builds a molecule from
+element numbers and a bond list exactly as given, and fills `None` entries of
+`hydrogens` from the valence model. Parsing adds explicit hydrogens after the
+heavy atoms, so ethanol has nine atoms and three of them are heavy.
+
+```python
+import oxidane as ox
+
+ethanol = ox.Molecule("CCO")
+assert (ethanol.num_atoms(), ethanol.num_heavy_atoms()) == (9, 3)
+assert ethanol.bonds()[0] == (0, 1, "-")
+
+butane = ox.Molecule("CCCC")
+assert butane.with_bond(0, 3, adjust_hydrogens=True).to_canonical_smiles() == "C1CCC1"
+assert butane.without_bond(1, 2, adjust_hydrogens=True).to_canonical_smiles() == "CC.CC"
+
+heavy = [i for i, z in enumerate(ethanol.atomic_numbers()) if z != 1]
+assert ethanol.subgraph(heavy, include_hydrogens=True).to_canonical_smiles() == "OCC"
+assert ethanol.subgraph(heavy).to_canonical_smiles() == "[O][C][C]"
+
+formaldehyde = ox.Molecule.from_graph([6, 8], [(0, 1, "=")], hydrogens=[None, None])
+assert formaldehyde.to_canonical_smiles() == "O=C"
+```
+
+---
+
+## 9. Reaction templates
+
+A reaction SMARTS rewrites mapped atoms. Every template atom needs its own map
+number, because unmapped reagents and byproducts are not inferred. Each result
+of `apply_to` holds the whole rewritten graph, so the amide and the water come
+back as two components of one molecule. A template is a graph rewrite and
+predicts neither feasibility nor yield.
+
+```python
+import oxidane as ox
+
+amide_coupling = ox.ReactionSmarts(
+    "[C:1](=[O:2])[O;H1:3].[N;H2:4]>>[C:1](=[O:2])[N:4].[O:3]"
+)
+products = amide_coupling.apply_to([ox.Molecule("c1ccccc1C(=O)O"), ox.Molecule("CN")])
+assert [p.to_canonical_smiles() for p in products] == ["O.O=C(NC)c1ccccc1"]
+```
+
+In a notebook, `amide_coupling.plot(reactants=[...])` draws the template with
+the reactants.
+
+---
+
+## 10. Depictions and highlights
+
+`to_svg` returns a self-contained SVG, and `plot` shows it in a notebook.
+`highlight_atoms` takes atom indices or a mapping from index to colour, which
+makes it a natural partner of `find_matches`. Bonds between two highlighted
+atoms of one colour are highlighted with them. `atom_notes` writes text beside
+an atom. Crowded bridged systems get a best-effort layout, so look at complex
+structures before publishing a drawing.
+
+```python
+import oxidane as ox
+
+aspirin = ox.Molecule("CC(=O)Oc1ccccc1C(=O)O")
+ester = aspirin.find_matches("[CX3](=O)[OX2][c]")[0]
+assert ester == [1, 2, 3, 4]
+
+svg = aspirin.to_svg(width=500, height=350, highlight_atoms=ester,
+                     atom_notes={ester[0]: "ester"})
+assert svg.startswith("<svg") and "ester" in svg
+
+coloured = aspirin.to_svg(highlight_atoms={i: "#78beff" for i in ester})
+assert "#78beff" in coloured
+```
+
+---
+
+## 11. Isomers from a molecular formula
+
+`count_isomers` and `generate_isomers` run oxidane's port of the surge 2.0
+structure generator (McKay, Yirik and Steinbeck, *J. Cheminform.* 14, 24
+(2022)). They return every constitutional isomer of a formula, the same
+molecules in the same order as the C program. Counts grow steeply: C6H6 has
+217 isomers, C9H9NO2 has 467 million. Count first, and use `limit` when you
+only need a sample. The generator is under the Apache License 2.0, unlike the
+rest of oxidane.
+
+```python
+import oxidane as ox
+
+assert ox.count_isomers("C6H6") == 217
+# No three-membered rings, no triple bonds.
+assert ox.count_isomers("C6H6", three_cycles=0, no_triple_bonds=True) == 40
+
+assert ox.generate_isomers("C4H6", limit=3) == ["C=C=CC", "C=CC=C", "C#CCC"]
+assert ox.generate_isomers("C7H8O", threads=4) == ox.generate_isomers("C7H8O")
+
+# Every isomer is a readable SMILES, and no two are the same molecule.
+isomers = ox.generate_isomers("C4H6")
+assert len(set(ox.canonical_smiles(isomers))) == len(isomers) == 9
+```
+
+---
+
+## 12. Fingerprints, similarity and descriptors
+
+`morgan_fingerprint` and `maccs_keys` return packed `bytes` per SMILES,
+computed on every core for a list. `bulk_tanimoto` scores one query against
+a whole library. `descriptors` returns the Lipinski and Veber properties as a
+dict per molecule. The fingerprint bits are oxidane's own, so compare them
+only with oxidane fingerprints of the same radius, length and version.
+`docs/morgan-fingerprints-for-millions-of-smiles.md` has timings against
+RDKit.
+
+```python
+import oxidane as ox
+
+library = ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1", "CCCCCC", "not a smiles"]
+fingerprints = ox.morgan_fingerprint(library)  # radius 2 (ECFP4), 2048 bits
+assert len(fingerprints[0]) == 256 and fingerprints[3] is None
+
+scores = ox.bulk_tanimoto(ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1"), fingerprints)
+assert scores[0] == 1.0 and scores[1] > 0.5 > scores[2] and scores[3] is None
+
+properties = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+assert (properties["num_h_donors"], properties["num_h_acceptors"]) == (2, 2)
+assert round(properties["tpsa"], 2) == 49.33
+```
+
+
+# bindings/python/docs/lipinski-descriptors-for-a-compound-library.md
+
+# Lipinski descriptors for a whole compound library
+
+`oxidane.descriptors` computes molecular weight, Wildman-Crippen logP,
+topological polar surface area, hydrogen-bond donors and acceptors,
+rotatable bonds, ring count, heavy atoms, fraction Csp3 and formal charge for
+a list of SMILES, on every core. On 100,000 PubChem compounds that takes
+2.9 s on one thread and 0.60 s on eight, against 34.5 s for the same ten
+RDKit descriptor calls in a Python loop.
+
+```sh
+pip install oxidane
+```
+
+```python
+import oxidane as ox
+
+library = ["CC(=O)Nc1ccc(O)cc1", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCC(=O)O"]
+rows = ox.descriptors(library)
+
+
+def rule_of_five(d):
+    return (d["molecular_weight"] <= 500 and d["crippen_log_p"] <= 5
+            and d["num_h_donors"] <= 5 and d["num_h_acceptors"] <= 10)
+
+
+assert [rule_of_five(d) for d in rows] == [True, True, False]
+assert round(rows[0]["tpsa"], 2) == 49.33
+```
+
+The list of dicts goes straight into pandas:
+`pandas.DataFrame(ox.descriptors(frame["smiles"]))`.
+
+## Agreement with RDKit
+
+On the same 100,000 compounds, comparing with RDKit 2026.09.3:
+
+| Descriptor | Same value as RDKit |
+|---|---|
+| Hydrogen-bond donors, heavy atoms, fraction Csp3, formal charge | 100% |
+| Rotatable bonds | 99.96% |
+| Hydrogen-bond acceptors | 99.75% |
+| TPSA (within 0.01 Å²) | 99.51% |
+| Crippen logP (within 0.01) | 99.47% |
+| Molecular weight (within 0.01%) | 99.93% |
+| Ring count | 98.82% |
+
+Molecular weights differ in the last digits because the two use different
+tables of standard atomic weights (carbon 12.0106 against 12.011). Ring
+counts differ for cages such as DABCO, where oxidane counts the smallest set
+of smallest rings (two) and RDKit's symmetrized set has three. Compounds with
+elements that have no standard atomic weight (curium, nobelium and other
+synthetic elements) currently get no mass for those atoms.
+
+## Timings
+
+Best of three runs, from SMILES to descriptors, on an Intel Core i7-13700
+restricted to eight logical cores; RDKit called `MolWt`, `MolLogP`,
+`CalcTPSA`, `NumHDonors`, `NumHAcceptors`, `CalcNumRotatableBonds`,
+`CalcNumRings`, `GetNumHeavyAtoms`, `CalcFractionCSP3` and `GetFormalCharge`.
+
+| Task | RDKit, 1 thread | oxidane, 1 thread | oxidane, 8 threads |
+|---|---|---|---|
+| Ten descriptors | 34.5 s | 2.9 s | 0.60 s |
+
+The descriptors are heuristics for triaging a library. They say nothing about
+the efficacy, safety or bioavailability of an individual compound.
+
+
+# bindings/python/docs/morgan-fingerprints-for-millions-of-smiles.md
+
+# Morgan fingerprints for millions of SMILES in Python
+
+`oxidane.morgan_fingerprint` turns a list of SMILES into Morgan (ECFP)
+fingerprints on every core, parsing included, with the GIL released. On
+100,000 PubChem compounds it takes 3.6 s on one thread and 0.66 s on eight,
+against 9.6 s for RDKit's `MolFromSmiles` plus `GetMorganGenerator` in a
+Python loop.
+
+```sh
+pip install oxidane
+```
+
+```python
+import oxidane as ox
+
+library = ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1", "CC(=O)Oc1ccccc1C(=O)O", "not a smiles"]
+fingerprints = ox.morgan_fingerprint(library, radius=2, n_bits=2048)  # one bytes per SMILES
+assert fingerprints[3] is None  # unreadable input gives None
+
+query = ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1")
+scores = ox.bulk_tanimoto(query, fingerprints)
+assert scores[0] == 1.0 and scores[3] is None
+nearest = max([1, 2], key=lambda i: scores[i])  # most similar other compound
+assert library[nearest] == "CCOc1ccc(NC(C)=O)cc1"
+```
+
+`radius=2` corresponds to ECFP4 and `radius=3` to ECFP6. Each fingerprint is
+a `bytes` of `n_bits / 8` bytes, bit *i* in bit `i % 8` of byte `i // 8`. To
+get a NumPy bit matrix for a model:
+
+```py
+import numpy as np
+packed = np.frombuffer(b"".join(fp for fp in fingerprints if fp is not None), np.uint8)
+X = np.unpackbits(packed.reshape(-1, 2048 // 8), axis=1, bitorder="little")  # shape (n, 2048)
+```
+
+For files larger than memory, read the SMILES in chunks of a few hundred
+thousand and call `morgan_fingerprint` once per chunk.
+
+## Timings
+
+100,000 random PubChem compounds, from SMILES to fingerprint, best of three
+runs, on an Intel Core i7-13700 restricted to eight logical cores. Python
+3.12, RDKit 2026.09.3, oxidane 0.5 development build.
+
+| Task | RDKit, 1 thread | oxidane, 1 thread | oxidane, 8 threads |
+|---|---|---|---|
+| Morgan, radius 2, 2048 bits | 9.6 s | 3.6 s | 0.66 s |
+| MACCS keys | 52.2 s | 45.2 s | 9.9 s |
+
+RDKit's parsing alone takes 7.1 s of the 9.6 s. Its multithreaded
+`GetFingerprints(mols, numThreads=8)` brings the whole task to 7.6 s, because
+`MolFromSmiles` still runs in the Python loop. The script is
+`benchmarks/rdkit_comparison.py` in the package source.
+
+## What to know
+
+- **The bits are oxidane's own.** The environments follow ECFP, but the
+  hashing differs from RDKit's, so the same bit does not mean the same thing
+  in both. Compare oxidane fingerprints with oxidane fingerprints of the same
+  radius, length and version, and recalibrate similarity thresholds tuned on
+  RDKit fingerprints.
+- **Valences are not checked by default.** RDKit rejected 31 of the 100,000
+  PubChem SMILES, all for atoms bonded past their valence (a three-bonded
+  bromine, for example). oxidane reads them unless you pass
+  `check_valence=True`, which rejects all 31.
+- **The output does not depend on the number of threads.** `threads=1` and
+  the default give identical lists in identical order.
+
+
+# bindings/python/docs/multithreaded-smiles-standardization.md
+
+# Multithreaded SMILES standardization without the GIL
+
+`oxidane.canonical_smiles`, `tautomer_key`, `canonical_tautomer` and
+`parent_compound` take a whole list or pandas column of SMILES, release the
+GIL and use every core. On 100,000 PubChem compounds, canonical SMILES take
+5.9 s on one thread and 1.1 s on eight, against 12.0 s for RDKit's
+`MolFromSmiles` and `MolToSmiles` in a Python loop.
+
+```sh
+pip install oxidane
+```
+
+```python
+import oxidane as ox
+
+records = ["OCC", "C(O)C", "Oc1ccccn1", "O=c1[nH]cccc1", "CC(=O)O[Na]", None, "C1CC"]
+
+canonical = ox.canonical_smiles(records, errors="none")
+assert canonical[:2] == ["OCC", "OCC"] and canonical[5:] == [None, None]
+
+# Tautomers share a key: 2-hydroxypyridine and 2-pyridone are one compound.
+keys = ox.tautomer_key(records, errors="none")
+assert keys[2] == keys[3]
+
+# One representative structure per tautomer set, as a valid SMILES.
+assert ox.canonical_tautomer(records[2]) == ox.canonical_tautomer(records[3]) == "O=c1[nH]cccc1"
+
+# Salts and metal salts drawn with bonds become the neutral parent compound.
+assert ox.parent_compound("CC(=O)O[Na]") == "OC(=O)C"
+```
+
+With pandas, assign the result of one call per column:
+
+```py
+frame["canonical"] = ox.canonical_smiles(frame["smiles"], errors="none")
+frame["tautomer_key"] = ox.tautomer_key(frame["smiles"], errors="none")
+```
+
+For files, `ox.process_file("in.csv.gz", "out.csv.gz", smiles_column="smiles")`
+streams any size in bounded memory, and the `oxidane-normalize` command does
+the same from a shell.
+
+## Timings
+
+100,000 random PubChem compounds, best of three runs, on an Intel Core
+i7-13700 restricted to eight logical cores. Python 3.12, RDKit 2026.09.3,
+oxidane 0.5 development build.
+
+| Task | RDKit, 1 thread | oxidane, 1 thread | oxidane, 8 threads |
+|---|---|---|---|
+| Canonical SMILES | 12.0 s | 5.9 s | 1.1 s |
+
+## What to know
+
+- **Choose what a bad record becomes.** `errors="keep"` (the default) returns
+  an unreadable SMILES unchanged and names it on stderr, `errors="none"`
+  returns `None`, and `errors="raise"` stops. Missing entries (`None`, `NaN`,
+  `pandas.NA`) always give `None`.
+- **Keys are versioned.** Canonical SMILES and tautomer keys are comparable
+  only when both come from the same options and oxidane version. Store
+  `oxidane.__version__` with a key you persist.
+- **A tautomer key is not a SMILES.** Use it to group and join; use
+  `canonical_tautomer` when you need a structure.
+- **The output does not depend on the number of threads.**
+
+
+# docs/COOKBOOK.md
+
+# Oxidane Cookbook
+
+Recipes for common cheminformatics tasks in Rust, each one a complete program.
+`cargo test --doc` compiles and runs every block, so the code and the numbers
+in it match the current release. The recipes use the default features, except
+the isomer generator in recipe 13, which needs the `surge` feature. Training
+or running neural-network models needs the `ml` feature. Preparing data for
+them does not.
+
+The Python bindings have their own cookbook, `bindings/python/COOKBOOK.md`.
+
+## Contents
+
+1. [Drug-likeness filters](#1-drug-likeness-filters)
+2. [Substructure queries](#2-substructure-queries)
+3. [Canonical SMILES and tautomer keys](#3-canonical-smiles-and-tautomer-keys)
+4. [Parent compounds and ion masses](#4-parent-compounds-and-ion-masses)
+5. [Fingerprints and similarity](#5-fingerprints-and-similarity)
+6. [Scaffolds](#6-scaffolds)
+7. [Common cores of a compound series](#7-common-cores-of-a-compound-series)
+8. [Queries written from molecules](#8-queries-written-from-molecules)
+9. [Stereocentres and stereo editing](#9-stereocentres-and-stereo-editing)
+10. [3D conformers](#10-3d-conformers)
+11. [Reaction templates](#11-reaction-templates)
+12. [Depictions and highlights](#12-depictions-and-highlights)
+13. [Isomers from a molecular formula](#13-isomers-from-a-molecular-formula)
+14. [Machine-learning data preparation](#14-machine-learning-data-preparation)
+
+## Good practice
+
+**Parse once and keep the graph.** Parsing and ring perception cost more than
+most single queries. Parse each input SMILES once, keep the `MolecularGraph`
+and run every descriptor, query and fingerprint on it. For many SMARTS queries
+against one molecule, build a `MoleculeMatchContext` once (recipe 2).
+
+**Handle errors in production code.** The recipes call `unwrap()` because
+their inputs are known to be valid. Real input contains SMILES that do not
+parse, valences no element allows and isotopes without a tabulated mass.
+Return the error with `?`, or count and skip such records, and check
+`is_finite()` on masses (recipe 1).
+
+**Compare like with like.** Canonical SMILES, tautomer keys and fingerprints
+are only comparable when both sides come from the same options and the same
+oxidane version. Store the version next to any key you persist. Oxidane's
+circular fingerprints follow ECFP's construction, but their bits differ from
+those of other toolkits, so a Tanimoto threshold tuned on RDKit fingerprints
+does not carry over.
+
+**Give long searches a time budget.** A maximum common substructure search
+over large or symmetric molecules can take minutes. Pass a timeout and check
+`timed_out` on the result: a timed-out core is still common to every molecule,
+but a larger one may exist (recipe 7).
+
+**Expect identical output on any number of threads.** The batch functions and
+the isomer generator return the same results in the same order whether they
+run on one thread or many, so a thread count never needs to be part of a
+reproducibility record.
+
+---
+
+## 1. Drug-likeness filters
+
+Lipinski's rule of five and Veber's criteria flag compounds whose size,
+polarity or flexibility is unusual for an oral drug. They are heuristics for
+triaging a library and say nothing about the efficacy, safety or
+bioavailability of an individual compound.
+
+| Property | Limit |
+|---|---|
+| Molecular weight | ≤ 500 Da |
+| Wildman-Crippen logP | ≤ 5 |
+| Hydrogen-bond donors | ≤ 5 |
+| Hydrogen-bond acceptors | ≤ 10 |
+| Rotatable bonds | ≤ 10 |
+| Topological polar surface area | ≤ 140 Å² |
+
+Acceptors follow [RDKit's NumHBA rules](https://github.com/rdkit/rdkit/blob/master/Code/GraphMol/Descriptors/Lipinski.cpp),
+so paracetamol has two: the phenol and carbonyl oxygens, but not the amide
+nitrogen. Donors are N and O atoms that carry hydrogen. Masses use the stated
+isotopes. A nuclide without a tabulated mass makes the molecular weight NaN,
+which every comparison then fails, so the filter below rejects it explicitly.
+
+```rust
+use oxidane::prelude::*;
+
+struct Properties {
+    weight: f64,
+    log_p: f64,
+    donors: usize,
+    acceptors: usize,
+    rotatable_bonds: usize,
+    polar_surface_area: f64,
+}
+
+fn properties(smiles: &str) -> Option<Properties> {
+    let molecule = MolecularGraph::from_smiles_single(smiles).ok()?;
+    Some(Properties {
+        weight: molecule.molecular_weight(),
+        log_p: molecule.crippen_log_p(),
+        donors: molecule.number_of_hydrogen_bond_donors(),
+        acceptors: molecule.number_of_hydrogen_bond_acceptors(),
+        rotatable_bonds: molecule.rotatable_bond_count(),
+        polar_surface_area: molecule.topological_polar_surface_area(),
+    })
+}
+
+fn passes(p: &Properties) -> bool {
+    p.weight.is_finite()
+        && p.weight <= 500.0
+        && p.log_p <= 5.0
+        && p.donors <= 5
+        && p.acceptors <= 10
+        && p.rotatable_bonds <= 10
+        && p.polar_surface_area <= 140.0
+}
+
+fn main() {
+    let paracetamol = properties("CC(=O)Nc1ccc(O)cc1").unwrap();
+    assert!(passes(&paracetamol));
+    assert!((paracetamol.weight - 151.16).abs() < 0.05);
+    assert_eq!(paracetamol.donors, 2); // phenol OH and amide NH
+    assert_eq!(paracetamol.acceptors, 2); // phenol O and carbonyl O
+    assert_eq!(paracetamol.rotatable_bonds, 1); // the N-aryl bond; amide C-N bonds do not count
+
+    // A SMILES that does not parse yields None rather than a panic.
+    assert!(properties("C1CC").is_none());
+}
+```
+
+---
+
+## 2. Substructure queries
+
+Oxidane reads SMARTS and the CxSMARTS extensions. A match is a monomorphism:
+every query atom and bond maps onto a distinct molecule atom and bond, and the
+molecule may have more. `contains_smarts` parses and matches in one call. When
+one molecule meets many queries, parse the queries once and share a
+`MoleculeMatchContext`, which computes ring membership and aromaticity a single
+time. The same methods work on a `Molecule3D` through its stored topology.
+Convert it with `to_graph()` once before a loop of queries.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::io::{MoleculeMatchContext, parse_cxsmarts};
+
+fn main() {
+    // Penicillin G, with its four-membered beta-lactam ring.
+    let penicillin = MolecularGraph::from_smiles_single(
+        "CC1(C)S[C@@H]2[C@H](NC(=O)Cc3ccccc3)C(=O)N2[C@H]1C(=O)O",
+    )
+    .unwrap();
+
+    // One query, one call.
+    assert!(penicillin.contains_smarts("[C&r4](=O)[N&r4]").unwrap());
+
+    // Many queries: parse each once, analyse the molecule once.
+    let context = MoleculeMatchContext::new(&penicillin);
+    let beta_lactam = parse_cxsmarts("[C&r4](=O)[N&r4]").unwrap();
+    let carboxylic_acid = parse_cxsmarts("[CX3](=O)[OX2H1]").unwrap();
+    let phenyl = parse_cxsmarts("c1ccccc1").unwrap();
+    let thioether = parse_cxsmarts("[#6][SX2][#6]").unwrap();
+    for query in [&beta_lactam, &carboxylic_acid, &phenyl, &thioether] {
+        assert!(query.matches_with(&penicillin, &context));
+    }
+
+    // Matches list molecule atoms in query order. The beta-lactam occurs once.
+    let matches = beta_lactam.find_matches_with(&penicillin, &context);
+    assert_eq!(matches.len(), 1);
+}
+```
+
+---
+
+## 3. Canonical SMILES and tautomer keys
+
+The same compound arrives with different atom orders, Kekulé structures and
+tautomers. Canonical SMILES removes the first two differences. Tautomer keys
+remove the third, by erasing where mobile protons and the bond orders between
+them sit while keeping the totals.
+
+### Canonical SMILES
+
+```rust
+use oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+
+fn main() {
+    // Aspirin written from the acetyl group and from the acid.
+    let a = canonicalize_and_sort_smiles("CC(=O)Oc1ccccc1C(=O)O", false).unwrap();
+    let b = canonicalize_and_sort_smiles("O=C(C)Oc1ccccc1C(O)=O", false).unwrap();
+    assert_eq!(a, b);
+}
+```
+
+### Tautomer keys
+
+Whether 2-pyridone and 2-hydroxypyridine count as one compound is a choice of
+identity rules. For registration and deduplication they usually do. The key is
+an opaque, versioned string: it is not a valid SMILES and not a prediction of
+the dominant tautomer. The default rules move protons between heteroatoms.
+Carbon endpoints (keto-enol) are opt-in.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::tautomer::{TautomerRules, tautomer_key};
+
+fn main() {
+    let pyridone = MolecularGraph::from_smiles_single("O=c1[nH]cccc1").unwrap();
+    let hydroxypyridine = MolecularGraph::from_smiles_single("Oc1ncccc1").unwrap();
+    let rules = TautomerRules::new();
+    assert_eq!(tautomer_key(&pyridone, &rules), tautomer_key(&hydroxypyridine, &rules));
+}
+```
+
+---
+
+## 4. Parent compounds and ion masses
+
+Spectral libraries and compound registries record one compound in many forms:
+as a hydrochloride, as a sodium salt drawn with a bond to sodium, as the
+protonated cation. `parent_smiles` reduces every form to the neutral parent
+M, as canonical SMILES. The module documentation of
+`oxidane::molecule::mass_spec` lists each step.
+
+For mass spectrometry the charge matters as well. `monoisotopic_mass` sums
+neutral atoms. `ion_mass` subtracts one electron per positive charge, which
+moves an `[M+H]+` ion by 0.55 mDa, or 2.8 ppm at m/z 195.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::mass_spec::{ParentOptions, ion_mass, parent_smiles};
+
+fn main() {
+    let parent = |smiles| parent_smiles(smiles, &ParentOptions::default()).unwrap();
+
+    // Propranolol as the free base and as its hydrochloride, in two spellings.
+    let free_base = parent("CC(C)NCC(O)COc1cccc2ccccc12");
+    assert_eq!(parent("CC(C)NCC(O)COc1cccc2ccccc12.Cl"), free_base);
+    assert_eq!(parent("CC(C)[NH2+]CC(O)COc1cccc2ccccc12.[Cl-]"), free_base);
+    // Sodium acetate drawn with an O-Na bond is acetic acid.
+    assert_eq!(parent("CC(=O)O[Na]"), parent("CC(=O)O"));
+
+    // Caffeine and its [M+H]+ ion.
+    let caffeine = MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
+    let protonated = MolecularGraph::from_smiles_single("Cn1c[nH+]c2c1c(=O)n(C)c(=O)n2C").unwrap();
+    assert!((caffeine.monoisotopic_mass() - 194.080376).abs() < 1e-5);
+    assert!((ion_mass(&protonated) - 195.087652).abs() < 1e-5);
+    // The neutral-atom sum overstates the ion by one electron mass.
+    let neutral_sum = protonated.monoisotopic_mass();
+    assert!((neutral_sum - ion_mass(&protonated) - 0.000549).abs() < 1e-5);
+}
+```
+
+---
+
+## 5. Fingerprints and similarity
+
+Oxidane computes circular (ECFP-like), MACCS, atom-pair, topological-torsion
+and MinHash fingerprints. The circular fingerprint below uses radius 2, which
+corresponds to ECFP4, folded to 2048 bits. Codeine is morphine with one
+O-methyl group, and the two share most environments. Diazepam shares almost
+none. A useful similarity threshold depends on the fingerprint and the
+question, so calibrate it on compounds whose relationship you know.
+
+The stereostructures follow PubChem
+([morphine](https://pubchem.ncbi.nlm.nih.gov/compound/5288826),
+[codeine](https://pubchem.ncbi.nlm.nih.gov/compound/5284371)).
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::fingerprint::{circular_fingerprint, maccs_keys};
+
+fn main() {
+    let morphine = MolecularGraph::from_smiles_single(
+        "CN1CC[C@]23[C@@H]4[C@H]1CC5=C2C(=C(C=C5)O)O[C@H]3[C@H](C=C4)O",
+    )
+    .unwrap();
+    let codeine = MolecularGraph::from_smiles_single(
+        "CN1CC[C@]23[C@@H]4[C@H]1CC5=C2C(=C(C=C5)OC)O[C@H]3[C@H](C=C4)O",
+    )
+    .unwrap();
+    let diazepam =
+        MolecularGraph::from_smiles_single("CN1C(=O)CN=C(c2ccccc2)c3cc(Cl)ccc13").unwrap();
+
+    let ecfp4 = |m: &MolecularGraph| circular_fingerprint(m, 2).fingerprint.fold(2048);
+    let close = ecfp4(&morphine).tanimoto(&ecfp4(&codeine));
+    let distant = ecfp4(&morphine).tanimoto(&ecfp4(&diazepam));
+    assert!((close - 0.778).abs() < 0.001);
+    assert!((distant - 0.103).abs() < 0.001);
+
+    // MACCS keys are coarser and rate the pair more similar still.
+    assert!(maccs_keys(&morphine).tanimoto(&maccs_keys(&codeine)) > 0.85);
+}
+```
+
+---
+
+## 6. Scaffolds
+
+The Bemis-Murcko scaffold keeps the rings, the linkers between them and atoms
+double-bonded to either, and removes the side chains. The framework goes one
+step further and turns every atom into carbon and every bond into a single
+bond. Scaffold keys group a series and keep whole series on one side of a
+train/test split (recipe 14).
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::scaffold::{murcko_framework, murcko_scaffold, scaffold_key};
+
+fn main() {
+    let imatinib = MolecularGraph::from_smiles_single(
+        "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc4nccc(n4)c5cccnc5",
+    )
+    .unwrap();
+
+    let key = scaffold_key(&imatinib); // a SMILES string, for grouping
+    assert!(!key.is_empty());
+
+    let scaffold = murcko_scaffold(&imatinib);
+    assert!(scaffold.len() < imatinib.len());
+
+    let framework = murcko_framework(&imatinib);
+    assert!(framework.atomic_numbers().iter().all(|&z| z == 6 || z == 1));
+}
+```
+
+---
+
+## 7. Common cores of a compound series
+
+`find_common_core` returns the largest substructure shared by every molecule,
+in the first molecule's atom indices. The options decide what counts as the
+same. For a chemist's core, compare elements and let aromatic bonds match
+single ones, keep ring atoms on rings, keep rings whole and ask for one
+connected piece. The default options instead give the plain maximum common
+edge subgraph.
+
+`CommonCore::smarts` writes the core as a query that each input molecule
+matches, which makes it reusable for searching a larger library. Give the
+search a time budget and check `timed_out`: a timed-out core is common to all
+molecules, but a larger one may exist.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::graph_algorithms::mcsplit::{
+    self, AtomComparison, BondComparison, McsOptions,
+};
+use oxidane::io::parse_cxsmarts;
+use std::time::Duration;
+
+fn main() {
+    // Paracetamol, phenacetin and paracetamol acetate.
+    let series: Vec<MolecularGraph> =
+        ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1", "CC(=O)Nc1ccc(OC(C)=O)cc1"]
+            .iter()
+            .map(|s| MolecularGraph::from_smiles_single(s).unwrap())
+            .collect();
+
+    let options = McsOptions {
+        atoms: AtomComparison::Elements,
+        bonds: BondComparison::AromaticAsSingle,
+        ring_matches_ring_only: true,
+        complete_rings_only: true,
+        connected: true,
+    };
+    let core = mcsplit::find_common_core(&series, &options, Some(Duration::from_secs(10)))
+        .expect("the series shares at least one bond");
+    assert!(!core.timed_out);
+    // The 4-acetamidophenol skeleton: 11 heavy atoms, 11 bonds.
+    assert_eq!(core.reference_atoms.len(), 11);
+    assert_eq!(core.reference_bonds.len(), 11);
+
+    // As a query, the core finds every member of the series.
+    let (smarts, _query_to_reference) = core.smarts(&series[0], &options);
+    let query = parse_cxsmarts(&smarts).unwrap();
+    assert!(series.iter().all(|molecule| molecule.contains(&query)));
+
+    // For two molecules, the maximum common edge subgraph is a single call.
+    let pair = mcsplit::find_maximum_common_edge_subgraph(&series[0], &series[1]).unwrap();
+    assert_eq!(pair.bond_mapping.len(), 11);
+}
+```
+
+---
+
+## 8. Queries written from molecules
+
+`MolecularGraph::to_smarts` writes a query whose atom `i` is graph atom `i`, so
+a match maps query positions straight back to the molecule you started from.
+The query constrains element, formal charge, stated isotopes and bond orders,
+and keeps atom and double-bond stereo unless `drop_stereo` is set. It writes
+every atom, explicit hydrogens included. To query a fragment, extract the
+atoms you want first. The text is deterministic for a given atom order but not
+canonical.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::io::parse_cxsmarts;
+
+fn main() {
+    // L-alanine, with explicit hydrogens after parsing.
+    let alanine = MolecularGraph::from_smiles_single("C[C@@H](C(=O)O)N").unwrap();
+
+    let with_stereo = alanine.to_smarts(false).unwrap();
+    let without_stereo = alanine.to_smarts(true).unwrap();
+    assert!(with_stereo.contains("@"));
+    assert!(!without_stereo.contains("@"));
+
+    // Query atom i is molecule atom i, so the identity mapping is a match.
+    let query = parse_cxsmarts(&with_stereo).unwrap();
+    assert!(alanine.contains(&query));
+
+    // D-alanine fails the stereo query and passes the one without stereo.
+    let d_alanine = MolecularGraph::from_smiles_single("C[C@H](C(=O)O)N").unwrap();
+    assert!(!d_alanine.contains(&query));
+    assert!(d_alanine.contains(&parse_cxsmarts(&without_stereo).unwrap()));
+}
+```
+
+---
+
+## 9. Stereocentres and stereo editing
+
+`tetrahedral_stereocentres` lists every atom that could carry a tetrahedral
+configuration, whether or not the input specified one, with its CIP label
+where the configuration is known. A centre that is present but unassigned
+marks a record whose stereochemistry is incomplete, which matters before
+deduplicating or before generating 3D structures.
+
+Configurations are stored per atom as `ChiralClass::TH(1)` or `TH(2)`,
+relative to the atom's neighbours in index order. `remove_stereochemistry`
+clears all of them, for example to compare constitutions.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::chirality::ChiralClass;
+use oxidane::molecule::cip::CipConfig;
+
+fn main() {
+    // L-alanine is (S)-alanine.
+    let alanine = MolecularGraph::from_smiles_single("C[C@@H](C(=O)O)N").unwrap();
+    let centres = alanine.tetrahedral_stereocentres(true);
+    assert_eq!(centres.len(), 1);
+    assert_eq!(centres[0].atom, 1);
+    assert!(centres[0].assigned);
+    assert_eq!(centres[0].cip, Some(CipConfig::S));
+
+    // Racemic ibuprofen: the centre exists, but no configuration is given.
+    let ibuprofen = MolecularGraph::from_smiles_single("CC(C)Cc1ccc(cc1)C(C)C(=O)O").unwrap();
+    let unassigned = ibuprofen.tetrahedral_stereocentres(true);
+    assert_eq!(unassigned.len(), 1);
+    assert!(!unassigned[0].assigned);
+    assert!(ibuprofen.tetrahedral_stereocentres(false).is_empty());
+
+    // Clear the configuration, then set the other one.
+    let mut flat = alanine.clone();
+    flat.remove_stereochemistry();
+    assert_eq!(flat.to_smiles(), "CC(C(=O)O)N");
+    flat.initialize_chiral_classes();
+    flat.chiral_classes_mut().unwrap()[1] = ChiralClass::TH(1);
+    assert_eq!(flat.tetrahedral_stereocentres(false)[0].cip, Some(CipConfig::R));
+}
+```
+
+---
+
+## 10. 3D conformers
+
+Distance geometry turns the connection table into coordinates: it derives
+lower and upper bounds on every interatomic distance, embeds them by
+multidimensional scaling and refines the result against chiral volumes. By
+default the best of several trials is then relaxed with MMFF94, or with UFF
+where MMFF94 has no parameters. `EmbedConfig::fast()` runs one trial, which
+suits large libraries. The result is one plausible conformer, not the global
+minimum or the populated structure.
+
+```rust
+use oxidane::prelude::*;
+
+fn main() {
+    let caffeine = MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
+
+    let conformer = caffeine.embed_3d().unwrap();
+    assert_eq!(conformer.positions.len(), caffeine.len());
+
+    let quick = caffeine.embed_3d_with_config(&EmbedConfig::fast()).unwrap();
+    assert_eq!(quick.positions.len(), caffeine.len());
+}
+```
+
+---
+
+## 11. Reaction templates
+
+A reaction SMARTS rewrites mapped atoms: bonds, charges and elements change as
+the template says, and hydrogen counts are recomputed on the atoms it touches.
+Every template atom needs its own map number, because unmapped reagents and
+byproducts are not inferred. Each result from `apply_to` holds the whole
+rewritten graph, so disconnected products come back as one molecule.
+`check_mass_conservation` catches templates that create or lose atoms. A
+template is a graph rewrite and predicts neither feasibility nor yield.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+use oxidane::molecule::reaction::ReactionSmarts;
+
+fn main() {
+    // Carboxylic acid + primary amine -> amide + water.
+    let amide_coupling =
+        ReactionSmarts::parse("[C:1](=[O:2])[O;H1:3].[N;H2:4]>>[C:1](=[O:2])[N:4].[O:3]")
+            .unwrap();
+    assert!(amide_coupling.check_mass_conservation().is_ok());
+
+    let benzoic_acid = MolecularGraph::from_smiles_single("c1ccccc1C(=O)O").unwrap();
+    let methylamine = MolecularGraph::from_smiles_single("CN").unwrap();
+    let products = amide_coupling.apply_to(&[&benzoic_acid, &methylamine]);
+    assert!(!products.is_empty());
+
+    // N-methylbenzamide and water, as two components of one result.
+    let expected = canonicalize_and_sort_smiles("c1ccccc1C(=O)NC.O", false).unwrap();
+    for product in products {
+        assert_eq!(canonicalize_and_sort_smiles(&product.to_smiles(), false).unwrap(), expected);
+    }
+}
+```
+
+---
+
+## 12. Depictions and highlights
+
+`to_svg` lays out the molecule with ring templates and tetrahedral wedges and
+returns a self-contained SVG. `DrawOptions` sets size and style. Highlights
+colour atoms and bonds, for example the atoms a query matched, and can attach
+notes or replace labels. Crowded bridged systems and macrocycles get a
+best-effort layout, and allene and square-planar stereo are not drawn, so look
+at complex structures before publishing a drawing.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::io::parse_cxsmarts;
+use oxidane::molecule::draw::{Highlights, Rgb};
+
+fn main() {
+    let aspirin = MolecularGraph::from_smiles_single("CC(=O)Oc1ccccc1C(=O)O").unwrap();
+
+    let svg = aspirin.to_svg();
+    assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"));
+
+    let options = DrawOptions { width: 800, height: 600, font_size: 18.0, ..Default::default() };
+    assert!(aspirin.to_svg_with_options(&options).contains("width=\"800\""));
+
+    // Colour the ester the query finds. Bonds between two highlighted atoms
+    // of the same colour are highlighted with them.
+    let ester = parse_cxsmarts("[CX3](=O)[OX2][c]").unwrap();
+    let atoms = &ester.find_matches(&aspirin)[0];
+    let highlights = Highlights {
+        atoms: atoms.iter().map(|&atom| (atom, Rgb(120, 190, 255))).collect(),
+        atom_notes: vec![(atoms[0], "ester".to_string())],
+        ..Default::default()
+    };
+    let highlighted = aspirin.to_svg_with_highlights(&DrawOptions::default(), &highlights);
+    assert!(highlighted.contains("#78beff") && highlighted.contains("ester"));
+
+    // Bridged cages such as camphor draw more cleanly with cleanup enabled.
+    let camphor = MolecularGraph::from_smiles_single("CC1(C)C2CCC1(C)C(=O)C2").unwrap();
+    let cleaned = DrawOptions { cleanup: true, ..Default::default() };
+    assert!(camphor.to_svg_with_options(&cleaned).starts_with("<svg"));
+}
+```
+
+---
+
+## 13. Isomers from a molecular formula
+
+With the `surge` feature, `oxidane::surge` enumerates every constitutional
+isomer of a formula. It is a port of surge 2.0 (McKay, Yirik and Steinbeck,
+*J. Cheminform.* 14, 24 (2022)) and gives the same molecules in the same order
+as the C program. `IsomerOptions` carries surge's restrictions: ring counts by
+size, no triple bonds, planarity, forbidden substructures and the removal of
+duplicate Kekulé structures. Counts grow steeply with size, so count before
+you generate: C6H6 has 217 isomers, C9H9NO2 has 467 million.
+
+`for_each_isomer` hands out borrowed views and is the fast path.
+`isomers` builds a `MolecularGraph` for each one, which costs memory for large
+sets. This module is under the Apache License 2.0, unlike the rest of oxidane.
+
+```rust
+#[cfg(feature = "surge")]
+fn isomers() {
+    use oxidane::molecular_formula::MolecularFormula;
+    use oxidane::surge::IsomerOptions;
+    use std::ops::ControlFlow;
+
+    let benzene: MolecularFormula = "C6H6".parse().unwrap();
+    assert_eq!(benzene.isomer_count().unwrap(), 217);
+
+    // No three-membered rings and no triple bonds.
+    let restricted = IsomerOptions {
+        three_cycles: Some((0, Some(0))),
+        no_triple_bonds: true,
+        ..Default::default()
+    };
+    assert_eq!(benzene.isomer_count_with(&restricted).unwrap(), 40);
+
+    // The first five isomers of C4H6, as SMILES, then stop.
+    let butyne: MolecularFormula = "C4H6".parse().unwrap();
+    let mut first = Vec::new();
+    butyne
+        .for_each_isomer(|isomer| {
+            first.push(isomer.smiles());
+            if first.len() == 5 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        })
+        .unwrap();
+    assert_eq!(first.len(), 5);
+
+    // The same set on four threads, in the same order.
+    let parallel = IsomerOptions { threads: 4, ..Default::default() };
+    assert_eq!(butyne.isomers_with(&parallel).unwrap().len(), 9);
+}
+
+fn main() {
+    #[cfg(feature = "surge")]
+    isomers();
+}
+```
+
+---
+
+## 14. Machine-learning data preparation
+
+### Scaffold splits
+
+A random split puts close analogues on both sides and overstates how well a
+model generalises to new chemistry. A scaffold split keeps each scaffold group
+on one side. Whole groups move together, so the realised fractions only
+approximate the requested ones.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::ml::split::{Fractions, scaffold_split};
+use oxidane::molecule::scaffold::scaffold_key;
+
+fn main() {
+    let smiles = [
+        "CC(=O)Nc1ccc(O)cc1",          // paracetamol, benzene scaffold
+        "CC(=O)Oc1ccccc1C(=O)O",       // aspirin, benzene scaffold
+        "CC(C)Cc1ccc(cc1)C(C)C(=O)O",  // ibuprofen, benzene scaffold
+        "CN1CC[C@]23[C@@H]4[C@H]1CC5=C2C(=C(C=C5)O)O[C@H]3[C@H](C=C4)O", // morphine
+        "CN1CC[C@]23[C@@H]4[C@H]1CC5=C2C(=C(C=C5)OC)O[C@H]3[C@H](C=C4)O", // codeine
+    ];
+    let keys: Vec<String> = smiles
+        .iter()
+        .map(|s| scaffold_key(&MolecularGraph::from_smiles_single(s).unwrap()))
+        .collect();
+
+    let split = scaffold_split(&keys, Fractions::new(0.8, 0.0, 0.2));
+    assert_eq!(split.len(), smiles.len());
+    // Molecules with the same scaffold always land on the same side.
+    for i in 0..keys.len() {
+        for j in 0..i {
+            if keys[i] == keys[j] {
+                assert_eq!(split.side_of(i), split.side_of(j));
+            }
+        }
+    }
+}
+```
+
+### Atom and bond features
+
+`graph_features` returns one row per atom, explicit hydrogens included, and one
+row per directed bond. Atom columns encode element, charge, aromaticity,
+hybridisation and related properties. Bond columns encode order, conjugation,
+ring membership and stereo. The layout carries a schema version,
+`FEATURE_SCHEMA_VERSION`. Store it with any cached features and rebuild the
+cache when it changes.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::featurize::{ATOM_FEATURE_WIDTH, FEATURE_SCHEMA_VERSION, graph_features};
+
+fn main() {
+    let caffeine = MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
+    let features = graph_features(&caffeine);
+
+    assert_eq!(features.atom_count, caffeine.len());
+    assert_eq!(features.atom_row(0).len(), ATOM_FEATURE_WIDTH);
+    assert!(features.edge_count > 0);
+    assert!(FEATURE_SCHEMA_VERSION >= 9);
+}
+```

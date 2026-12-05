@@ -1,0 +1,148 @@
+"""Generate the files coding agents read: llms.txt, llms-full.txt, the Claude
+Code skill, the Cursor rule and the idioms section of AGENTS.md.
+
+The single source is docs/agents/python-idioms.md, whose code block the
+Python tests run. Everything else is assembled from it, the type stubs and the
+cookbooks, so nothing here is written by hand twice.
+
+    python scripts/agent_docs.py --write   # after changing a source
+    python scripts/agent_docs.py --check   # exit 1 if a generated file is stale
+"""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PY = ROOT / "bindings" / "python"
+REPO = "https://github.com/um-univie/oxidane/blob/main"
+IDIOMS = (ROOT / "docs" / "agents" / "python-idioms.md").read_text(encoding="utf-8").strip()
+VERSION = re.search(r'^version = "(.+)"', (ROOT / "Cargo.toml").read_text(), re.M).group(1)
+
+SUMMARY = f"""\
+Oxidane is a cheminformatics library written in Rust with a Python package
+(`pip install oxidane`, import as `ox`). It reads and writes SMILES and SMARTS,
+normalizes compound records (canonical SMILES, tautomer keys, canonical
+tautomers, parent compounds), computes Morgan/ECFP and MACCS fingerprints and
+Lipinski descriptors, finds maximum common substructures, enumerates isomers
+of a formula (a port of surge 2.0), applies reaction SMARTS and draws SVG.
+Batch functions take a list or pandas column of SMILES and run on every core
+with the GIL released. Version {VERSION}."""
+
+MODEL = """\
+## Mental model
+
+- Everything is on the top-level module: `import oxidane as ox`. There is no
+  `Chem` submodule and no RDKit-style CamelCase API.
+- Two ways in. Module-level batch functions (`canonical_smiles`,
+  `tautomer_key`, `canonical_tautomer`, `parent_compound`,
+  `morgan_fingerprint`, `maccs_keys`, `descriptors`) take one SMILES or a
+  sequence and return one result per input. `ox.Molecule(smiles)` is a parsed
+  graph for per-molecule work.
+- A `Molecule` stores every hydrogen as an explicit atom after the heavy atoms.
+  Atom indices never change on edits; edits return a new molecule.
+- Functions that compare molecules (`find_common_core`, the MCS functions,
+  `ReactionSmarts.apply`) accept SMILES strings or `Molecule`s.
+- Fingerprints are `bytes`; keys and fingerprints are comparable only within
+  one oxidane version and one set of options.
+- Results never depend on the number of threads."""
+
+LINKS = f"""\
+## Docs
+
+- [Python README]({REPO}/bindings/python/README.md): every Python function with examples
+- [Python cookbook]({REPO}/bindings/python/COOKBOOK.md): tested recipes and good practice
+- [Type stubs]({REPO}/bindings/python/python/oxidane/_oxidane.pyi): signatures and docstrings of the whole Python API
+- [Morgan fingerprints for millions of SMILES]({REPO}/bindings/python/docs/morgan-fingerprints-for-millions-of-smiles.md): timings against RDKit
+- [Multithreaded SMILES standardization]({REPO}/bindings/python/docs/multithreaded-smiles-standardization.md)
+- [Lipinski descriptors for a compound library]({REPO}/bindings/python/docs/lipinski-descriptors-for-a-compound-library.md): agreement with RDKit
+- [Rust cookbook]({REPO}/docs/COOKBOOK.md) and [API on docs.rs](https://docs.rs/oxidane)
+- [AGENTS.md]({REPO}/AGENTS.md): conventions for working on the repository
+
+## Optional
+
+- [llms-full.txt]({REPO}/llms-full.txt): this file plus the full Python API reference and both cookbooks"""
+
+
+def llms():
+    return f"# Oxidane\n\n> {SUMMARY.replace(chr(10), chr(10) + '> ')}\n\n{MODEL}\n\n{IDIOMS}\n\n{LINKS}\n"
+
+
+def fenced(path, language):
+    return f"### {path.relative_to(ROOT)}\n\n```{language}\n{path.read_text(encoding='utf-8').strip()}\n```\n"
+
+
+def llms_full():
+    parts = [llms(), "\n# Python API reference (type stubs with docstrings)\n"]
+    parts.append(fenced(PY / "python" / "oxidane" / "_oxidane.pyi", "python"))
+    parts.append(fenced(PY / "python" / "oxidane" / "_display.pyi", "python"))
+    for page in [PY / "COOKBOOK.md", *sorted((PY / "docs").glob("*.md")), ROOT / "docs" / "COOKBOOK.md"]:
+        parts.append(f"\n# {page.relative_to(ROOT)}\n\n" + page.read_text(encoding="utf-8").strip() + "\n")
+    return "\n".join(parts)
+
+
+SKILL_HEAD = """\
+---
+name: oxidane
+description: Use when writing Python or Rust code with the oxidane cheminformatics library (import oxidane as ox) - SMILES/SMARTS, canonical SMILES, tautomers, parent compounds, fingerprints, descriptors, common substructures, isomers, reactions, SVG depiction. Gives the real API so code does not borrow RDKit names.
+---
+
+# Oxidane
+"""
+
+CURSOR_HEAD = """\
+---
+description: Use the oxidane cheminformatics API (import oxidane as ox) correctly; it is not RDKit.
+globs: ["**/*.py", "**/*.ipynb", "**/*.rs"]
+alwaysApply: false
+---
+
+# Oxidane
+"""
+
+
+def rule_body():
+    return f"{SUMMARY}\n\n{MODEL}\n\n{IDIOMS}\n\n{LINKS}\n"
+
+
+def agents_md():
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    start, end = "<!-- idioms:start (generated by scripts/agent_docs.py) -->", "<!-- idioms:end -->"
+    before, rest = text.split(start, 1)
+    _, after = rest.split(end, 1)
+    # One level deeper here: the idioms sit under "Using oxidane".
+    idioms = re.sub(r"^## ", "### ", IDIOMS, flags=re.M)
+    return f"{before}{start}\n{idioms}\n{end}{after}"
+
+
+OUTPUTS = {
+    ROOT / "llms.txt": llms,
+    ROOT / "llms-full.txt": llms_full,
+    ROOT / ".claude" / "skills" / "oxidane" / "SKILL.md": lambda: SKILL_HEAD + "\n" + rule_body(),
+    ROOT / ".cursor" / "rules" / "oxidane.mdc": lambda: CURSOR_HEAD + "\n" + rule_body(),
+    ROOT / "AGENTS.md": agents_md,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    stale = []
+    for path, build in OUTPUTS.items():
+        content = build()
+        if not path.exists() or path.read_text(encoding="utf-8") != content:
+            stale.append(str(path.relative_to(ROOT)))
+            if args.write:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+    if args.check and stale:
+        print("stale: " + ", ".join(stale) + "; run python scripts/agent_docs.py --write")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

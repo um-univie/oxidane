@@ -50,6 +50,66 @@ pub enum SMILESParseError {
     Valence(String),
 }
 
+impl std::fmt::Display for SMILESParseError {
+    /// A sentence for people and coding agents: what is wrong and, where the
+    /// usual cause is known, how to fix it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoMolecules => write!(f, "the SMILES is empty"),
+            Self::ElementNotFound(symbol) if symbol.is_empty() => {
+                write!(f, "an atom symbol is missing")
+            }
+            Self::ElementNotFound(symbol) => write!(f, "unknown element symbol {symbol:?}"),
+            Self::BondNotFound => write!(f, "a bond has no atom to attach to"),
+            Self::RingIndexError => write!(
+                f,
+                "a ring-closure label is opened but never closed, or is malformed; \
+                 each ring label appears exactly twice, as in C1CCCCC1"
+            ),
+            Self::InvalidBranch => {
+                write!(f, "unbalanced parentheses: every '(' needs a matching ')'")
+            }
+            Self::InvalidAromatic(context) => write!(
+                f,
+                "invalid lower-case atom symbol ({context}); the aromatic symbols are \
+                 b, c, n, o, p, s, se and as"
+            ),
+            Self::InvalidChiralClass => {
+                write!(f, "a chirality tag does not fit the atom's neighbours")
+            }
+            Self::SMILESComplexError => write!(
+                f,
+                "malformed bracket atom: a number is too large or the closing ']' is missing"
+            ),
+            Self::Charge => write!(f, "invalid charge in a bracket atom, as in [NH4+] or [O-]"),
+            Self::ChiralClass(detail) => write!(f, "invalid chirality specification: {detail}"),
+            Self::AtomClassMissing => write!(
+                f,
+                "':' in a bracket atom must be followed by an atom-class number, as in [CH3:1]"
+            ),
+            Self::EOL => write!(f, "the SMILES ends in the middle of an atom or bond"),
+            Self::UnexpectedCharacter(character, smiles) => write!(
+                f,
+                "unexpected character {character:?} in {smiles:?}; SMILES consists of atoms, \
+                 bonds (- = # $ : / \\), branches in parentheses, ring labels and '.'"
+            ),
+            Self::TooManyBonds(atom) => write!(
+                f,
+                "atom {atom} has more bonds than any atom can take, usually because a ring \
+                 label is reused or never closed"
+            ),
+            Self::Kekulization(detail) => write!(
+                f,
+                "{detail}; check for a missing hydrogen on a pyrrole-type nitrogen, \
+                 as in c1cc[nH]c1"
+            ),
+            Self::Syntax(detail) | Self::Valence(detail) => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for SMILESParseError {}
+
 /// What to perceive after the atoms and bonds have been read.
 ///
 /// Parsing itself records exactly what the string said; everything here is a

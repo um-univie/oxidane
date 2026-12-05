@@ -583,8 +583,9 @@ impl MolecularFormula {
     }
 
     /// Calculates the molecular mass of the molecular formula: each
-    /// unlabelled atom at its element's standard atomic weight, each labelled
-    /// one at its exact mass.
+    /// unlabelled atom at its element's standard atomic weight (for americium
+    /// and heavier, the mass of the longest-lived nuclide), each labelled one
+    /// at its exact mass.
     /// # Examples
     /// ```
     /// use oxidane::molecular_formula::MolecularFormula;
@@ -594,7 +595,7 @@ impl MolecularFormula {
     /// assert_eq!(methane.molecular_mass().round(), 16.0);
     /// ```
     pub fn molecular_mass(&self) -> f64 {
-        self.masses(|atom| atom.standard_atomic_weight())
+        self.masses(crate::atom::atomic_weight)
     }
 
     /// Calculates the isotopic pattern of the molecular formula.

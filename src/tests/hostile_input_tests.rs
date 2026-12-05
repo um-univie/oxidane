@@ -288,6 +288,29 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn semipolar_writings_of_one_compound_agree() {
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for group in [
+            &["CC[S-](=O)=O", "CCS(=O)[O-]", "CC[S+]([O-])[O-]"][..],
+            &["CS(=[18O])(=[18O])[O-]", "CS(=[18O])(=O)[18O-]"][..],
+            &["Cc1ccc(cc1)S(=O)(=O)[N-]", "Cc1ccc(cc1)[S+2]([N-])([O-])[O-]"][..],
+            &["C[C@H]1CCC[S@@+]1[O-]", "C[C@H]1CCC[S@@+]1[O-]"][..],
+        ] {
+            let first = canon(group[0]);
+            for other in &group[1..] {
+                assert_eq!(canon(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
+    fn a_lone_pair_centre_is_not_written_first() {
+        let once = canonicalize_and_sort_smiles("CC1=CC=C(C=C1)[S@@](=O)C", true).unwrap();
+        assert!(!once.starts_with("[S"), "{once}");
+    }
+
+    #[test]
     fn a_non_ascii_smarts_is_refused() {
         assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
     }

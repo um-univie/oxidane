@@ -1162,6 +1162,33 @@ pub(crate) trait CoreInternals: MoleculeCore {
             {
                 continue;
             }
+            // A negative centre is the same bookkeeping the other way round:
+            // PubChem writes sulfinates `R[S-](=O)=O`, the charge on a sulfur
+            // that keeps both double bonds, where other sources write
+            // `RS(=O)[O-]`. One pair at a time while the centre is negative,
+            // a double bond to a neutral terminal partner becomes single and
+            // takes the charge, so the centre ends neutral either way.
+            while self.get_atom_charge(centre) < 0 {
+                let Some(bonds) = self.get_atom_bonds(centre) else {
+                    break;
+                };
+                let Some(partner) = bonds
+                    .iter()
+                    .filter(|bond| {
+                        bond.bond_order() == BondOrder::Double
+                            && self.get_atom_charge(bond.target()) == 0
+                            && terminal_partner(self, bond.target())
+                    })
+                    .map(|bond| bond.target())
+                    .min_by_key(|&target| (self.get_atomic_number(target), isotope(self, target)))
+                else {
+                    break;
+                };
+                set_order(self, centre, partner, BondOrder::Single);
+                let charge = self.get_atom_charge(centre);
+                self.set_atom_charge(centre, charge + 1);
+                self.set_atom_charge(partner, -1);
+            }
             while self.get_atom_charge(centre) > 0 && self.actual_valency(centre) < highest {
                 let Some(bonds) = self.get_atom_bonds(centre) else {
                     break;
@@ -1174,7 +1201,16 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             && terminal_partner(self, bond.target())
                     })
                     .map(|bond| bond.target())
-                    .min_by_key(|&target| (self.get_atomic_number(target), isotope(self, target)))
+                    // A chalcogen before a nitrogen, as at a nitrogen centre:
+                    // a sulfonamide anion deposited `S(=O)(=O)[N-]` keeps its
+                    // charge on the nitrogen when read charge-separated too.
+                    .min_by_key(|&target| {
+                        (
+                            self.get_atomic_number(target) == 7,
+                            self.get_atomic_number(target),
+                            isotope(self, target),
+                        )
+                    })
                 else {
                     break;
                 };
@@ -1182,6 +1218,45 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 let charge = self.get_atom_charge(centre);
                 self.set_atom_charge(centre, charge - 1);
                 self.set_atom_charge(partner, 0);
+            }
+            // Among terminal partners of one element, the double bonds and
+            // the charges are bookkeeping too, and which oxygen of a sulfonate
+            // carries the charge is no fact about it. With isotopes it shows:
+            // `S(=[18O])(=[18O])[O-]` and `S(=[18O])(=O)[18O-]` are one
+            // sulfonate. Give the double bonds to the lightest isotopes, as
+            // the partner choice above does.
+            for element in [8u8, 16, 34] {
+                let Some(bonds) = self.get_atom_bonds(centre) else {
+                    break;
+                };
+                let mut partners: Vec<(usize, bool)> = bonds
+                    .iter()
+                    .filter(|bond| {
+                        self.get_atomic_number(bond.target()) == element
+                            && terminal_partner(self, bond.target())
+                            && match bond.bond_order() {
+                                BondOrder::Double => self.get_atom_charge(bond.target()) == 0,
+                                BondOrder::Single => self.get_atom_charge(bond.target()) == -1,
+                                _ => false,
+                            }
+                    })
+                    .map(|bond| (bond.target(), bond.bond_order() == BondOrder::Double))
+                    .collect();
+                let doubles = partners.iter().filter(|&&(_, double)| double).count();
+                if doubles == 0 || doubles == partners.len() {
+                    continue;
+                }
+                partners.sort_by_key(|&(atom, _)| (isotope(self, atom), atom));
+                for (rank, &(atom, _)) in partners.iter().enumerate() {
+                    let double = rank < doubles;
+                    set_order(
+                        self,
+                        centre,
+                        atom,
+                        if double { BondOrder::Double } else { BondOrder::Single },
+                    );
+                    self.set_atom_charge(atom, if double { 0 } else { -1 });
+                }
             }
         }
     }

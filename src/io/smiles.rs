@@ -255,12 +255,19 @@ impl<'a> SMILESParser<'a> {
     ) -> Result<Vec<MolecularGraph>, SMILESParseError> {
         let (mut molecules, write_orders) = SMILESParser::parse_fragments(smiles)?;
         for (molecule, written) in molecules.iter_mut().zip(write_orders.iter()) {
-            molecule.normalize_semipolar_bonds();
             molecule.add_hydrogens();
 
             Self::assign_proper_chirality(molecule)?;
+            // Stereo tags are read against the bonds as written. The
+            // compatibility inversion for a three-coordinate centre with one
+            // ring closure depends on whether its bonds are single, and
+            // `[S@@+]1[O-]` is written with single bonds: deciding it after
+            // the semipolar rule had made it `S=O` read the sulfoxide's
+            // mirror image, where RDKit, which writes such strings, means
+            // the other one.
             crate::molecule::cip::normalize_tetrahedral_references(molecule, written);
             crate::molecule::cip::normalize_allene_references(molecule, written);
+            molecule.normalize_semipolar_bonds();
             molecule.convert_directional_bonds_to_chiral();
 
             let written_aromatic = written_aromatic_atoms(molecule);
@@ -2104,6 +2111,32 @@ pub trait ToSMILES: Molecule + Clone {
         explicit
     }
 
+    /// The atom a component's SMILES starts at: the first that is not a
+    /// folded hydrogen and not a three-coordinate stereocentre.
+    ///
+    /// Where the lone pair of `[S@](=O)`, `[P@@]` or `[N@]` stands in the
+    /// neighbour order is a convention SMILES leaves open, and toolkits read
+    /// a centre written *first* differently: RDKit read oxidane's canonical
+    /// SMILES of 477 of 845 chiral sulfur compounds from PubChem as the
+    /// other enantiomer. A centre written after its from-atom reads the same
+    /// way under every convention in use, so the writer does not start at
+    /// one when the component has another atom to start at.
+    fn smiles_root(&self, component: &[usize]) -> usize {
+        let written = |atom: usize| !self.hydrogen_folds_into_neighbour(atom);
+        let lone_pair_centre = |atom: usize| {
+            matches!(
+                self.get_chiral_class(atom),
+                ChiralClass::TH(_) | ChiralClass::Clockwise | ChiralClass::Counterclockwise
+            ) && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
+        };
+        component
+            .iter()
+            .copied()
+            .find(|&atom| written(atom) && !lone_pair_centre(atom))
+            .or_else(|| component.iter().copied().find(|&atom| written(atom)))
+            .unwrap_or(component[0])
+    }
+
     /// The molecule as SMILES with every bond order and folding as stored.
     fn write_smiles_tree_as_stored(&self) -> String {
         if self.atomic_numbers().is_empty() {
@@ -2121,10 +2154,7 @@ pub trait ToSMILES: Molecule + Clone {
             // A folded hydrogen is not emitted as an atom and therefore
             // cannot be the from-atom of a stereocentre. Starting there would
             // count it both as parent and as folded H in the stereo ordering.
-            let root_index = component
-                .iter()
-                .find(|&&atom| !self.hydrogen_folds_into_neighbour(atom))
-                .unwrap_or(&component[0]);
+            let root_index = &self.smiles_root(&component);
             let tree = self.build_smiles_tree(
                 *root_index,
                 BondOrder::Single,
@@ -2884,6 +2914,12 @@ pub(crate) trait SmilesInternals: ToSMILES {
                             .map(|bond| bond.target())
                             .filter(|&partner| {
                                 self.get_atom_bonds(partner).unwrap_or_default().len() > 1
+                                    // A small-ring double bond has no geometry
+                                    // for the mark to give it: a Kekulé
+                                    // benzene's, beside the aryl that is the
+                                    // one free substituent (PubChem CID
+                                    // 173783517).
+                                    && ring_size_through(sub, partner).is_none()
                             })
                             .collect();
                         let (existing, existing_before) = mark_target(end, subs[0]);
@@ -3560,10 +3596,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // A folded hydrogen is not emitted as an atom and therefore
             // cannot be the from-atom of a stereocentre. Starting there would
             // count it both as parent and as folded H in the stereo ordering.
-            let root_index = component
-                .iter()
-                .find(|&&atom| !self.hydrogen_folds_into_neighbour(atom))
-                .unwrap_or(&component[0]);
+            let root_index = &self.smiles_root(&component);
             let tree = self.build_smiles_tree(
                 *root_index,
                 BondOrder::Single,

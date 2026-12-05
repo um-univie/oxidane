@@ -72,11 +72,6 @@ pub trait MolecularDescriptors: MoleculeCore {
             })
             .sum()
     }
-    /// Isotope-aware monoisotopic mass; see [`MoleculeCore::monoisotopic_mass`]
-    /// for the policy for unlabelled atoms and unavailable isotope masses.
-    fn monoisotopic_mass(&self) -> f64 {
-        MoleculeCore::monoisotopic_mass(self)
-    }
     /// Counts hydrogen-bond donors by RDKit's `NumHDonors` definition, the
     /// donor half of the typed rules
     /// [`MolecularDescriptors::number_of_hydrogen_bond_acceptors`] follows:

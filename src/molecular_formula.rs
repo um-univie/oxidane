@@ -935,7 +935,7 @@ mod nuclide_tests {
         ] {
             let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
             let formula = MolecularFormula::from_molecule(&molecule);
-            let expected = MoleculeCore::monoisotopic_mass(&molecule);
+            let expected = molecule.monoisotopic_mass();
             assert!(
                 (formula.monoisotopic_mass() - expected).abs() < 1e-9,
                 "{smiles}: {} vs {expected}",

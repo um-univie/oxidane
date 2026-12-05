@@ -266,6 +266,7 @@ impl<'a> SMILESParser<'a> {
             // mirror image, where RDKit, which writes such strings, means
             // the other one.
             crate::molecule::cip::normalize_tetrahedral_references(molecule, written);
+            crate::molecule::cip::normalize_higher_order_references(molecule, written);
             crate::molecule::cip::normalize_allene_references(molecule, written);
             molecule.convert_directional_bonds_to_chiral();
             // The semipolar rule runs twice. Before localization it settles

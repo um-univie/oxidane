@@ -21,6 +21,7 @@
 //!
 //! assert_eq!(aspirin.molecular_formula().to_string(), "C9H8O4");
 //! assert!((aspirin.molecular_weight() - 180.16).abs() < 0.05);
+//! assert!((aspirin.monoisotopic_mass() - 180.042259).abs() < 1e-6);
 //! assert!(matches_cxsmarts(&aspirin, "[CX3](=O)[OX2H1]").unwrap()); // Carboxylic acid
 //! ```
 

@@ -1,5 +1,6 @@
+// The prelude brings MoleculeCore and MolecularDescriptors into scope
+// together; `monoisotopic_mass` must resolve without naming either.
 use oxidane::prelude::*;
-use oxidane::molecule::descriptors::MolecularDescriptors;
 
 #[test]
 fn explicit_isotopes_contribute_their_own_masses() {
@@ -10,11 +11,7 @@ fn explicit_isotopes_contribute_their_own_masses() {
     ] {
         let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
         assert!(
-            (MoleculeCore::monoisotopic_mass(&molecule) - expected).abs() < 1e-8,
-            "{smiles}"
-        );
-        assert!(
-            (MolecularDescriptors::monoisotopic_mass(&molecule) - expected).abs() < 1e-8,
+            (molecule.monoisotopic_mass() - expected).abs() < 1e-8,
             "{smiles}"
         );
     }
@@ -33,10 +30,10 @@ fn explicit_isotopes_contribute_their_own_masses() {
 #[test]
 fn unspecified_and_wildcard_isotopes_keep_their_meaning() {
     let molecule = MolecularGraph::from_smiles_single("C").unwrap();
-    assert!((MoleculeCore::monoisotopic_mass(&molecule) - 16.03130012892).abs() < 1e-8);
+    assert!((molecule.monoisotopic_mass() - 16.03130012892).abs() < 1e-8);
     let labelled_dummy = MolecularGraph::from_smiles_single("[13*]").unwrap();
     assert_eq!(labelled_dummy.molecular_weight(), 0.0);
-    assert_eq!(MoleculeCore::monoisotopic_mass(&labelled_dummy), 0.0);
+    assert_eq!(labelled_dummy.monoisotopic_mass(), 0.0);
 }
 
 #[test]
@@ -44,8 +41,7 @@ fn unavailable_isotope_masses_do_not_silently_fall_back() {
     let mut molecule = MolecularGraph::from_smiles_single("C").unwrap();
     *molecule.isotopes_mut() = Some(vec![999]);
     assert!(molecule.molecular_weight().is_nan());
-    assert!(MoleculeCore::monoisotopic_mass(&molecule).is_nan());
-    assert!(MolecularDescriptors::monoisotopic_mass(&molecule).is_nan());
+    assert!(molecule.monoisotopic_mass().is_nan());
     let mut atom = Atom::new(6);
     atom.isotope = Some(999);
     assert_eq!(atom.monoisotopic_mass(), None);

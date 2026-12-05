@@ -51,11 +51,6 @@ over large or symmetric molecules can take minutes. Pass a timeout and check
 `timed_out` on the result: a timed-out core is still common to every molecule,
 but a larger one may exist (recipe 7).
 
-**Name the trait when two methods share a name.** The prelude brings several
-traits into scope. A few method names, such as `monoisotopic_mass`, exist on
-two of them, and the compiler then asks which one you mean. Call it as
-`MoleculeCore::monoisotopic_mass(&molecule)` (recipe 4).
-
 **Expect identical output on any number of threads.** The batch functions and
 the isomer generator return the same results in the same order whether they
 run on one thread or many, so a thread count never needs to be part of a
@@ -247,10 +242,10 @@ fn main() {
     // Caffeine and its [M+H]+ ion.
     let caffeine = MolecularGraph::from_smiles_single("Cn1cnc2c1c(=O)n(C)c(=O)n2C").unwrap();
     let protonated = MolecularGraph::from_smiles_single("Cn1c[nH+]c2c1c(=O)n(C)c(=O)n2C").unwrap();
-    assert!((MoleculeCore::monoisotopic_mass(&caffeine) - 194.080376).abs() < 1e-5);
+    assert!((caffeine.monoisotopic_mass() - 194.080376).abs() < 1e-5);
     assert!((ion_mass(&protonated) - 195.087652).abs() < 1e-5);
     // The neutral-atom sum overstates the ion by one electron mass.
-    let neutral_sum = MoleculeCore::monoisotopic_mass(&protonated);
+    let neutral_sum = protonated.monoisotopic_mass();
     assert!((neutral_sum - ion_mass(&protonated) - 0.000549).abs() < 1e-5);
 }
 ```

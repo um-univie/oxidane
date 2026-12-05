@@ -27,8 +27,13 @@ assert [rule_of_five(d) for d in rows] == [True, True, False]
 assert round(rows[0]["tpsa"], 2) == 49.33
 ```
 
-The list of dicts goes straight into pandas:
-`pandas.DataFrame(ox.descriptors(frame["smiles"]))`.
+An unreadable SMILES gives `None` instead of a dict. For pandas, replace it
+with an empty dict so it becomes a row of NaN:
+
+```py
+rows = ox.descriptors(frame["smiles"])
+properties = pandas.DataFrame([row or {} for row in rows], index=frame.index)
+```
 
 ## Agreement with RDKit
 

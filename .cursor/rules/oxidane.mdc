@@ -51,7 +51,7 @@ fps = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1O"])  # radius 2 (ECFP4), 20
 scores = ox.bulk_tanimoto(fps[0], fps)                    # [1.0, 0.33..., 0.07...]
 keys = ox.maccs_keys("c1ccccc1O")                         # 21 bytes, 167 bits
 
-# 4. Descriptors: one dict per molecule, ready for pandas.DataFrame.
+# 4. Descriptors: one dict per molecule (None if unreadable); pandas.DataFrame([r or {} for r in rows]).
 d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
 assert (d["num_h_donors"], d["num_h_acceptors"], round(d["tpsa"], 2)) == (2, 2, 49.33)
 

@@ -45,7 +45,7 @@ fps = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1O"])  # radius 2 (ECFP4), 20
 scores = ox.bulk_tanimoto(fps[0], fps)                    # [1.0, 0.33..., 0.07...]
 keys = ox.maccs_keys("c1ccccc1O")                         # 21 bytes, 167 bits
 
-# 4. Descriptors: one dict per molecule, ready for pandas.DataFrame.
+# 4. Descriptors: one dict per molecule (None if unreadable); pandas.DataFrame([r or {} for r in rows]).
 d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
 assert (d["num_h_donors"], d["num_h_acceptors"], round(d["tpsa"], 2)) == (2, 2, 49.33)
 
@@ -1775,8 +1775,10 @@ def descriptors(smiles: str, *, threads: Optional[int] = None, errors: Literal["
     ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
     ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
     ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
-    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
-    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``fraction_csp3`` and ``formal_charge``. An unreadable SMILES gives
+    ``None`` in place of its dict. For pandas, write
+    ``pandas.DataFrame([row or {} for row in rows])`` so it becomes a row of NaN.
+    Sequences, ``threads``, ``errors`` and
     ``check_valence`` work as in :func:`morgan_fingerprint`.
 
     >>> import oxidane as ox
@@ -1796,8 +1798,10 @@ def descriptors(smiles: Iterable[Optional[str]], *, threads: Optional[int] = Non
     ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
     ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
     ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
-    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
-    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``fraction_csp3`` and ``formal_charge``. An unreadable SMILES gives
+    ``None`` in place of its dict. For pandas, write
+    ``pandas.DataFrame([row or {} for row in rows])`` so it becomes a row of NaN.
+    Sequences, ``threads``, ``errors`` and
     ``check_valence`` work as in :func:`morgan_fingerprint`.
 
     >>> import oxidane as ox
@@ -2301,8 +2305,13 @@ assert [rule_of_five(d) for d in rows] == [True, True, False]
 assert round(rows[0]["tpsa"], 2) == 49.33
 ```
 
-The list of dicts goes straight into pandas:
-`pandas.DataFrame(ox.descriptors(frame["smiles"]))`.
+An unreadable SMILES gives `None` instead of a dict. For pandas, replace it
+with an empty dict so it becomes a row of NaN:
+
+```py
+rows = ox.descriptors(frame["smiles"])
+properties = pandas.DataFrame([row or {} for row in rows], index=frame.index)
+```
 
 ## Agreement with RDKit
 

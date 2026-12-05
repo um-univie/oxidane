@@ -73,3 +73,13 @@ def test_descriptors_match_the_lipinski_rules_of_rdkit():
     assert (d["ring_count"], d["num_heavy_atoms"], d["formal_charge"]) == (1, 11, 0)
     assert d == ox.Molecule(PARACETAMOL).descriptors()
     assert ox.descriptors(["CC(=O)[O-]", None])[0]["formal_charge"] == -1
+
+
+def test_descriptor_rows_with_unreadable_smiles_build_a_dataframe():
+    pandas = pytest.importorskip("pandas")
+    smiles = pandas.Series(["CCO", "not a smiles", "c1ccccc1"])
+    rows = ox.descriptors(smiles)
+    assert rows[1] is None
+    frame = pandas.DataFrame([row or {} for row in rows], index=smiles.index)
+    assert frame.shape == (3, 10)
+    assert frame["molecular_weight"].isna().tolist() == [False, True, False]

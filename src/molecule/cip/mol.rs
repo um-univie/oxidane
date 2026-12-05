@@ -199,7 +199,7 @@ impl CipMol {
         let atomic_number = self.atomic_numbers[atom];
         let isotope = self.isotope(atom);
         if isotope == 0 {
-            return atomic_number.standard_atomic_weight().unwrap_or(0.0);
+            return crate::atom::atomic_weight(atomic_number).unwrap_or(0.0);
         }
         atomic_number
             .isotopes()

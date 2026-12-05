@@ -1,5 +1,6 @@
 // The prelude brings MoleculeCore and MolecularDescriptors into scope
 // together; `monoisotopic_mass` must resolve without naming either.
+use oxidane::molecular_formula::MolecularFormula;
 use oxidane::prelude::*;
 
 #[test]
@@ -47,4 +48,31 @@ fn unavailable_isotope_masses_do_not_silently_fall_back() {
     assert_eq!(atom.monoisotopic_mass(), None);
     atom.isotope = Some(0);
     assert_eq!(atom.monoisotopic_mass(), Some(12.0));
+}
+
+#[test]
+fn elements_without_a_standard_atomic_weight_use_their_longest_lived_nuclide() {
+    // Americium and heavier have no standard atomic weight. They used to
+    // count as 0 Da, so [Cm] weighed nothing and curium salts looked light.
+    for (smiles, expected) in [
+        ("[Am]", 243.0613813),
+        ("[Cm]", 247.0703541),
+        ("[No]", 259.10103),
+        ("[Rf]", 267.12179),
+        ("[Og]", 294.21392),
+    ] {
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        assert!(
+            (molecule.molecular_weight() - expected).abs() < 1e-6,
+            "{smiles}: {}",
+            molecule.molecular_weight()
+        );
+        let formula = MolecularFormula::from_molecule(&molecule);
+        assert!((formula.molecular_mass() - expected).abs() < 1e-6, "{smiles}");
+    }
+    let chloride = MolecularGraph::from_smiles_single("Cl[Cm](Cl)Cl").unwrap();
+    assert!((chloride.molecular_weight() - (247.0703541 + 3.0 * 35.4515)).abs() < 1e-6);
+    // Elements with a standard atomic weight keep it.
+    let uranium = MolecularGraph::from_smiles_single("[U]").unwrap();
+    assert!((uranium.molecular_weight() - 238.02891).abs() < 1e-4);
 }

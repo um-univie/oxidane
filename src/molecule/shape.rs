@@ -41,7 +41,6 @@ use crate::io::{MoleculeMatchContext, parse_cxsmarts};
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::vector::Vector3D;
-use chemistry_consts::ElementProperties;
 use std::sync::LazyLock;
 
 /// How many numbers a USR descriptor has: three moments of each of four
@@ -321,10 +320,7 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
     let count = molecule.len().min(positions.len());
     let masses: Vec<f64> = (0..count)
         .map(|atom| {
-            molecule
-                .get_atomic_number(atom)
-                .standard_atomic_weight()
-                .unwrap_or(0.0)
+            crate::atom::atomic_weight(molecule.get_atomic_number(atom)).unwrap_or(0.0)
         })
         .collect();
     let positions = &positions[..count];

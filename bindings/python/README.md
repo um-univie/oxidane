@@ -349,7 +349,8 @@ after canonization. A `Molecule3D` can use these methods through `to_graph()`.
 for missing or added electrons**. It is not an ion m/z calculator. For
 example `[H+]` gives the hydrogen atom mass, not the proton mass.
 `molecular_weight()` uses standard atomic weights for unlabelled atoms and
-exact masses for labelled isotopes. Both mass methods return NaN when an
+exact masses for labelled isotopes. Americium and heavier elements have no
+standard atomic weight and count at the mass of their longest-lived nuclide. Both mass methods return NaN when an
 isotope's mass is unavailable, and wildcard atoms contribute zero. Applications
 replacing another chemistry backend must account for these conventions.
 

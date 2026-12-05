@@ -42,15 +42,15 @@
 
 use super::traits::MoleculeCore;
 use crate::molecule::bond::BondOrder;
-use chemistry_consts::ElementProperties;
 
 use chemistry_consts::polar_surface;
 
 pub trait MolecularDescriptors: MoleculeCore {
     /// Calculates molecular weight in g/mol using standard atomic weights for
     /// unlabelled atoms and exact isotope masses for explicitly labelled atoms.
-    /// Returns NaN if a written isotope has no tabulated mass; wildcard labels
-    /// contribute zero.
+    /// Elements without a standard atomic weight (americium and heavier) count
+    /// at the mass of their longest-lived nuclide. Returns NaN if a written
+    /// isotope has no tabulated mass; wildcards contribute zero.
     ///
     /// # Examples
     /// ```
@@ -68,7 +68,7 @@ pub trait MolecularDescriptors: MoleculeCore {
                 Some(mass_number) => {
                     crate::atom::isotope_mass(element, mass_number).unwrap_or(f64::NAN)
                 }
-                None => element.standard_atomic_weight().unwrap_or(0.0),
+                None => crate::atom::atomic_weight(element).unwrap_or(0.0),
             })
             .sum()
     }

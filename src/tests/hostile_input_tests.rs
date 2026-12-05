@@ -239,6 +239,55 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn a_direction_mark_cannot_share_a_ring_closure_with_a_multiple_bond() {
+        assert!(MolecularGraph::from_smiles("CC$1CCC/1=C/C").is_err());
+        stable(r"C1**1#C/1=C/******11**1");
+        stable(r"C/C=C1/CCC$1C");
+    }
+
+    #[test]
+    fn chlorine_and_bromine_letters_must_be_adjacent() {
+        for smiles in ["C$l", "CC$l", "C=l", "B/r"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+        stable("ClCBr");
+    }
+
+    #[test]
+    fn an_over_valent_atom_written_aromatic_reads_back() {
+        stable("C$C1=CC=CC=C1");
+        assert!(MolecularGraph::from_smiles("C1:IC=I1").is_err());
+    }
+
+    #[test]
+    fn a_hydrogen_stereocentre_does_not_panic() {
+        stable("[S](C(C)[H@](C)C)[S](C(C))[H@](C)C");
+    }
+
+    #[test]
+    fn bridging_hydrogens_are_vertices() {
+        stable("C1N([H](C2=CC=CC=C21)[C]34CC4N3(O)C5C(C5))");
+        stable("B1[H]B[H]1");
+    }
+
+    #[test]
+    fn higher_order_stereo_with_two_ring_closures_is_written_as_read() {
+        for smiles in [
+            "C[P@]12(F)CC1CC2O",
+            "C[Br@H]12CC1CC2O",
+            "C[Co@OH5]12(F)(Cl)CC1CC2O",
+            "F[Pt@SP1]12CC1CC2",
+        ] {
+            stable(smiles);
+        }
+    }
+
+    #[test]
+    fn an_unpaired_cis_trans_class_does_not_colour_the_labelling() {
+        stable("C3(CC3)N4[C]5[C]6[C@H]([C]54)=[C@H]6");
+    }
+
+    #[test]
     fn a_non_ascii_smarts_is_refused() {
         assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
     }

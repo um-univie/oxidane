@@ -120,9 +120,9 @@ fn same_canonical_graph<T: Molecule>(left: &T, right: &T) -> bool {
             .zip(right.atom_bonds())
             .all(|(l, r)| {
                 l.len() == r.len()
-                    && l.iter().zip(r.iter()).all(|(a, b)| {
-                        a.target() == b.target() && a.bond_order() == b.bond_order()
-                    })
+                    && l.iter()
+                        .zip(r.iter())
+                        .all(|(a, b)| a.target() == b.target() && a.bond_order() == b.bond_order())
             })
 }
 
@@ -427,6 +427,25 @@ impl Canonizer {
             }
             pairs
         };
+        // A cis/trans class whose double-bond partner has none describes no
+        // bond. Nothing writes it, but left in place it still coloured the
+        // labelling: `=[C@H]` on a five-bonded carbon gave one, and the
+        // canonical SMILES of the canonical SMILES came out numbered apart.
+        let paired: Vec<usize> = geometry_ends(molecule)
+            .into_iter()
+            .flat_map(|(left, right)| [left, right])
+            .collect();
+        if let Some(classes) = molecule.chiral_classes_mut() {
+            for (atom, class) in classes.iter_mut().enumerate() {
+                if matches!(
+                    class,
+                    ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                ) && !paired.contains(&atom)
+                {
+                    *class = ChiralClass::None;
+                }
+            }
+        }
         // The ring convention.
         let small_ring: Vec<usize> = geometry_ends(molecule)
             .into_iter()
@@ -505,7 +524,8 @@ impl Canonizer {
                     classes[flip] = classes[flip].invert();
                 }
                 let inverted = this.canonize_settled(inverted);
-                inverted.to_smiles() == reference_smiles && same_canonical_graph(&inverted, &reference)
+                inverted.to_smiles() == reference_smiles
+                    && same_canonical_graph(&inverted, &reference)
             };
             for centre in centres {
                 if inverted_is_the_same(self, centre) {
@@ -683,10 +703,8 @@ impl Canonizer {
             let alone = component_alone(&molecule, &empty, component, &mut place);
             let canonical = self.canonize_in_the_order_given(alone);
             let origins = canonical.atom_classes().clone().unwrap_or_default();
-            let heavy = canonical
-                .atomic_numbers()
-                .iter()
-                .filter(|&&atomic_number| atomic_number != 1)
+            let heavy = (0..canonical.len())
+                .filter(|&atom| canonical.is_skeleton_atom(atom))
                 .count();
             let labels = (0..heavy)
                 .map(|atom| canonical.get_atom_invariant(atom))
@@ -1829,7 +1847,13 @@ fn open_tags<T: Molecule>(molecule: &T, generators: &[Vec<usize>]) -> OpenTags {
                 return false;
             }
             let images: Vec<usize> = neighbours.iter().map(|&n| generator[n]).collect();
-            neighbor_permutation_is_odd(&neighbours, &images)
+            // A generator that fixes the centre maps its neighbours among
+            // themselves -- unless the centre is not a vertex of the graph the
+            // generators act on. A hydrogen written as a three-bonded
+            // stereocentre, `C[H@](C)C`, is such a centre, and comparing its
+            // neighbours with images that were not its neighbours panicked.
+            images.iter().all(|image| neighbours.contains(image))
+                && neighbor_permutation_is_odd(&neighbours, &images)
                 && (0..molecule.len()).all(|atom| {
                     generator[atom] == atom || readers[atom] <= u32::from(own.contains(&atom))
                 })
@@ -1977,7 +2001,7 @@ fn prepare_and_sort_indices_and_labels<T: Molecule>(
     // `prepare_canonization` builds numbers the non-hydrogen atoms first.
     let mut label_indices = indices.iter().zip(labels.iter()).collect::<Vec<_>>();
     label_indices.sort_by(|(index1, label1), (index2, label2)| {
-        let heavy = |index: usize| mol.get_atomic_number(index) != 1;
+        let heavy = |index: usize| mol.is_skeleton_atom(index);
         heavy(**index2)
             .cmp(&heavy(**index1))
             .then_with(|| label2.cmp(label1))

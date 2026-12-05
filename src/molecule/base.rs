@@ -797,6 +797,40 @@ pub trait MoleculeCore {
         bonds
     }
 
+    /// Whether the atom is a vertex of the graph canonical labelling works
+    /// on: every atom but a hydrogen with at most one bond.
+    ///
+    /// A terminal hydrogen is counted into its neighbour's invariant and needs
+    /// no vertex. A bridging one, as in diborane or the three-bonded `[H]`
+    /// a lenient read accepts, joins atoms, and leaving it out lost which atoms
+    /// it joined: two different graphs had one canonical form, and the
+    /// canonical SMILES of the canonical SMILES was not the canonical SMILES.
+    fn is_skeleton_atom(&self, atom: usize) -> bool {
+        self.get_atomic_number(atom) != 1
+            || self
+                .get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.len() >= 2)
+    }
+
+    /// The bonds between skeleton atoms (see [`Self::is_skeleton_atom`]).
+    fn get_all_skeleton_bonds(&self) -> Vec<Bond> {
+        let mut bonds = Vec::new();
+        for atom_index in 0..self.len() {
+            if !self.is_skeleton_atom(atom_index) {
+                continue;
+            }
+            let Some(atom_bonds) = self.get_atom_bonds(atom_index) else {
+                continue;
+            };
+            for bond in atom_bonds {
+                if atom_index < bond.target() && self.is_skeleton_atom(bond.target()) {
+                    bonds.push(Bond::new(atom_index, bond.target(), bond.bond_order()));
+                }
+            }
+        }
+        bonds
+    }
+
     fn get_all_heavy_atom_bonds(&self) -> Vec<Bond> {
         let mut bonds = Vec::new();
         for atom_index in 0..self.len() {

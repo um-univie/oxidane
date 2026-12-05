@@ -46,6 +46,16 @@ also builds a `surge` executable with surge's command line
 uv pip install oxidane          # or: pip install oxidane
 ```
 
+**Coding with an AI assistant?** [`llms.txt`](https://github.com/um-univie/oxidane/blob/main/llms.txt)
+gives an agent oxidane's mental model and core idioms in one page, and
+[`AGENTS.md`](https://github.com/um-univie/oxidane/blob/main/AGENTS.md) adds the
+conventions for working on this repository. To make your own project's agent
+use the real API instead of borrowing RDKit names, copy
+[`.claude/skills/oxidane/`](https://github.com/um-univie/oxidane/tree/main/.claude/skills/oxidane)
+into your project's `.claude/skills/` (Claude Code) or
+[`.cursor/rules/oxidane.mdc`](https://github.com/um-univie/oxidane/blob/main/.cursor/rules/oxidane.mdc)
+into `.cursor/rules/` (Cursor).
+
 Prebuilt wheels are available on PyPI for Linux (x86-64 and ARM64, glibc and
 musl), macOS (Intel and Apple silicon) and Windows (x64 and ARM64), covering
 Python 3.9 and later. The development version can be built from source with a

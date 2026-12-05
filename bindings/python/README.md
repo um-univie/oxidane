@@ -9,6 +9,13 @@ later.
 [COOKBOOK.md](COOKBOOK.md) has tested recipes for common tasks and the
 practices that keep results reproducible.
 
+For AI coding assistants, the repository root has
+[`llms.txt`](https://github.com/um-univie/oxidane/blob/main/llms.txt) (the API
+in one page) and ready-made rule files for Claude Code
+([`.claude/skills/oxidane/`](https://github.com/um-univie/oxidane/tree/main/.claude/skills/oxidane))
+and Cursor ([`.cursor/rules/oxidane.mdc`](https://github.com/um-univie/oxidane/blob/main/.cursor/rules/oxidane.mdc)).
+Copy one into your project so its agent uses oxidane's API.
+
 ## Installation
 
 Prebuilt wheels are published on PyPI for Linux x86-64 and ARM64 (glibc and

@@ -22,6 +22,9 @@ exclude = [
     "scripts/",
     ".github/",
     "*.svg",
+    ".claude/",
+    ".cursor/",
+    "llms-full.txt",
 ]
 
 # docs.rs documents every feature, the neural-network half included.

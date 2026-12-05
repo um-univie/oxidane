@@ -1651,8 +1651,10 @@ def descriptors(smiles: str, *, threads: Optional[int] = None, errors: Literal["
     ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
     ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
     ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
-    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
-    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``fraction_csp3`` and ``formal_charge``. An unreadable SMILES gives
+    ``None`` in place of its dict. For pandas, write
+    ``pandas.DataFrame([row or {} for row in rows])`` so it becomes a row of NaN.
+    Sequences, ``threads``, ``errors`` and
     ``check_valence`` work as in :func:`morgan_fingerprint`.
 
     >>> import oxidane as ox
@@ -1672,8 +1674,10 @@ def descriptors(smiles: Iterable[Optional[str]], *, threads: Optional[int] = Non
     ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
     ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
     ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
-    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
-    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``fraction_csp3`` and ``formal_charge``. An unreadable SMILES gives
+    ``None`` in place of its dict. For pandas, write
+    ``pandas.DataFrame([row or {} for row in rows])`` so it becomes a row of NaN.
+    Sequences, ``threads``, ``errors`` and
     ``check_valence`` work as in :func:`morgan_fingerprint`.
 
     >>> import oxidane as ox

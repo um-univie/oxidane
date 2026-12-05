@@ -760,61 +760,22 @@ fn semipolar_writing(molecule: &MolecularGraph) -> Option<String> {
     (radicals(&reread) == radicals(molecule)).then_some(writing)
 }
 
-/// Centres the reader's semipolar rule leaves as written: aromatic ones, ones
-/// with a double bond to a non-terminal atom, and ones in a ring whose other
-/// atoms all carry a pi bond. Approximated here by "a neighbour other than a
-/// terminal partner carries a pi bond and the centre is in a ring".
+/// Centres the reader's semipolar rule leaves as written: those with a
+/// double bond of stated geometry to a non-terminal atom.
 fn outside_semipolar_rule(molecule: &MolecularGraph, centre: usize) -> bool {
-    let bonds = &molecule.atom_bonds()[centre];
-    // Terminal as the reader counts it: one bond, hydrogens included.
-    let terminal = |atom: usize| molecule.atom_bonds()[atom].len() == 1;
-    if bonds.iter().any(|b| {
-        b.bond_order() == BondOrder::Aromatic
-            || (matches!(b.bond_order(), BondOrder::Double | BondOrder::Triple)
-                && !terminal(b.target()))
-    }) {
-        return true;
-    }
-    let carries_pi = |atom: usize| {
-        molecule.atom_bonds()[atom].iter().any(|b| {
-            b.target() != centre
-                && matches!(
-                    b.bond_order(),
-                    BondOrder::Double | BondOrder::Triple | BondOrder::Aromatic
-                )
-        })
+    use oxidane::molecule::chirality::ChiralClass;
+    let geometric = |x: usize| {
+        matches!(
+            molecule.get_chiral_class(x),
+            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+        )
     };
-    let neighbours: Vec<usize> = bonds
-        .iter()
-        .map(|b| b.target())
-        .filter(|&n| molecule.atomic_numbers()[n] != 1 && !terminal(n))
-        .collect();
-    if !neighbours.iter().any(|&n| carries_pi(n)) {
-        return false;
-    }
-    // In a ring: two neighbours joined by a path that avoids the centre.
-    let mut seen = vec![false; molecule.len()];
-    seen[centre] = true;
-    for &start in &neighbours {
-        if seen[start] {
-            return true;
-        }
-        let mut stack = vec![start];
-        seen[start] = true;
-        while let Some(atom) = stack.pop() {
-            for b in &molecule.atom_bonds()[atom] {
-                let next = b.target();
-                if next != centre && neighbours.contains(&next) && next != start && !seen[next] {
-                    return true;
-                }
-                if !seen[next] {
-                    seen[next] = true;
-                    stack.push(next);
-                }
-            }
-        }
-    }
-    false
+    geometric(centre)
+        && molecule.atom_bonds()[centre].iter().any(|b| {
+            b.bond_order() == BondOrder::Double
+                && geometric(b.target())
+                && molecule.atom_bonds()[b.target()].len() > 1
+        })
 }
 
 fn check_record(

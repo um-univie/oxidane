@@ -305,6 +305,23 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for group in [
+            &["O=S1c2ccccc2-c2ccccc12", "[O-][s+]1c2ccccc2c2ccccc12", "[O-][S+]1c2ccccc2-c2ccccc12"][..],
+            &["O=s1cccc1", "[O-][s+]1cccc1", "O=S1C=CC=C1", "[O+]#[S-]1C=CC=C1"][..],
+            &["CS(C)(=O)=NC", "C[S+](C)([O-])=NC"][..],
+            &["O=n1ccccc1", "[O-][n+]1ccccc1"][..],
+        ] {
+            let first = canon(group[0]);
+            for other in &group[1..] {
+                assert_eq!(canon(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
     fn a_lone_pair_centre_is_not_written_first() {
         let once = canonicalize_and_sort_smiles("CC1=CC=C(C=C1)[S@@](=O)C", true).unwrap();
         assert!(!once.starts_with("[S"), "{once}");

@@ -1156,10 +1156,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 17 | 35 | 53 => 7,
                 _ => continue,
             };
-            if self.is_atom_aromatic(centre)
-                || self.carries_a_double_bond_inward(centre)
-                || self.sits_in_a_conjugated_ring(centre)
-            {
+            // Aromatic bonds have no order to move, so an aromatic centre is
+            // left until its ring is localized; readers call this after that.
+            // A double bond inward whose geometry is stated stays as written:
+            // the geometry is read against the centre's other substituents,
+            // and a terminal oxygen taking a double bond would leave them.
+            // Anywhere else one form is written, in rings and out of them.
+            if self.is_atom_aromatic(centre) || self.carries_a_stereo_double_bond_inward(centre) {
                 continue;
             }
             // A negative centre is the same bookkeeping the other way round:
@@ -1168,6 +1171,30 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // `RS(=O)[O-]`. One pair at a time while the centre is negative,
             // a double bond to a neutral terminal partner becomes single and
             // takes the charge, so the centre ends neutral either way.
+            // `[S-]#[O+]` is the sulfoxide with both charges drawn the other
+            // way round: lower the triple bond and both charges cancel.
+            while self.get_atom_charge(centre) < 0 {
+                let Some(bonds) = self.get_atom_bonds(centre) else {
+                    break;
+                };
+                let Some(partner) = bonds
+                    .iter()
+                    .filter(|bond| {
+                        bond.bond_order() == BondOrder::Triple
+                            && self.get_atom_charge(bond.target()) > 0
+                            && terminal_partner(self, bond.target())
+                    })
+                    .map(|bond| bond.target())
+                    .min_by_key(|&target| (self.get_atomic_number(target), isotope(self, target)))
+                else {
+                    break;
+                };
+                set_order(self, centre, partner, BondOrder::Double);
+                let charge = self.get_atom_charge(centre);
+                self.set_atom_charge(centre, charge + 1);
+                let partner_charge = self.get_atom_charge(partner);
+                self.set_atom_charge(partner, partner_charge - 1);
+            }
             while self.get_atom_charge(centre) < 0 {
                 let Some(bonds) = self.get_atom_bonds(centre) else {
                     break;
@@ -1278,68 +1305,25 @@ pub(crate) trait CoreInternals: MoleculeCore {
         }
     }
 
-    /// Whether `atom` has a double or triple bond to a partner that is not
-    /// terminal: the `C=P` of a phosphorus ylide oxide, whose geometry is
-    /// read against the other substituents of the phosphorus and would be
-    /// lost if the oxygen took a second double bond.
-    fn carries_a_double_bond_inward(&self, atom: usize) -> bool {
-        self.get_atom_bonds(atom).is_some_and(|bonds| {
-            bonds.iter().any(|bond| {
-                matches!(bond.bond_order(), BondOrder::Double | BondOrder::Triple)
-                    && self
-                        .get_atom_bonds(bond.target())
-                        .is_some_and(|other| other.len() > 1)
-            })
-        })
-    }
-
-    /// Whether `atom` closes a ring every other atom of which carries a π bond
-    /// (double, triple or aromatic) to some atom other than `atom`.
-    ///
-    /// Asked of the centre of a semipolar bond, it answers the same for a ring
-    /// written aromatic and for the same ring written Kekule -- `[s+]1([O-])cccc1`
-    /// and `[O-][S+]1C=CC=C1` -- which asking whether the centre is aromatic
-    /// does not.
-    fn sits_in_a_conjugated_ring(&self, atom: usize) -> bool {
-        let Some(bonds) = self.get_atom_bonds(atom) else {
-            return false;
+    /// Whether `atom` has a double bond with stated geometry to a partner
+    /// that is not terminal.
+    fn carries_a_stereo_double_bond_inward(&self, atom: usize) -> bool {
+        let geometric = |x: usize| {
+            matches!(
+                self.get_chiral_class(x),
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
         };
-        let carries_pi = |other: usize| {
-            self.get_atom_bonds(other).is_some_and(|bonds| {
+        geometric(atom)
+            && self.get_atom_bonds(atom).is_some_and(|bonds| {
                 bonds.iter().any(|bond| {
-                    bond.target() != atom
-                        && matches!(
-                            bond.bond_order(),
-                            BondOrder::Double | BondOrder::Triple | BondOrder::Aromatic
-                        )
+                    bond.bond_order() == BondOrder::Double
+                        && geometric(bond.target())
+                        && self
+                            .get_atom_bonds(bond.target())
+                            .is_some_and(|other| other.len() > 1)
                 })
             })
-        };
-        let starts: Vec<usize> = bonds
-            .iter()
-            .map(|bond| bond.target())
-            .filter(|&n| carries_pi(n))
-            .collect();
-        for (index, &start) in starts.iter().enumerate() {
-            let mut seen = vec![false; self.len()];
-            seen[atom] = true;
-            seen[start] = true;
-            let mut queue = std::collections::VecDeque::from([start]);
-            while let Some(current) = queue.pop_front() {
-                for bond in self.get_atom_bonds(current).unwrap_or_default() {
-                    let next = bond.target();
-                    if seen[next] || !carries_pi(next) {
-                        continue;
-                    }
-                    if starts[index + 1..].contains(&next) {
-                        return true;
-                    }
-                    seen[next] = true;
-                    queue.push_back(next);
-                }
-            }
-        }
-        false
     }
 
     fn check_for_metal_center(&self, system: &BitSet) -> bool {

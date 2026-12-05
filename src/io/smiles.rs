@@ -267,8 +267,14 @@ impl<'a> SMILESParser<'a> {
             // the other one.
             crate::molecule::cip::normalize_tetrahedral_references(molecule, written);
             crate::molecule::cip::normalize_allene_references(molecule, written);
-            molecule.normalize_semipolar_bonds();
             molecule.convert_directional_bonds_to_chiral();
+            // The semipolar rule runs twice. Before localization it settles
+            // nitrogen, whose N-oxide `O=n1ccccc1` has no Kekulé structure
+            // until the oxygen is charge-separated. After localization it
+            // settles the centres an aromatic ring left alone: their bonds are
+            // whole only then, and `[O-][s+]1cccc1` and `O=S1C=CC=C1` are one
+            // Kekulé structure there. The rule is idempotent.
+            molecule.normalize_semipolar_bonds();
 
             let written_aromatic = written_aromatic_atoms(molecule);
             if let Some(model) = options.aromaticity {
@@ -280,6 +286,7 @@ impl<'a> SMILESParser<'a> {
                 molecule
                     .localize_aromatic_bonds()
                     .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                molecule.normalize_semipolar_bonds();
                 settle_localized_radicals(molecule, &written_aromatic);
                 check_localized_valences(molecule, &written_aromatic, smiles)?;
                 // Bonds are whole now, so an atom's count is exact; after
@@ -4008,7 +4015,7 @@ mod tests {
         for (smiles, written) in [
             ("O=[Se]1C=CC=C1", "[se]1(=O)cccc1"),
             ("O=[se]1cccc1", "[se]1(=O)cccc1"),
-            ("[O-][Se+]1C=CC=C1", "[se+]1([O-])cccc1"),
+            ("[O-][Se+]1C=CC=C1", "[se]1(=O)cccc1"),
             ("O=[Se]1C=CC2=CC=CC=C12", "[se]1(=O)ccc2ccccc12"),
             ("O=[Se]1CCCC1", "[Se]1(=O)CCCC1"),
         ] {
@@ -4025,14 +4032,14 @@ mod tests {
 
     #[test]
     fn a_sulfoxide_drawn_as_s_minus_triple_o_plus_counts_as_s_double_o() {
-        // `[S-]#[O+]` is the sulfoxide with both of its charges drawn the
-        // other way round, and the ring gets the same lone pair from it. The
-        // written form reads back as itself, and a saturated ring stays so.
+        // `[S-]#[O+]` and `[S+][O-]` are the sulfoxide with its charges
+        // drawn two other ways, and all three read as one, in an aromatic
+        // ring and in a saturated one. The written form reads back as itself.
         for (smiles, written) in [
             ("O=S1C=CC=C1", "s1(=O)cccc1"),
-            ("[O-][S+]1C=CC=C1", "[s+]1([O-])cccc1"),
-            ("[O+]#[S-]1C=CC=C1", "[s-]1(#[O+])cccc1"),
-            ("[O+]#[S-]1CCCC1", "[S-]1(#[O+])CCCC1"),
+            ("[O-][S+]1C=CC=C1", "s1(=O)cccc1"),
+            ("[O+]#[S-]1C=CC=C1", "s1(=O)cccc1"),
+            ("[O+]#[S-]1CCCC1", "S1(=O)CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(

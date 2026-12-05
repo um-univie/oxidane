@@ -10,12 +10,17 @@ from ._oxidane import (
     ReactionSmarts,
     Smarts,
     canonical_smiles,
+    bulk_tanimoto,
     canonical_tautomer,
+    descriptors,
     find_common_core,
     find_common_edge_subgraph_multi,
     find_maximum_common_edge_subgraph,
     find_maximum_common_induced_subgraph,
+    maccs_keys,
+    morgan_fingerprint,
     parent_compound,
+    tanimoto,
     tautomer_key,
 )
 try:  # absent when the bindings are built without the "surge" feature
@@ -36,6 +41,7 @@ __all__ = [
     "CommonCore", "find_common_core",
     "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
     "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
+    "morgan_fingerprint", "maccs_keys", "tanimoto", "bulk_tanimoto", "descriptors",
 ]
 if "generate_isomers" in globals():
     __all__ += ["generate_isomers", "count_isomers"]

@@ -1,5 +1,7 @@
 //! Migrated from um-univie/molecules-py, commit 0f1eaed5e592d00b131da387600146d733628262.
 mod common_subgraph;
+mod fingerprints;
+use oxidane::molecule::descriptors::MolecularDescriptors;
 mod graph_edit;
 mod inspection;
 
@@ -1133,6 +1135,88 @@ impl PyMolecule {
         Ok(self.draw(py, 400, 300, None, None, None, false, 0.3, None, None, None, None, None, None,
                      true, true, 0.6, false)?.0)
     }
+    /// This molecule's Morgan (ECFP-style) fingerprint as packed bytes; the
+    /// same bytes :func:`morgan_fingerprint` gives for its SMILES. ``radius=2``
+    /// corresponds to ECFP4.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> fp = ox.Molecule("CCO").morgan_fingerprint(n_bits=1024)
+    /// >>> len(fp), fp == ox.morgan_fingerprint("CCO", n_bits=1024)
+    /// (128, True)
+    #[pyo3(signature = (*, radius=2, n_bits=2048))]
+    fn morgan_fingerprint(&self, py: Python<'_>, radius: usize, n_bits: usize) -> PyResult<Py<PyAny>> {
+        fingerprints::check_bits(n_bits)?;
+        let bytes = fingerprints::morgan(&self.inner, radius, n_bits);
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+    /// This molecule's 167 MACCS keys as 21 packed bytes; see
+    /// :func:`maccs_keys`.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("c1ccccc1O").maccs_keys())
+    /// 21
+    fn maccs_keys(&self, py: Python<'_>) -> Py<PyAny> {
+        let bytes = fingerprints::maccs(&self.inner);
+        pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()
+    }
+    /// The drug-likeness descriptors of :func:`descriptors` as one dict.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("c1ccccc1O").descriptors()["ring_count"]
+    /// 1
+    fn descriptors(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        fingerprints::Descriptors::of(&self.inner).to_python(py)
+    }
+    /// The Wildman-Crippen logP estimate.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").crippen_log_p(), 2)
+    /// 1.35
+    fn crippen_log_p(&self) -> f64 {
+        self.inner.crippen_log_p()
+    }
+    /// The topological polar surface area in Å², from N, O, S and P
+    /// contributions (Ertl's method).
+    ///
+    /// >>> import oxidane as ox
+    /// >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").tpsa(), 2)
+    /// 49.33
+    fn tpsa(&self) -> f64 {
+        self.inner.topological_polar_surface_area()
+    }
+    /// Hydrogen-bond donors by RDKit's NumHDonors rules.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_donors()
+    /// 2
+    fn num_h_donors(&self) -> usize {
+        self.inner.number_of_hydrogen_bond_donors()
+    }
+    /// Hydrogen-bond acceptors by RDKit's NumHAcceptors rules: the amide
+    /// nitrogen of paracetamol does not count.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_acceptors()
+    /// 2
+    fn num_h_acceptors(&self) -> usize {
+        self.inner.number_of_hydrogen_bond_acceptors()
+    }
+    /// The number of rings in the smallest set of smallest rings.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("c1ccc2ccccc2c1").ring_count()
+    /// 2
+    fn ring_count(&self) -> usize {
+        self.inner.ring_count()
+    }
+    /// The fraction of carbons that are sp3.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CCc1ccccc1").fraction_csp3()
+    /// 0.25
+    fn fraction_csp3(&self) -> f64 {
+        self.inner.fraction_saturated_carbons()
+    }
     fn __repr__(&self) -> String {
         format!("Molecule({:?})", self.to_smiles())
     }
@@ -1704,7 +1788,31 @@ fn map_smiles(
     check_valence: bool,
     compute: impl Fn(&str) -> Result<String, SMILESParseError> + Sync,
 ) -> PyResult<Py<PyAny>> {
+    map_smiles_to(py, smiles, threads, errors, check_valence, compute, Some(|input| input), |py, answer| {
+        Ok(answer.into_pyobject(py)?.into_any().unbind())
+    })
+}
+
+/// [`map_smiles`] for any result type. `keep` turns an unreadable input into
+/// a result for `errors="keep"`; without it only "none" and "raise" are
+/// accepted. `to_python` converts each result once the GIL is held again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn map_smiles_to<T: Send>(
+    py: Python<'_>,
+    smiles: &Bound<'_, PyAny>,
+    threads: Option<usize>,
+    errors: &str,
+    check_valence: bool,
+    compute: impl Fn(&str) -> Result<T, SMILESParseError> + Sync,
+    keep: Option<fn(String) -> T>,
+    to_python: impl Fn(Python<'_>, T) -> PyResult<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let on_error = OnError::parse(errors)?;
+    if on_error == OnError::Keep && keep.is_none() {
+        return Err(PyValueError::new_err(
+            "errors must be \"none\" or \"raise\" here: an unreadable SMILES has no fingerprint to keep",
+        ));
+    }
     if threads == Some(0) {
         return Err(PyValueError::new_err("threads must be positive"));
     }
@@ -1748,7 +1856,7 @@ fn map_smiles(
             compute(smiles)
         })
     };
-    let answers: Vec<Option<Result<String, SMILESParseError>>> =
+    let answers: Vec<Option<Result<T, SMILESParseError>>> =
         py.detach(|| match (threads, pool) {
             (Some(1), _) => inputs.iter().map(answer).collect(),
             (_, Some(pool)) => pool.install(|| inputs.par_iter().map(answer).collect()),
@@ -1779,7 +1887,7 @@ fn map_smiles(
                             report.push_str(", kept as it was\n");
                         }
                         kept += 1;
-                        list.push(Some(input));
+                        list.push(Some(keep.expect("checked above")(input)));
                     }
                 }
             }
@@ -1796,10 +1904,17 @@ fn map_smiles(
             .getattr("stderr")?
             .call_method1("write", (report,))?;
     }
+    let mut converted = Vec::with_capacity(list.len());
+    for answer in list {
+        converted.push(match answer {
+            Some(answer) => to_python(py, answer)?,
+            None => py.None(),
+        });
+    }
     if single {
-        Ok(list.pop().flatten().into_pyobject(py)?.into_any().unbind())
+        Ok(converted.pop().unwrap_or_else(|| py.None()))
     } else {
-        Ok(list.into_pyobject(py)?.into_any().unbind())
+        Ok(converted.into_pyobject(py)?.into_any().unbind())
     }
 }
 
@@ -2161,6 +2276,7 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(isomers::count_isomers, module)?)?;
     }
     common_subgraph::register(module)?;
+    fingerprints::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_smiles, module)?)?;
     module.add_function(wrap_pyfunction!(tautomer_key, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_tautomer, module)?)?;

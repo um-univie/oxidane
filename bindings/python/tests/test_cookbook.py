@@ -1,18 +1,24 @@
-"""Runs every Python block of COOKBOOK.md, each in a fresh namespace."""
+"""Runs every Python block of COOKBOOK.md and docs/*.md, each in a fresh namespace."""
 
 import re
 from pathlib import Path
 
 import pytest
 
-COOKBOOK = Path(__file__).resolve().parents[1] / "COOKBOOK.md"
-BLOCKS = re.findall(r"```python\n(.*?)```", COOKBOOK.read_text(encoding="utf-8"), re.S)
+ROOT = Path(__file__).resolve().parents[1]
+PAGES = [ROOT / "COOKBOOK.md", *sorted((ROOT / "docs").glob("*.md"))]
+BLOCKS = [
+    (page.name, block)
+    for page in PAGES
+    for block in re.findall(r"```python\n(.*?)```", page.read_text(encoding="utf-8"), re.S)
+]
 
 
 def test_cookbook_has_recipes():
     assert len(BLOCKS) >= 10
 
 
-@pytest.mark.parametrize("number", range(len(BLOCKS)), ids=lambda n: f"block{n + 1}")
+@pytest.mark.parametrize("number", range(len(BLOCKS)), ids=lambda n: f"{BLOCKS[n][0]}-{n + 1}")
 def test_cookbook_block(number):
-    exec(compile(BLOCKS[number], f"COOKBOOK.md block {number + 1}", "exec"), {})
+    page, block = BLOCKS[number]
+    exec(compile(block, f"{page} block {number + 1}", "exec"), {})

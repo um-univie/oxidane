@@ -776,6 +776,20 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         bonds_in_ring: &BondSet,
     ) -> AromaticityFlag {
         let atomic_number = self.get_atomic_number(atom_index);
+        // An atom bonded past every valence its element has -- which the
+        // lenient reader accepts -- has no π electrons to count. Counting it
+        // made a ring with a five-bonded carbon aromatic when perceived from
+        // one writing and not from another, so perception was not idempotent.
+        let bonded = self.actual_valency(atom_index);
+        if crate::molecule::base::saturating_valency(
+            atomic_number,
+            self.get_atom_charge(atom_index),
+            bonded,
+        )
+        .is_none()
+        {
+            return Self::lookup_model(0, aromaticity_model);
+        }
         // Heavier members of a group count their π electrons as the lightest
         // member with a handler does: the count depends on the valence shell,
         // the charge and the bonds, which a group shares. Leaving them out

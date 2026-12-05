@@ -311,6 +311,12 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn an_over_valent_atom_is_not_aromatic() {
+        stable(r"C(C1C(C1)C21(C[te]1)OC2(C23(CC3))C4(CC4)C5(C(C2NC3=C(C3))[CH]4=CC=C(C=C45C)))");
+        stable("c1ccc2c(c1)ccc1ccccc12");
+    }
+
+    #[test]
     fn a_non_ascii_smarts_is_refused() {
         assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
     }

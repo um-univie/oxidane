@@ -568,6 +568,23 @@ The generator is under the Apache License 2.0, unlike the rest of oxidane
 (see `LICENSE-APACHE` and `NOTICE`). Please cite B. D. McKay, M. A. Yirik and
 C. Steinbeck, *J. Cheminform.* **14**, 24 (2022) when you use it.
 
+## Fingerprints, similarity and descriptors
+
+```python
+import oxidane as ox
+
+fps = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1O"], radius=2, n_bits=2048)
+assert ox.bulk_tanimoto(fps[0], fps)[0] == 1.0
+assert ox.descriptors("CC(=O)Nc1ccc(O)cc1")["num_h_donors"] == 2
+```
+
+`morgan_fingerprint` and `maccs_keys` return one packed `bytes` per SMILES
+(bit *i* in bit `i % 8` of byte `i // 8`), `tanimoto` and `bulk_tanimoto`
+compare them, and `descriptors` returns ten Lipinski and Veber properties as
+a dict. All take a list or pandas column and use every core. Fingerprint bits
+are oxidane's own and are not comparable with RDKit's. The task pages in
+[docs/](docs/) have timings against RDKit and descriptor agreement rates.
+
 ## Jupyter rendering
 
 ```python

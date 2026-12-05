@@ -2,7 +2,7 @@
 # the column ones; the single ones come first and win, which is the intent.
 # mypy: disable-error-code="overload-overlap"
 from os import PathLike
-from typing import Iterable, List, Literal, Mapping, Optional, Sequence, Union, overload
+from typing import Iterable, List, Literal, Mapping, Optional, Sequence, TypedDict, Union, overload
 
 _Colour = Union[str, tuple[float, float, float]]
 
@@ -366,6 +366,75 @@ class PyMolecule:
         >>> mol.canonize()
         >>> mol.to_smiles()
         'OCC'
+        """
+    def morgan_fingerprint(self, *, radius: int = 2, n_bits: int = 2048) -> bytes:
+        r"""This molecule's Morgan (ECFP-style) fingerprint as packed bytes; the
+        same bytes :func:`morgan_fingerprint` gives for its SMILES. ``radius=2``
+        corresponds to ECFP4.
+
+        >>> import oxidane as ox
+        >>> fp = ox.Molecule("CCO").morgan_fingerprint(n_bits=1024)
+        >>> len(fp), fp == ox.morgan_fingerprint("CCO", n_bits=1024)
+        (128, True)
+        """
+    def maccs_keys(self) -> bytes:
+        r"""This molecule's 167 MACCS keys as 21 packed bytes; see
+        :func:`maccs_keys`.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("c1ccccc1O").maccs_keys())
+        21
+        """
+    def descriptors(self) -> Descriptors:
+        r"""The drug-likeness descriptors of :func:`descriptors` as one dict.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccccc1O").descriptors()["ring_count"]
+        1
+        """
+    def crippen_log_p(self) -> float:
+        r"""The Wildman-Crippen logP estimate.
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").crippen_log_p(), 2)
+        1.35
+        """
+    def tpsa(self) -> float:
+        r"""The topological polar surface area in Å², from N, O, S and P
+        contributions (Ertl's method).
+
+        >>> import oxidane as ox
+        >>> round(ox.Molecule("CC(=O)Nc1ccc(O)cc1").tpsa(), 2)
+        49.33
+        """
+    def num_h_donors(self) -> int:
+        r"""Hydrogen-bond donors by RDKit's NumHDonors rules.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_donors()
+        2
+        """
+    def num_h_acceptors(self) -> int:
+        r"""Hydrogen-bond acceptors by RDKit's NumHAcceptors rules: the amide
+        nitrogen of paracetamol does not count.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").num_h_acceptors()
+        2
+        """
+    def ring_count(self) -> int:
+        r"""The number of rings in the smallest set of smallest rings.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccc2ccccc2c1").ring_count()
+        2
+        """
+    def fraction_csp3(self) -> float:
+        r"""The fraction of carbons that are sp3.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCc1ccccc1").fraction_csp3()
+        0.25
         """
     def to_canonical_smiles(self) -> str:
         r"""This molecule's canonical SMILES; the same string :func:`canonical_smiles`
@@ -1470,4 +1539,168 @@ def count_isomers(formula: str, *, edges: Optional[_Count] = None,
     217
     >>> ox.count_isomers("C6H6", three_cycles=0, no_triple_bonds=True)
     40
+    """
+
+class Descriptors(TypedDict):
+    molecular_weight: float
+    crippen_log_p: float
+    tpsa: float
+    num_h_donors: int
+    num_h_acceptors: int
+    rotatable_bond_count: int
+    ring_count: int
+    num_heavy_atoms: int
+    fraction_csp3: float
+    formal_charge: int
+
+# A missing entry (None, NaN, pandas.NA) gives None, as does an unreadable SMILES with errors="none".
+@overload
+def morgan_fingerprint(smiles: str, *, radius: int = 2, n_bits: int = 2048, threads: Optional[int] = None,
+                       errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> Optional[bytes]:
+    r"""Morgan (ECFP-style) fingerprints for one SMILES or a sequence, as packed
+    bytes.
+
+    ``radius=2`` corresponds to ECFP4 and ``radius=3`` to ECFP6; the
+    identifiers are folded onto ``n_bits`` bits. Each fingerprint is a
+    ``bytes`` of ``ceil(n_bits / 8)`` bytes, bit *i* in bit ``i % 8`` of byte
+    ``i // 8``, so ``numpy.unpackbits(numpy.frombuffer(fp, numpy.uint8),
+    bitorder="little")`` gives the bit vector. The bits are oxidane's own:
+    compare fingerprints only with fingerprints from oxidane, the same radius
+    and length, and the same version, not with RDKit's.
+
+    A sequence is processed on every core with the GIL released; ``threads``
+    caps the number of cores. An unreadable SMILES gives ``None`` with
+    ``errors="none"`` (the default) or raises ``ValueError`` with
+    ``errors="raise"``; missing entries give ``None``.
+
+    >>> import oxidane as ox
+    >>> fp = ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1")
+    >>> len(fp)
+    256
+    >>> a, b = ox.morgan_fingerprint(["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"])
+    >>> round(ox.tanimoto(a, b), 3)
+    0.516
+    """
+@overload
+def morgan_fingerprint(smiles: Iterable[Optional[str]], *, radius: int = 2, n_bits: int = 2048,
+                       threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+                       check_valence: bool = False) -> List[Optional[bytes]]:
+    r"""Morgan (ECFP-style) fingerprints for one SMILES or a sequence, as packed
+    bytes.
+
+    ``radius=2`` corresponds to ECFP4 and ``radius=3`` to ECFP6; the
+    identifiers are folded onto ``n_bits`` bits. Each fingerprint is a
+    ``bytes`` of ``ceil(n_bits / 8)`` bytes, bit *i* in bit ``i % 8`` of byte
+    ``i // 8``, so ``numpy.unpackbits(numpy.frombuffer(fp, numpy.uint8),
+    bitorder="little")`` gives the bit vector. The bits are oxidane's own:
+    compare fingerprints only with fingerprints from oxidane, the same radius
+    and length, and the same version, not with RDKit's.
+
+    A sequence is processed on every core with the GIL released; ``threads``
+    caps the number of cores. An unreadable SMILES gives ``None`` with
+    ``errors="none"`` (the default) or raises ``ValueError`` with
+    ``errors="raise"``; missing entries give ``None``.
+
+    >>> import oxidane as ox
+    >>> fp = ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1")
+    >>> len(fp)
+    256
+    >>> a, b = ox.morgan_fingerprint(["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"])
+    >>> round(ox.tanimoto(a, b), 3)
+    0.516
+    """
+@overload
+def maccs_keys(smiles: str, *, threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+               check_valence: bool = False) -> Optional[bytes]:
+    r"""MACCS structural keys for one SMILES or a sequence, as packed bytes.
+
+    167 bits with bit 0 unused, as RDKit numbers them, packed like
+    :func:`morgan_fingerprint` into 21 bytes. Sequences, ``threads``,
+    ``errors`` and ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> keys = ox.maccs_keys("c1ccccc1O")
+    >>> len(keys)
+    21
+    >>> ox.tanimoto(keys, ox.maccs_keys("Oc1ccccc1"))
+    1.0
+    """
+@overload
+def maccs_keys(smiles: Iterable[Optional[str]], *, threads: Optional[int] = None,
+               errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> List[Optional[bytes]]:
+    r"""MACCS structural keys for one SMILES or a sequence, as packed bytes.
+
+    167 bits with bit 0 unused, as RDKit numbers them, packed like
+    :func:`morgan_fingerprint` into 21 bytes. Sequences, ``threads``,
+    ``errors`` and ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> keys = ox.maccs_keys("c1ccccc1O")
+    >>> len(keys)
+    21
+    >>> ox.tanimoto(keys, ox.maccs_keys("Oc1ccccc1"))
+    1.0
+    """
+@overload
+def descriptors(smiles: str, *, threads: Optional[int] = None, errors: Literal["none", "raise"] = "none",
+                check_valence: bool = False) -> Optional[Descriptors]:
+    r"""Drug-likeness descriptors for one SMILES or a sequence, as a dict per
+    molecule.
+
+    Keys: ``molecular_weight`` (g/mol), ``crippen_log_p`` (Wildman-Crippen),
+    ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
+    ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
+    ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
+    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
+    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+    >>> round(d["molecular_weight"], 2), d["num_h_donors"], d["num_h_acceptors"]
+    (151.16, 2, 2)
+    >>> [row["ring_count"] if row else None for row in ox.descriptors(["c1ccccc1", "not a smiles"])]
+    [1, None]
+    """
+@overload
+def descriptors(smiles: Iterable[Optional[str]], *, threads: Optional[int] = None,
+                errors: Literal["none", "raise"] = "none", check_valence: bool = False) -> List[Optional[Descriptors]]:
+    r"""Drug-likeness descriptors for one SMILES or a sequence, as a dict per
+    molecule.
+
+    Keys: ``molecular_weight`` (g/mol), ``crippen_log_p`` (Wildman-Crippen),
+    ``tpsa`` (topological polar surface area, Å²), ``num_h_donors`` and
+    ``num_h_acceptors`` (RDKit's NumHDonors and NumHAcceptors rules),
+    ``rotatable_bond_count``, ``ring_count``, ``num_heavy_atoms``,
+    ``fraction_csp3`` and ``formal_charge``. A list of dicts goes straight
+    into ``pandas.DataFrame``. Sequences, ``threads``, ``errors`` and
+    ``check_valence`` work as in :func:`morgan_fingerprint`.
+
+    >>> import oxidane as ox
+    >>> d = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+    >>> round(d["molecular_weight"], 2), d["num_h_donors"], d["num_h_acceptors"]
+    (151.16, 2, 2)
+    >>> [row["ring_count"] if row else None for row in ox.descriptors(["c1ccccc1", "not a smiles"])]
+    [1, None]
+    """
+def tanimoto(a: bytes, b: bytes) -> float:
+    r"""The Tanimoto similarity of two fingerprints from :func:`morgan_fingerprint`
+    or :func:`maccs_keys`: shared bits over bits set in either. Two empty
+    fingerprints count as identical (1.0). Fingerprints of different lengths
+    raise ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> ox.tanimoto(ox.morgan_fingerprint("CCO"), ox.morgan_fingerprint("OCC"))
+    1.0
+    """
+def bulk_tanimoto(query: bytes, fingerprints: Sequence[Optional[bytes]], *,
+                  threads: Optional[int] = None) -> List[Optional[float]]:
+    r"""The Tanimoto similarity of ``query`` to every fingerprint in
+    ``fingerprints``, in order, computed on every core with the GIL released.
+    ``None`` entries (unreadable SMILES) give ``None``.
+
+    >>> import oxidane as ox
+    >>> library = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1", "bad smiles"])
+    >>> [round(s, 2) if s is not None else None for s in ox.bulk_tanimoto(ox.morgan_fingerprint("CCO"), library)]
+    [1.0, 0.33, 0.0, None]
     """

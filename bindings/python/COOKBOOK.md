@@ -5,8 +5,9 @@ every code block in this file (`tests/test_cookbook.py`), so the code and the
 numbers in it match the current release. Each block stands alone.
 
 The Rust crate has its own cookbook in `docs/COOKBOOK.md` of the repository,
-with recipes for fingerprints, descriptors, scaffolds, 3D conformers and
-machine-learning data, which the Python package does not expose yet.
+with recipes for scaffolds, 3D conformers and machine-learning data, which
+the Python package does not expose yet. Task pages with timings against RDKit
+are in `docs/`.
 
 ## Contents
 
@@ -21,6 +22,7 @@ machine-learning data, which the Python package does not expose yet.
 9. [Reaction templates](#9-reaction-templates)
 10. [Depictions and highlights](#10-depictions-and-highlights)
 11. [Isomers from a molecular formula](#11-isomers-from-a-molecular-formula)
+12. [Fingerprints, similarity and descriptors](#12-fingerprints-similarity-and-descriptors)
 
 ## Good practice
 
@@ -353,4 +355,31 @@ assert ox.generate_isomers("C7H8O", threads=4) == ox.generate_isomers("C7H8O")
 # Every isomer is a readable SMILES, and no two are the same molecule.
 isomers = ox.generate_isomers("C4H6")
 assert len(set(ox.canonical_smiles(isomers))) == len(isomers) == 9
+```
+
+---
+
+## 12. Fingerprints, similarity and descriptors
+
+`morgan_fingerprint` and `maccs_keys` return packed `bytes` per SMILES,
+computed on every core for a list. `bulk_tanimoto` scores one query against
+a whole library. `descriptors` returns the Lipinski and Veber properties as a
+dict per molecule. The fingerprint bits are oxidane's own, so compare them
+only with oxidane fingerprints of the same radius, length and version.
+`docs/morgan-fingerprints-for-millions-of-smiles.md` has timings against
+RDKit.
+
+```python
+import oxidane as ox
+
+library = ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1", "CCCCCC", "not a smiles"]
+fingerprints = ox.morgan_fingerprint(library)  # radius 2 (ECFP4), 2048 bits
+assert len(fingerprints[0]) == 256 and fingerprints[3] is None
+
+scores = ox.bulk_tanimoto(ox.morgan_fingerprint("CC(=O)Nc1ccc(O)cc1"), fingerprints)
+assert scores[0] == 1.0 and scores[1] > 0.5 > scores[2] and scores[3] is None
+
+properties = ox.descriptors("CC(=O)Nc1ccc(O)cc1")
+assert (properties["num_h_donors"], properties["num_h_acceptors"]) == (2, 2)
+assert round(properties["tpsa"], 2) == 49.33
 ```

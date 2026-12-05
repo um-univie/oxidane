@@ -43,6 +43,23 @@ RDKIT = {
     "RemoveStereochemistry": "molecule.without_stereochemistry()",
     "FindMolChiralCenters": "molecule.stereocentres(include_unassigned=True)",
     "RunReactants": "reaction.apply_to([molecules...])",
+    # fingerprints and descriptors
+    "GetMorganFingerprintAsBitVect": "oxidane.morgan_fingerprint(smiles) or molecule.morgan_fingerprint()",
+    "GetMorganFingerprint": "oxidane.morgan_fingerprint(smiles) or molecule.morgan_fingerprint()",
+    "GetMorganGenerator": "oxidane.morgan_fingerprint(smiles, radius=2, n_bits=2048)",
+    "GetFingerprint": "oxidane.morgan_fingerprint(smiles) or molecule.morgan_fingerprint()",
+    "GenMACCSKeys": "oxidane.maccs_keys(smiles) or molecule.maccs_keys()",
+    "TanimotoSimilarity": "oxidane.tanimoto(a, b)",
+    "BulkTanimotoSimilarity": "oxidane.bulk_tanimoto(query, fingerprints)",
+    "MolLogP": "molecule.crippen_log_p() or oxidane.descriptors(smiles)",
+    "CalcTPSA": "molecule.tpsa()",
+    "TPSA": "molecule.tpsa()",
+    "NumHDonors": "molecule.num_h_donors()",
+    "NumHAcceptors": "molecule.num_h_acceptors()",
+    "CalcNumRotatableBonds": "molecule.rotatable_bond_count()",
+    "NumRotatableBonds": "molecule.rotatable_bond_count()",
+    "CalcNumRings": "molecule.ring_count()",
+    "CalcFractionCSP3": "molecule.fraction_csp3()",
 }
 
 

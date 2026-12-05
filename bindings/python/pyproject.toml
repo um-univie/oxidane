@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "oxidane"
 version = "0.4.1"
-description = "Fast cheminformatics in Rust: canonical SMILES, tautomers, parent compounds, SMARTS, common cores, isomer generation and SVG depiction"
+description = "Fast cheminformatics in Rust: canonical SMILES, tautomers, fingerprints, descriptors, SMARTS, common cores, isomer generation and SVG depiction"
 readme = { content-type = "text/markdown", text = """
 # Oxidane
 
@@ -33,6 +33,11 @@ mol.contains("c1ccccc1O")                        # True
 mol.find_matches("[CX3](=O)[NX3]")               # [[1, 2, 3]]
 ox.Molecule("C[NH3+]").ion_mass()                # 32.0495 (one electron removed)
 
+# Fingerprints, similarity and Lipinski descriptors, on every core.
+fps = ox.morgan_fingerprint(["CCO", "CCN", "c1ccccc1O"])  # ECFP4, 2048 bits, as bytes
+ox.bulk_tanimoto(fps[0], fps)                    # [1.0, 0.333..., 0.0667...]
+ox.descriptors("CC(=O)Nc1ccc(O)cc1")["tpsa"]     # 49.33
+
 # The largest substructure shared by a series, as a reusable SMARTS.
 series = [ox.Molecule(s) for s in ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccc(NC(C)=O)cc1"]]
 ox.find_common_core(series, bonds="aromatic_as_single").smarts
@@ -54,6 +59,12 @@ mol.plot()                                       # inline in a notebook
   choose.
 - **Files:** `process_file` and the `oxidane-normalize` command append
   normalized columns to CSV, TSV and SMILES files, gzipped or not.
+- **Fingerprints and descriptors:** Morgan (ECFP) and MACCS fingerprints,
+  Tanimoto and bulk Tanimoto, and molecular weight, logP, TPSA, donors,
+  acceptors and other Lipinski and Veber descriptors. From SMILES, 100,000
+  PubChem compounds take 0.66 s for Morgan fingerprints and 0.60 s for ten
+  descriptors on eight threads, against 9.6 s and 34.5 s for RDKit in a
+  Python loop.
 - **Queries:** SMARTS and CxSMARTS matching with atom mappings, and SMARTS
   written from a molecule or a common core.
 - **Common substructures:** maximum common edge and induced subgraphs and
@@ -92,7 +103,7 @@ requires-python = ">=3.9"
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Manuel Uhlir" }]
-keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule", "mcs", "isomers", "mass-spectrometry"]
+keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule", "mcs", "isomers", "mass-spectrometry", "fingerprints", "ecfp", "morgan", "descriptors"]
 classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",

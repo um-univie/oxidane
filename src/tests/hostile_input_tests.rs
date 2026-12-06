@@ -350,6 +350,42 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn aromaticity_is_independent_of_atom_order() {
+        use crate::graph_algorithms::mol_canonization::reorder_molecule;
+        use crate::molecule::aromaticity::default_aromaticity_model;
+        // A four- and a nine-membered ring whose 4n + 2 envelope only an
+        // exhaustive cycle search finds; the seed-based search missed it in
+        // 7 of 200 numberings.
+        let smiles = "*1=C(C(=C(C(C1)C1CC1)C1=CC=CC=C0)C1=CC=CC=C1)C1=CC=CC=C0";
+        let base = MolecularGraph::from_smiles_single_raw(smiles).unwrap();
+        let count = |m: &MolecularGraph| {
+            (0..m.len())
+                .flat_map(|a| {
+                    m.atom_bonds()[a]
+                        .iter()
+                        .filter(move |b| b.bond_order() == BondOrder::Aromatic && a < b.target())
+                })
+                .count()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let n = base.len();
+        for shift in 0..n {
+            for reverse in [false, true] {
+                let mut order: Vec<usize> = (0..n).map(|i| (i * 7 + shift) % n).collect();
+                if reverse {
+                    order.reverse();
+                }
+                let mut m = base.clone();
+                reorder_molecule(&mut m, &order);
+                let _ = m.aromatize(default_aromaticity_model(), None, false);
+                seen.insert(count(&m));
+            }
+        }
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        stable(smiles);
+    }
+
+    #[test]
     fn a_non_ascii_smarts_is_refused() {
         assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
     }

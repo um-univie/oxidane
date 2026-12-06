@@ -1161,7 +1161,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
     /// let mol = MolecularGraph::from_smiles_single("C1=CC=N([Ag+])C=C1").unwrap();
     /// assert_eq!(mol.get_bond_order(3, 4), BondOrder::Coordinate);
     /// ```
-    fn dative_bonds_to_metals(&mut self) {
+    fn dative_bonds_to_metals(&mut self) -> Vec<usize> {
         let mut changes: Vec<(usize, usize)> = Vec::new();
         for atom in 0..self.len() {
             let atomic_number = self.get_atomic_number(atom);
@@ -1200,6 +1200,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 changes.extend(chosen.into_iter().map(|metal| (atom, metal)));
             }
         }
+        let mut donors: Vec<usize> = changes.iter().map(|&(donor, _)| donor).collect();
+        donors.dedup();
         for (donor, metal) in changes {
             for (first, second, order) in [
                 (donor, metal, BondOrder::Coordinate),
@@ -1214,6 +1216,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 }
             }
         }
+        donors
     }
 
     /// Rewrites as dative the single bonds from aromatic N, P, O, S and Se to

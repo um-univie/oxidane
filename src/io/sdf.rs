@@ -599,7 +599,7 @@ impl Molecule3D {
                 ..Default::default()
             };
 
-            molecule.dative_bonds_to_metals();
+            let _ = molecule.dative_bonds_to_metals();
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }

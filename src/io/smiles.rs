@@ -326,7 +326,24 @@ impl<'a> SMILESParser<'a> {
         let (mut molecules, write_orders) =
             SMILESParser::parse_fragments(smiles, options.ring_closure_after_branch)?;
         for (molecule, written) in molecules.iter_mut().zip(write_orders.iter()) {
-            molecule.dative_bonds_to_metals();
+            // A bracket atom's radicals were read off its bonds, and a bond
+            // that turns dative no longer counts there: `[S-]([Fe])[Fe]` is a
+            // thiolate lending one iron a pair, not a radical one bond over.
+            // Left as read, the radical's place was filled with a hydrogen.
+            for donor in molecule.dative_bonds_to_metals() {
+                let radicals = molecule.radical_states()[donor];
+                if radicals == 0 {
+                    continue;
+                }
+                let bonded = molecule.actual_valency(donor);
+                let needed = crate::molecule::base::saturating_valency(
+                    molecule.get_atomic_number(donor),
+                    molecule.get_atom_charge(donor),
+                    bonded,
+                )
+                .map_or(0, |valence| (valence - bonded).max(0) as u8);
+                molecule.radical_states_mut()[donor] = radicals.min(needed);
+            }
             molecule.charge_separate_hypervalent_nitrogen();
             molecule.add_hydrogens();
 

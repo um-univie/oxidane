@@ -248,3 +248,19 @@ fn a_highly_charged_chalcogen_has_the_valence_of_its_isoelectronic_element() {
     assert_eq!(saturating_valency(8, 3, 1), Some(3));
     assert_eq!(saturating_valency(17, 3, 1), Some(4));
 }
+
+/// A bracket atom states its hydrogens. A bond to a metal that turns dative
+/// leaves no gap for one: the radical the reader inferred from the bond count
+/// is taken back instead.
+#[test]
+fn a_bracket_donor_gains_no_hydrogen_from_a_dative_bond() {
+    for (smiles, formula) in [
+        ("[S-]([Fe])[Fe]", "Fe2S"),
+        ("[S]([Fe])([Fe])[Fe]", "Fe3S"),
+        ("S1[Fe]2[S-][Fe]3[S-][Fe]1[S]23", "Fe3S4"),
+    ] {
+        let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
+        assert_eq!(mol.molecular_formula().to_string(), formula, "{smiles}");
+        assert_eq!(canonical(&mol.to_smiles()), canonical(smiles), "{smiles}");
+    }
+}

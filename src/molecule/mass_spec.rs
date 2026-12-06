@@ -15,8 +15,8 @@
 //! 2. **Spellings no tautomer reaches.** `N=N#N`, an azide drawn with a
 //!    five-valent nitrogen, becomes `N=[N+]=[N-]`, and `[C-][N+]#N` becomes the
 //!    diazo compound `C=[N+]=[N-]`.
-//! 3. **The canonical tautomer.** Every component is replaced by its canonical
-//!    tautomer, as `canonical_tautomer` writes it, which keeps each component's
+//! 3. **The canonical tautomer.** Unless [`ParentOptions::tautomer`] is off,
+//!    every component is replaced by its canonical tautomer, as `canonical_tautomer` writes it, which keeps each component's
 //!    formula and charge: `[S+][O-]` as `S=O` (a phosphorus ylide's oxide stays
 //!    separated), 2-hydroxypyridine as 2-pyridone, a pyridone drawn as its
 //!    betaine as the pyridone. Everything below starts from that structure, so
@@ -96,7 +96,7 @@ use crate::molecule::tautomer::{TautomerRules, perceive, try_normalize_with};
 use crate::prelude::*;
 
 /// Which of the steps [`parent_smiles`] takes. All are on by default; the
-/// canonical tautomer and the spelling repairs are always made.
+/// spelling repairs are always made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParentOptions {
@@ -108,6 +108,14 @@ pub struct ParentOptions {
     pub neutralize: bool,
     /// Drop counterions, solvents and repeated components.
     pub strip_salts: bool,
+    /// Write each component as its canonical tautomer, and let protons move
+    /// through it while charges are removed. Without it the parent keeps the
+    /// tautomer the record was drawn as, so two tautomers of one compound
+    /// have different parents, and a charge that only a proton moving through
+    /// the tautomeric system would remove stays. The guarantees in the module
+    /// documentation then hold for each tautomer separately. For a database
+    /// that standardizes charges and tautomers as separate steps.
+    pub tautomer: bool,
 }
 
 impl Default for ParentOptions {
@@ -116,6 +124,7 @@ impl Default for ParentOptions {
             disconnect_metals: true,
             neutralize: true,
             strip_salts: true,
+            tautomer: true,
         }
     }
 }
@@ -179,7 +188,7 @@ fn parents_with(
                 // not decide what is left once it is: a sodium selenide's
                 // `[Se]=[Se][Na]` and its canonical tautomer `[Se][Se][Na]`
                 // broke into different anions.
-                let mut component = if has_ionic_metal_bond(&component) {
+                let mut component = if options.tautomer && has_ionic_metal_bond(&component) {
                     canonical_tautomer(canonizer, &component)
                 } else {
                     component
@@ -214,14 +223,14 @@ fn parents_with(
             .iter()
             .map(|component| {
                 if options.neutralize {
-                    neutralized(canonizer, component)
+                    neutralized(canonizer, component, options.tautomer)
                 } else {
-                    canonical_tautomer(canonizer, component)
+                    settled(canonizer, component, options.tautomer)
                 }
             })
             .collect();
         if options.strip_salts {
-            strip_salts(canonizer, parents)
+            strip_salts(canonizer, parents, options.tautomer)
         } else {
             parents
         }
@@ -257,7 +266,7 @@ fn parents_with(
             }
             // Which tautomer is canonical can depend on the geometries a
             // structure carries, so one that has given them up is asked again.
-            let plain = if tautomerized {
+            let plain = if tautomerized && options.tautomer {
                 canonical_tautomer(canonizer, &plain)
             } else {
                 plain
@@ -461,6 +470,16 @@ fn canonical_tautomer(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> M
         .unwrap_or_else(|_| canonizer.canonize(molecule))
 }
 
+/// The canonical tautomer, or the structure as drawn in canonical order when
+/// [`ParentOptions::tautomer`] is off.
+fn settled(canonizer: &mut Canonizer, molecule: &MolecularGraph, tautomer: bool) -> MolecularGraph {
+    if tautomer {
+        canonical_tautomer(canonizer, molecule)
+    } else {
+        canonizer.canonize(molecule)
+    }
+}
+
 /// How many times [`neutralized_once`] is applied in search of a structure
 /// it leaves alone. Two is usual: one to neutralize, one to confirm.
 const ROUNDS: usize = 8;
@@ -475,8 +494,12 @@ const ROUNDS: usize = 8;
 /// and the structure it settles on is the answer. Should it cycle instead, the
 /// member of the cycle with the least canonical SMILES stands for it, which
 /// the cycle reaches from any of its members.
-fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> MolecularGraph {
-    let (mut current, mut moved) = neutralized_once(canonizer, molecule);
+fn neutralized(
+    canonizer: &mut Canonizer,
+    molecule: &MolecularGraph,
+    tautomer: bool,
+) -> MolecularGraph {
+    let (mut current, mut moved) = neutralized_once(canonizer, molecule, tautomer);
     let mut seen: Vec<(String, MolecularGraph)> = Vec::new();
     while moved && seen.len() < ROUNDS {
         let written = current.to_smiles();
@@ -488,7 +511,7 @@ fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> Molecula
                 .expect("a cycle has a member");
         }
         seen.push((written, current.clone()));
-        (current, moved) = neutralized_once(canonizer, &current);
+        (current, moved) = neutralized_once(canonizer, &current, tautomer);
     }
     current
 }
@@ -513,8 +536,9 @@ fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> Molecula
 fn neutralized_once(
     canonizer: &mut Canonizer,
     molecule: &MolecularGraph,
+    tautomer: bool,
 ) -> (MolecularGraph, bool) {
-    let mut start = canonical_tautomer(canonizer, molecule);
+    let mut start = settled(canonizer, molecule, tautomer);
     if charged_atoms(&start) == 0 {
         return (start, false);
     }
@@ -524,14 +548,17 @@ fn neutralized_once(
     // weighed: choline drawn as `C[N+](C)(C)CC[O-]` is choline.
     if protonate_non_acid_anions(&mut start) {
         moved = true;
-        start = canonical_tautomer(canonizer, &start);
+        start = settled(canonizer, &start, tautomer);
     }
     let mut form = start.clone();
     // Every round removes a charge, so there are at most as many as charges.
     for _ in 0..=charged_atoms(&form) {
         if remove_removable_charges(&mut form) {
-            form = canonical_tautomer(canonizer, &form);
-        } else if let Some(released) = released_through_the_pool(canonizer, &form) {
+            form = settled(canonizer, &form, tautomer);
+        } else if let Some(released) = tautomer
+            .then(|| released_through_the_pool(canonizer, &form))
+            .flatten()
+        {
             form = released;
         } else {
             break;
@@ -542,7 +569,7 @@ fn neutralized_once(
     let result = if balance_fixed_charges(&mut balanced) {
         moved = true;
         let balanced = canonizer.canonize(&balanced);
-        let rewritten = canonical_tautomer(canonizer, &balanced);
+        let rewritten = settled(canonizer, &balanced, tautomer);
         if charge_score(&rewritten) < charge_score(&balanced) {
             rewritten
         } else {
@@ -999,7 +1026,7 @@ fn counterion_keys() -> &'static FxHashSet<String> {
             .map(|smiles| {
                 let molecule = MolecularGraph::from_smiles_single(smiles)
                     .expect("every counterion in the table parses");
-                let parent = neutralized(&mut canonizer, &molecule);
+                let parent = neutralized(&mut canonizer, &molecule, true);
                 lookup_key(&mut canonizer, &parent)
             })
             .collect()
@@ -1020,7 +1047,11 @@ fn lookup_key(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> String {
 
 /// Writes repeated components once and drops counterions; see the module
 /// documentation for the rules.
-fn strip_salts(canonizer: &mut Canonizer, components: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
+fn strip_salts(
+    canonizer: &mut Canonizer,
+    components: Vec<MolecularGraph>,
+    tautomer: bool,
+) -> Vec<MolecularGraph> {
     let mut seen = FxHashSet::default();
     let components: Vec<MolecularGraph> = components
         .into_iter()
@@ -1032,7 +1063,15 @@ fn strip_salts(canonizer: &mut Canonizer, components: Vec<MolecularGraph>) -> Ve
     let table = counterion_keys();
     let (counterions, kept): (Vec<MolecularGraph>, Vec<MolecularGraph>) =
         components.into_iter().partition(|component| {
-            !has_carbon(component) || table.contains(&lookup_key(canonizer, component))
+            // The table holds canonical tautomers, so a component kept as
+            // drawn is looked up as its tautomer.
+            !has_carbon(component)
+                || if tautomer {
+                    table.contains(&lookup_key(canonizer, component))
+                } else {
+                    let looked_up = canonical_tautomer(canonizer, component);
+                    table.contains(&lookup_key(canonizer, &looked_up))
+                }
         });
     if !kept.is_empty() {
         return kept;

@@ -216,6 +216,9 @@ pub struct Canonizer {
     scratch: CanonizationScratch,
     automorphisms: Vec<Vec<usize>>,
     graph_automorphisms: Vec<Vec<usize>>,
+    /// Whether the passes colour atoms by their atom class; set only for the
+    /// duration of [`Canonizer::canonize_with_atom_classes`].
+    colour_by_atom_class: bool,
 }
 
 impl Canonizer {
@@ -230,6 +233,58 @@ impl Canonizer {
             .aromatizer
             .aromatize(&mut molecule, default_aromaticity_model(), None, false);
         self.canonize_perceived(molecule)
+    }
+
+    /// [`Canonizer::canonize`] for a molecule whose atom classes are part of
+    /// what it says, such as an atom-mapped reaction participant.
+    ///
+    /// The ordinary canonical form ignores atom classes, so atoms the graph
+    /// cannot tell apart, the two methyls of `[CH3:1]C([CH3:2])O`, keep
+    /// whatever order the input gave their classes. Here a further pass on the
+    /// canonical form colours each heavy atom by its class, which settles that
+    /// order, and [`ToSMILES::to_smiles_with_atom_classes`] then writes the
+    /// same string for every writing of the mapped molecule. The atom order is
+    /// canonical for the molecule with its classes; without classes, or
+    /// without symmetry, it is the order of [`Canonizer::canonize`]. Classes
+    /// on hydrogens take no part.
+    ///
+    /// ```
+    /// use oxidane::graph_algorithms::mol_canonization::Canonizer;
+    /// use oxidane::prelude::*;
+    ///
+    /// let mut canonizer = Canonizer::new();
+    /// let mut write = |smiles| {
+    ///     let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+    ///     canonizer.canonize_with_atom_classes(&molecule).to_smiles_with_atom_classes()
+    /// };
+    /// assert_eq!(write("[CH3:1]C([CH3:2])O"), write("[CH3:2]C([CH3:1])O"));
+    /// ```
+    pub fn canonize_with_atom_classes<T: Molecule + Clone + ToSMILES>(&mut self, mol: &T) -> T {
+        let mut molecule = self.canonize(mol);
+        let classed = molecule.atom_classes().as_ref().is_some_and(|classes| {
+            classes
+                .iter()
+                .zip(molecule.atomic_numbers())
+                .any(|(&class, &atomic_number)| class > 0 && atomic_number != 1)
+        });
+        if self.automorphisms.is_empty() || !classed {
+            return molecule;
+        }
+        let (indices, labels) = prepare_and_sort_indices_and_labels(&molecule, &[], true);
+        self.automorphisms.clear();
+        let _ = run_canonization(
+            &mut molecule,
+            &indices,
+            &labels,
+            &mut self.scratch,
+            Some(&mut self.automorphisms),
+            true,
+        );
+        self.graph_automorphisms.clone_from(&self.automorphisms);
+        self.colour_by_atom_class = true;
+        self.split_orbits_by_stereo(&mut molecule);
+        self.colour_by_atom_class = false;
+        molecule
     }
 
     /// Perceive a candidate for aromatic scoring. Only ambiguous perception
@@ -348,7 +403,7 @@ impl Canonizer {
         if components.len() > 1 {
             return self.canonize_each_component(molecule, &components);
         }
-        let (indices, labels) = prepare_and_sort_indices_and_labels(&molecule, &[]);
+        let (indices, labels) = prepare_and_sort_indices_and_labels(&molecule, &[], false);
         self.automorphisms.clear();
         let _ = run_canonization(
             &mut molecule,
@@ -562,7 +617,8 @@ impl Canonizer {
             if !splits_an_orbit(&parities, &orbit_of) {
                 return;
             }
-            let (indices, labels) = prepare_and_sort_indices_and_labels(molecule, &parities);
+            let (indices, labels) =
+                prepare_and_sort_indices_and_labels(molecule, &parities, self.colour_by_atom_class);
             // The pass is about to renumber the atoms twice -- once by
             // `indices`, once by the labelling nauty returns -- and the graph's
             // own symmetries are written in the numbering it starts from, so
@@ -760,6 +816,12 @@ pub(crate) fn with_canonizer<R>(f: impl FnOnce(&mut Canonizer) -> R) -> R {
 /// ```
 pub fn canonize_mol<T: Molecule + Clone + ToSMILES>(mol: &T) -> T {
     with_canonizer(|canonizer| canonizer.canonize(mol))
+}
+
+/// [`canonize_mol`] with the atom classes counted; see
+/// [`Canonizer::canonize_with_atom_classes`].
+pub fn canonize_mol_with_atom_classes<T: Molecule + Clone + ToSMILES>(mol: &T) -> T {
+    with_canonizer(|canonizer| canonizer.canonize_with_atom_classes(mol))
 }
 
 /// [`canonize_mol`] for a molecule whose aromaticity has already been
@@ -1693,12 +1755,24 @@ fn extend_permutation_over_hydrogens<T: Molecule>(
 fn prepare_and_sort_indices_and_labels<T: Molecule>(
     mol: &T,
     stereo_parities: &[u8],
+    atom_classes: bool,
 ) -> (Vec<usize>, Vec<AtomInvariant>) {
     let mut labels = (0..mol.len())
         .map(|atom_index| mol.get_atom_invariant(atom_index))
         .collect::<Vec<_>>();
     for (label, &parity) in labels.iter_mut().zip(stereo_parities) {
         label.set_stereo_parity(parity);
+    }
+    if atom_classes && let Some(classes) = mol.atom_classes() {
+        // Colours are ranked highest first, so a class is stored reversed:
+        // among atoms the graph cannot tell apart the lower class is written
+        // first, `OC([CH3:1])[CH3:2]`. No class stays zero.
+        for (label, &class) in labels.iter_mut().zip(classes) {
+            if class > 0 {
+                let class = u32::try_from(class).unwrap_or(u32::MAX - 1);
+                label.set_atom_class(u32::MAX - class);
+            }
+        }
     }
     let labels = labels;
     let indices = (0..mol.len()).collect::<Vec<usize>>();

@@ -590,3 +590,68 @@ fn full_sweep_regressions_are_fixed_points() {
         assert_eq!(parent(&tautomer), once, "{smiles}");
     }
 }
+
+fn as_drawn(smiles: &str) -> String {
+    let options = ParentOptions {
+        tautomer: false,
+        ..ParentOptions::default()
+    };
+    parent_smiles(smiles, &options).expect("the SMILES parses")
+}
+
+/// Without the tautomer step the parent keeps the tautomer it was drawn as.
+#[test]
+fn without_the_tautomer_the_drawn_tautomer_stays() {
+    assert_eq!(as_drawn("Oc1ccccn1"), canonical("Oc1ccccn1"));
+    assert_eq!(as_drawn("O=c1cccc[nH]1"), canonical("O=c1cccc[nH]1"));
+    assert_ne!(as_drawn("Oc1ccccn1"), as_drawn("O=c1cccc[nH]1"));
+    assert_eq!(parent("Oc1ccccn1"), parent("O=c1cccc[nH]1"));
+}
+
+/// Charges, salts and metals are handled as with the tautomer step.
+#[test]
+fn without_the_tautomer_charges_and_salts_still_go() {
+    assert_eq!(as_drawn("CC[NH3+].[Cl-]"), canonical("CCN"));
+    assert_eq!(as_drawn("CC(=O)O[Na]"), canonical("CC(=O)O"));
+    assert_eq!(as_drawn("CC(=O)[O-].[Na+]"), canonical("CC(=O)O"));
+    assert_eq!(as_drawn("[NH3+]CC([O-])=O"), canonical("NCC(=O)O"));
+    assert_eq!(
+        as_drawn("C[N+](C)(C)CC(=O)O"),
+        canonical("C[N+](C)(C)CC(=O)[O-]")
+    );
+    assert_eq!(as_drawn("C[N+](C)(C)CCO"), canonical("C[N+](C)(C)CCO"));
+    assert_eq!(
+        as_drawn("CC(C)NCC(O)COc1cccc2ccccc12.Cl"),
+        canonical("CC(C)NCC(O)COc1cccc2ccccc12")
+    );
+}
+
+/// For a structure with no tautomers the option changes nothing.
+#[test]
+fn without_the_tautomer_a_fixed_structure_has_the_same_parent() {
+    for smiles in [
+        "CCO",
+        "CC[NH3+].[Cl-]",
+        "C[N+](C)(C)CC(=O)[O-]",
+        "c1ccccc1C(=O)[O-].[K+]",
+        "C[C@H](N)C(=O)O",
+    ] {
+        assert_eq!(as_drawn(smiles), parent(smiles), "{smiles}");
+    }
+}
+
+/// A parent is its own parent, with the tautomer step or without it.
+#[test]
+fn without_the_tautomer_the_parent_is_a_fixed_point() {
+    for smiles in [
+        "Oc1ccccn1",
+        "CC(=O)[O-].[Na+]",
+        "[NH3+]CC([O-])=O",
+        "C[N+](C)(C)CC(=O)O",
+        "OC(=O)C=CC(=O)O.CN1CCCC1",
+        "C[S+](C)[O-]",
+    ] {
+        let once = as_drawn(smiles);
+        assert_eq!(as_drawn(&once), once, "{smiles}");
+    }
+}

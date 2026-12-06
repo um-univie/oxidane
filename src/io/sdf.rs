@@ -496,6 +496,21 @@ impl Molecule3D {
                 // mass number, and a `Some` here would make every atom of every
                 // SDF claim to carry isotope information.
                 isotopes: isotopes.iter().any(|&i| i != 0).then_some(isotopes),
+                // The atom-atom mapping column of the atom block, which
+                // reaction databases fill with the atom map; zero is no map.
+                atom_classes: entry
+                    .mol_file
+                    .atoms
+                    .iter()
+                    .any(|atom| atom.atom_atom_mapping_number.is_some_and(|map| map > 0))
+                    .then(|| {
+                        entry
+                            .mol_file
+                            .atoms
+                            .iter()
+                            .map(|atom| atom.atom_atom_mapping_number.unwrap_or(0))
+                            .collect()
+                    }),
                 ..Default::default()
             };
 

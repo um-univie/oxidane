@@ -52,9 +52,21 @@ pub struct AtomInvariant {
     /// electron came out on was then decided by the input's atom order rather
     /// than by the molecule.
     radical_state: u8,
+    /// The atom's class, as in `[CH3:1]`, where the caller asks for classes to
+    /// count; zero otherwise. Classes are no part of the molecule, so the
+    /// ordinary canonical form ignores them. An atom-mapped writing still
+    /// needs them to decide between atoms the graph alone cannot tell apart,
+    /// the two methyls of `[CH3:1]C([CH3:2])O`. Last, so a zero here leaves
+    /// every ordering the other fields make unchanged.
+    atom_class: u32,
 }
 
 impl AtomInvariant {
+    /// Records the atom's class for a pass that is to tell classes apart.
+    pub(crate) fn set_atom_class(&mut self, class: u32) {
+        self.atom_class = class;
+    }
+
     /// Records the orbit-relative tag of a stereocentre for a further pass.
     pub(crate) fn set_stereo_parity(&mut self, parity: u8) {
         self.stereo_parity = parity;
@@ -83,6 +95,7 @@ impl AtomInvariant {
             heavy_atom_bond_count,
             hydrogen_isotopes,
             radical_state,
+            atom_class: 0,
         }
     }
 }

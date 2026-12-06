@@ -7,7 +7,8 @@ mod inspection;
 
 use oxidane::atom::Atom;
 use oxidane::graph_algorithms::mol_canonization::{
-    canonicalize_and_sort_smiles, canonize_mol, canonize_mol_inplace,
+    canonicalize_and_sort_smiles, canonize_mol, canonize_mol_inplace, canonize_mol_perceived,
+    canonize_mol_with_atom_classes,
 };
 use oxidane::io::{
     CxSMARTSPattern, MOLParseError, SDFParseError, SMILESParseError, SMILESParser,
@@ -362,6 +363,38 @@ impl PyMolecule {
         if parts.is_empty() { return Err(PyValueError::new_err("InChI must contain a molecule")); }
         Ok(Self { inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()) })
     }
+    /// Read a V2000 MOL block, as a string. Hydrogens the block leaves
+    /// implicit are added, stereochemistry is read from the wedges and the
+    /// coordinates, and aromaticity is perceived. The atom-atom mapping column
+    /// becomes the atom classes; see :meth:`atom_classes`.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> block = (
+    /// ...     "ethanol\n\n\n"
+    /// ...     "  3  2  0  0  0  0  0  0  0  0999 V2000\n"
+    /// ...     "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  1  0  0\n"
+    /// ...     "    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  2  0  0\n"
+    /// ...     "    2.5981    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  3  0  0\n"
+    /// ...     "  1  2  1  0\n"
+    /// ...     "  2  3  1  0\n"
+    /// ...     "M  END\n"
+    /// ... )
+    /// >>> mol = ox.Molecule.from_molblock(block)
+    /// >>> mol.to_canonical_smiles(), mol.atom_classes()[:3]
+    /// ('OCC', [1, 2, 3])
+    #[staticmethod]
+    fn from_molblock(molblock: &str) -> PyResult<Self> {
+        let entries = oxidane::io::parse_sdf_file(std::io::Cursor::new(molblock.as_bytes()))
+            .map_err(value_error)?;
+        if entries.len() != 1 {
+            return Err(PyValueError::new_err(format!(
+                "expected one MOL block, found {}",
+                entries.len()
+            )));
+        }
+        let mut molecules = Molecule3D::from_sdf_entries(entries).map_err(value_error)?;
+        Ok(Self { inner: molecules.remove(0).to_graph() })
+    }
     /// Whether each atom is an ordinary terminal hydrogen that the SMILES writer
     /// folds into its parent's label.
     ///
@@ -701,13 +734,72 @@ impl PyMolecule {
         })
     }
     /// SMILES in this molecule's atom order, not canonical; use
-    /// :meth:`to_canonical_smiles` to compare molecules.
+    /// :meth:`to_canonical_smiles` to compare molecules. ``atom_classes=True``
+    /// writes each atom's class, the atom map of a reaction, as in ``[CH3:1]``.
     ///
     /// >>> import oxidane as ox
     /// >>> ox.Molecule("C(O)C").to_smiles()
     /// 'C(O)C'
-    fn to_smiles(&self) -> String {
-        self.inner.to_smiles()
+    /// >>> ox.Molecule("[CH3:1][OH:2]").to_smiles(atom_classes=True)
+    /// '[CH3:1][OH:2]'
+    #[pyo3(signature = (*, atom_classes=false))]
+    fn to_smiles(&self, atom_classes: bool) -> String {
+        if atom_classes {
+            self.inner.to_smiles_with_atom_classes()
+        } else {
+            self.inner.to_smiles()
+        }
+    }
+    /// Each atom's class, the number after the colon in ``[CH3:1]`` that
+    /// reaction databases use as the atom map; ``None`` for an atom without
+    /// one. Classes are no part of the molecule: :meth:`to_canonical_smiles`
+    /// and every comparison ignore them unless asked.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("[CH3:1]O").atom_classes()[:2]
+    /// [1, None]
+    fn atom_classes(&self) -> Vec<Option<usize>> {
+        let classes = self.inner.atom_classes().as_ref();
+        (0..self.inner.number_of_atoms())
+            .map(|atom| {
+                classes
+                    .and_then(|classes| classes.get(atom).copied())
+                    .filter(|&class| class > 0)
+            })
+            .collect()
+    }
+    /// A copy with the given atom classes, in atom order. A shorter list sets
+    /// the first atoms and clears the rest; ``None`` or ``0`` clears an atom's
+    /// class.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CO").with_atom_classes([3, 4]).to_smiles(atom_classes=True)
+    /// '[CH3:3][OH:4]'
+    fn with_atom_classes(&self, classes: Vec<Option<usize>>) -> PyResult<Self> {
+        let count = self.inner.number_of_atoms();
+        if classes.len() > count {
+            return Err(PyValueError::new_err(format!(
+                "{} atom classes for a molecule of {count} atoms",
+                classes.len()
+            )));
+        }
+        let mut inner = self.inner.clone();
+        let mut all = vec![0usize; count];
+        for (slot, class) in all.iter_mut().zip(classes) {
+            *slot = class.unwrap_or(0);
+        }
+        *inner.atom_classes_mut() = all.iter().any(|&class| class > 0).then_some(all);
+        Ok(Self { inner })
+    }
+    /// A copy with every isotope label removed.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("[13CH3][2H]").without_isotopes().to_canonical_smiles()
+    /// 'C'
+    fn without_isotopes(&self) -> Self {
+        let mut inner = self.inner.clone();
+        *inner.isotopes_mut() = None;
+        Self { inner }
     }
     /// A readable SMARTS query over the heavy atoms, written as
     /// :func:`find_common_core` writes a core, and the molecule atom behind each
@@ -796,11 +888,77 @@ impl PyMolecule {
     /// This molecule's canonical SMILES; the same string :func:`canonical_smiles`
     /// gives for its SMILES.
     ///
+    /// ``atom_classes=True`` writes the atom classes too, the atom map of a
+    /// reaction participant. The string is then canonical for the mapped
+    /// molecule: atoms the graph cannot tell apart, such as the two methyls of
+    /// ``[CH3:1]C([CH3:2])O``, are placed by their classes, so every writing
+    /// of one mapped molecule gives one string. Without classes it is the
+    /// plain canonical SMILES.
+    ///
     /// >>> import oxidane as ox
     /// >>> ox.Molecule("C(O)C").to_canonical_smiles()
     /// 'OCC'
-    fn to_canonical_smiles(&self) -> PyResult<String> {
-        canonicalize_and_sort_smiles(&self.inner.to_smiles(), true).map_err(value_error)
+    /// >>> ox.Molecule("[CH3:2]C([CH3:1])O").to_canonical_smiles(atom_classes=True)
+    /// 'OC([CH3:1])[CH3:2]'
+    #[pyo3(signature = (*, atom_classes=false))]
+    fn to_canonical_smiles(&self, atom_classes: bool) -> PyResult<String> {
+        if !atom_classes {
+            return canonicalize_and_sort_smiles(&self.inner.to_smiles(), true)
+                .map_err(value_error);
+        }
+        let parts = MolecularGraph::from_smiles(&self.inner.to_smiles_with_atom_classes())
+            .map_err(value_error)?;
+        let mut written: Vec<String> = parts
+            .iter()
+            .map(|part| canonize_mol_with_atom_classes(part).to_smiles_with_atom_classes())
+            .collect();
+        written.sort();
+        Ok(written.join("."))
+    }
+    /// The atoms in the order :meth:`to_canonical_smiles` writes them, as this
+    /// molecule's atom indices. Hydrogens folded into an ``H`` count are not
+    /// written and not listed.
+    ///
+    /// Position *i* of the list is the *i*-th atom of the canonical SMILES, so
+    /// data held per atom, such as an atom map or a spectrum assignment, can be
+    /// carried into the canonical order.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> mol = ox.Molecule("C(O)C")
+    /// >>> mol.to_canonical_smiles(), mol.canonical_smiles_atom_order()
+    /// ('OCC', [1, 0, 2])
+    fn canonical_smiles_atom_order(&self) -> PyResult<Vec<usize>> {
+        let count = self.inner.number_of_atoms();
+        let mut tagged = self.inner.clone();
+        *tagged.atom_classes_mut() = Some((1..=count).collect());
+        // The same route as `to_canonical_smiles`: written, read back, each
+        // component canonized, the components sorted by their plain SMILES.
+        // The classes ride along with their atoms and only label the result.
+        let parts = MolecularGraph::from_smiles(&tagged.to_smiles_with_atom_classes())
+            .map_err(value_error)?;
+        let mut components: Vec<(String, MolecularGraph)> = parts
+            .into_iter()
+            .map(|part| {
+                let canonical = canonize_mol_perceived(&part);
+                (canonical.to_smiles(), canonical)
+            })
+            .collect();
+        components.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut order = Vec::new();
+        for (_, component) in &components {
+            let written = component.to_smiles_with_atom_classes();
+            // Every atom with a class is bracketed and its class is the last
+            // thing in the bracket. A ':' outside brackets is an aromatic bond.
+            for bracket in written.split('[').skip(1) {
+                let inside = bracket.split(']').next().unwrap_or("");
+                if let Some((_, class)) = inside.rsplit_once(':')
+                    && let Ok(class) = class.parse::<usize>()
+                {
+                    order.push(class - 1);
+                }
+            }
+        }
+        Ok(order)
     }
     /// This molecule's tautomer key; the same string :func:`tautomer_key` gives
     /// for its SMILES, with the same options.
@@ -1218,7 +1376,7 @@ impl PyMolecule {
         self.inner.fraction_saturated_carbons()
     }
     fn __repr__(&self) -> String {
-        format!("Molecule({:?})", self.to_smiles())
+        format!("Molecule({:?})", self.inner.to_smiles())
     }
     /// Called only for names the class lacks: an AttributeError that names
     /// the oxidane spelling of an RDKit method, or the closest method.
@@ -2025,6 +2183,8 @@ fn canonical_tautomer(
 /// protons move until the net charge is as close to zero as the fixed charges
 /// allow (``neutralize``), and known counterions are dropped
 /// (``strip_salts``). Two unrelated organic components are both kept.
+/// ``tautomer=False`` keeps each component in the tautomer it was drawn as,
+/// for a database that standardizes charges and tautomers as separate steps.
 /// Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
 /// :func:`canonical_smiles`.
 ///
@@ -2033,8 +2193,10 @@ fn canonical_tautomer(
 /// 'OC(COc1cccc2ccccc12)CNC(C)C'
 /// >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
 /// ['OC(=O)C', 'NCC']
+/// >>> ox.parent_compound("Oc1ccccn1.Cl", tautomer=False)
+/// 'Oc1ncccc1'
 #[pyfunction]
-#[pyo3(signature = (smiles, *, disconnect_metals=true, neutralize=true, strip_salts=true, threads=None, errors="keep", check_valence=false))]
+#[pyo3(signature = (smiles, *, disconnect_metals=true, neutralize=true, strip_salts=true, tautomer=true, threads=None, errors="keep", check_valence=false))]
 #[allow(clippy::too_many_arguments)]
 fn parent_compound(
     py: Python<'_>,
@@ -2042,6 +2204,7 @@ fn parent_compound(
     disconnect_metals: bool,
     neutralize: bool,
     strip_salts: bool,
+    tautomer: bool,
     threads: Option<usize>,
     errors: &str,
     check_valence: bool,
@@ -2050,6 +2213,7 @@ fn parent_compound(
     options.disconnect_metals = disconnect_metals;
     options.neutralize = neutralize;
     options.strip_salts = strip_salts;
+    options.tautomer = tautomer;
     map_smiles(py, smiles, threads, errors, check_valence, |smiles| {
         parent_smiles(smiles, &options)
     })

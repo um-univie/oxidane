@@ -1868,6 +1868,117 @@ fn settle_ring_labels(
 
 pub trait ToSMILES: Molecule {
     fn to_smiles(&self) -> String {
+        self.write_smiles(false)
+    }
+
+    /// Like [`ToSMILES::to_smiles`], with each atom's class written after a
+    /// colon, as in `[CH3:1]`. Reaction databases use these numbers for the
+    /// atom-to-atom map. An atom with a class is always written in brackets,
+    /// and a class of zero counts as none. A plain hydrogen that folds into
+    /// its neighbour's `H` count has no place for its class, which is lost.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// let mapped = MolecularGraph::from_smiles_single("[CH3:2][OH:1]").unwrap();
+    /// assert_eq!(mapped.to_smiles_with_atom_classes(), "[CH3:2][OH:1]");
+    /// assert_eq!(mapped.to_smiles(), "CO");
+    /// ```
+    fn to_smiles_with_atom_classes(&self) -> String {
+        self.write_smiles(true)
+    }
+
+    fn to_smiles_with_implicit_hydrogens(&self) -> String {
+        if self.atomic_numbers().is_empty() {
+            return String::new();
+        }
+        let mut smiles = String::new();
+        let components = self.get_components();
+
+        for component in components {
+            let rings = &mut Vec::new();
+            let mut visited = vec![false; self.atomic_numbers().len()];
+            // Track traversal order of atoms
+            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
+
+            let root_index = component
+                .iter()
+                .find(|&&x| self.atomic_numbers()[x] != 1)
+                .unwrap_or(&component[0]);
+
+            let tree = self.build_smiles_tree(
+                *root_index,
+                BondOrder::Single,
+                None,
+                &mut visited,
+                rings,
+                &mut traversal_order,
+            );
+            let root = tree.root();
+
+            // Sort rings based on when their first atom was encountered in traversal
+            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
+                IntMap::default();
+            let mut ring_number = 1;
+
+            // Process rings in order of first appearance in traversal, and an
+            // atom opening several of them in the order its partners are
+            // reached -- see the canonical writer above.
+            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
+            for (place, &atom_index) in traversal_order.iter().enumerate() {
+                if atom_index < position.len() {
+                    position[atom_index] = place;
+                }
+            }
+            for &atom_idx in &traversal_order {
+                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
+                    .iter()
+                    .filter(|(start, _, _)| *start == atom_idx)
+                    .collect();
+                opening
+                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
+                for (start, end, bond_order) in opening {
+                    ring_closures
+                        .entry(*start)
+                        .or_default()
+                        .push((*end, ring_number, *bond_order));
+                    ring_closures
+                        .entry(*end)
+                        .or_default()
+                        .push((*start, ring_number, *bond_order));
+                    ring_number += 1;
+                }
+            }
+
+            // The digits an atom carries are written in ascending order, and
+            // they are the numbers the string will actually show -- see
+            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
+            // lists, so the neighbour ordering a tag is written against moves
+            // with the digits and the stereochemistry says what it always said.
+            settle_ring_labels(root, self.atomic_numbers().len(), &mut ring_closures);
+
+            if !smiles.is_empty() {
+                smiles.push('.');
+            }
+
+            let directional_marks = self.directional_bond_marks(root);
+            let allene_orders = self.allene_emission_orders(root, &ring_closures);
+            self.construct_smiles(
+                &mut smiles,
+                root,
+                &ring_closures,
+                &directional_marks,
+                &allene_orders,
+                false,
+            )
+        }
+        relabel_smiles_numbers(&smiles)
+    }
+}
+
+/// The helpers behind [`ToSMILES`], kept out of the public API.
+pub(crate) trait SmilesInternals: ToSMILES {
+    /// The SMILES writer, with atom classes written or not.
+    fn write_smiles(&self, atom_classes: bool) -> String {
         if self.atomic_numbers().is_empty() {
             return String::new();
         }
@@ -2035,100 +2146,12 @@ pub trait ToSMILES: Molecule {
                 &ring_closures,
                 &directional_marks,
                 &allene_orders,
+                atom_classes,
             )
         }
         relabel_smiles_numbers(&smiles)
     }
 
-    fn to_smiles_with_implicit_hydrogens(&self) -> String {
-        if self.atomic_numbers().is_empty() {
-            return String::new();
-        }
-        let mut smiles = String::new();
-        let components = self.get_components();
-
-        for component in components {
-            let rings = &mut Vec::new();
-            let mut visited = vec![false; self.atomic_numbers().len()];
-            // Track traversal order of atoms
-            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
-
-            let root_index = component
-                .iter()
-                .find(|&&x| self.atomic_numbers()[x] != 1)
-                .unwrap_or(&component[0]);
-
-            let tree = self.build_smiles_tree(
-                *root_index,
-                BondOrder::Single,
-                None,
-                &mut visited,
-                rings,
-                &mut traversal_order,
-            );
-            let root = tree.root();
-
-            // Sort rings based on when their first atom was encountered in traversal
-            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
-                IntMap::default();
-            let mut ring_number = 1;
-
-            // Process rings in order of first appearance in traversal, and an
-            // atom opening several of them in the order its partners are
-            // reached -- see the canonical writer above.
-            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
-            for (place, &atom_index) in traversal_order.iter().enumerate() {
-                if atom_index < position.len() {
-                    position[atom_index] = place;
-                }
-            }
-            for &atom_idx in &traversal_order {
-                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
-                    .iter()
-                    .filter(|(start, _, _)| *start == atom_idx)
-                    .collect();
-                opening
-                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
-                for (start, end, bond_order) in opening {
-                    ring_closures
-                        .entry(*start)
-                        .or_default()
-                        .push((*end, ring_number, *bond_order));
-                    ring_closures
-                        .entry(*end)
-                        .or_default()
-                        .push((*start, ring_number, *bond_order));
-                    ring_number += 1;
-                }
-            }
-
-            // The digits an atom carries are written in ascending order, and
-            // they are the numbers the string will actually show -- see
-            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
-            // lists, so the neighbour ordering a tag is written against moves
-            // with the digits and the stereochemistry says what it always said.
-            settle_ring_labels(root, self.atomic_numbers().len(), &mut ring_closures);
-
-            if !smiles.is_empty() {
-                smiles.push('.');
-            }
-
-            let directional_marks = self.directional_bond_marks(root);
-            let allene_orders = self.allene_emission_orders(root, &ring_closures);
-            self.construct_smiles(
-                &mut smiles,
-                root,
-                &ring_closures,
-                &directional_marks,
-                &allene_orders,
-            )
-        }
-        relabel_smiles_numbers(&smiles)
-    }
-}
-
-/// The helpers behind [`ToSMILES`], kept out of the public API.
-pub(crate) trait SmilesInternals: ToSMILES {
     /// Directional marks chosen by the SMILES writer, oriented from the lower
     /// graph index to the higher one, independent of its traversal order.
     fn stereo_bond_directions(&self) -> std::collections::BTreeMap<(usize, usize), bool> {
@@ -2791,6 +2814,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
         ring_closures: &IntMap<usize, Vec<(usize, usize, BondOrder)>>,
         directional_marks: &DirectionalMarks,
         allene_orders: &IntMap<usize, Vec<usize>>,
+        atom_classes: bool,
     ) {
         enum Step<'a> {
             Atom(Node<'a>),
@@ -2811,6 +2835,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 ring_closures,
                 directional_marks,
                 allene_orders,
+                atom_classes,
             ) {
                 continue;
             }
@@ -2835,6 +2860,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
         ring_closures: &IntMap<usize, Vec<(usize, usize, BondOrder)>>,
         directional_marks: &DirectionalMarks,
         allene_orders: &IntMap<usize, Vec<usize>>,
+        atom_classes: bool,
     ) -> bool {
         let is_current_bond_aromatic = node.bond_type() == BondOrder::Aromatic;
 
@@ -3012,8 +3038,17 @@ pub(crate) trait SmilesInternals: ToSMILES {
             ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
         );
         let is_chiral = self.is_atom_chiral(node.index()) && !is_cis_trans_class;
+        let atom_class = if atom_classes {
+            self.atom_classes()
+                .as_ref()
+                .and_then(|classes| classes.get(node.index()).copied())
+                .filter(|&class| class > 0)
+        } else {
+            None
+        };
         let needs_brackets = is_labelled
             || is_radical
+            || atom_class.is_some()
             || !(!is_charged && is_organic_subset && has_standard_hydrogens)
             || (has_negative_degree);
         if needs_brackets || is_chiral {
@@ -3109,6 +3144,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 ..=-2 => {
                     let _ = write!(smiles, "-{}", charge.abs());
                 }
+            }
+            if let Some(class) = atom_class {
+                let _ = write!(smiles, ":{class}");
             }
             smiles.push(']');
         } else {

@@ -624,7 +624,7 @@ fn neutralized_once(
     let mut form = start.clone();
     // Every round removes a charge, so there are at most as many as charges.
     for _ in 0..=charged_atoms(&form) {
-        if remove_removable_charges(&mut form) {
+        if remove_removable_charges(canonizer, &mut form) {
             form = settled(canonizer, &form, tautomer);
         } else if let Some(released) = tautomer
             .then(|| released_through_the_pool(canonizer, &form))
@@ -752,6 +752,34 @@ fn released_through_the_pool(
     })
 }
 
+/// The aromatic bonds between atoms with no double bond out of their ring
+/// system: a benzene ring's six, and none of an o-quinoid ring's bonds to the
+/// atoms that hold the exocyclic double bonds. Each bond counted once.
+fn benzenoid_bonds(molecule: &MolecularGraph) -> usize {
+    let exocyclic = |atom: usize| {
+        molecule
+            .get_atom_bonds(atom)
+            .unwrap_or_default()
+            .iter()
+            .any(|bond| bond.bond_order() == BondOrder::Double)
+    };
+    (0..molecule.atomic_numbers().len())
+        .filter(|&atom| !exocyclic(atom))
+        .flat_map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .filter(move |bond| {
+                    bond.bond_order() == BondOrder::Aromatic && bond.target() > atom
+                })
+                .map(|bond| bond.target())
+                .collect::<Vec<_>>()
+        })
+        .filter(|&other| !exocyclic(other))
+        .count()
+}
+
 fn aromatic_bonds(molecule: &MolecularGraph) -> usize {
     molecule
         .atom_bonds()
@@ -783,12 +811,24 @@ fn gives_proton_as_cation(atomic_number: u8) -> bool {
     matches!(atomic_number, 7 | 8 | 15 | 16 | 33 | 34 | 52)
 }
 
-/// Whether a singly charged anion takes a proton: one on N, O, S, Se or Te, or
-/// a bare halide. A carbanion's or a borate's charge stays.
+/// Whether a singly charged anion takes a proton: one on N, O, S, Se or Te, a
+/// bare halide, or a carbanion. A borate's charge stays: it holds no lone pair
+/// a proton could take.
+///
+/// A carbanion is the conjugate base of a carbon acid, and its parent is that
+/// acid, however weak: cyclopentadienide is cyclopentadiene, an enolate of
+/// acetylacetone is acetylacetone, cyanide is hydrogen cyanide. Two kinds
+/// keep their charge. One is written as half of a charge pair, carbon
+/// monoxide `[C-]#[O+]` or an isonitrile, and [`charge_pairs`] keeps it. The
+/// other is bonded to a metal, a σ-bonded alkyl or a ring that is a ligand:
+/// its electrons are the bond.
 fn takes_proton_as_anion(molecule: &MolecularGraph, atom: usize) -> bool {
     let element = molecule.atomic_numbers()[atom];
     matches!(element, 7 | 8 | 16 | 34 | 52)
         || (matches!(element, 9 | 17 | 35 | 53) && heavy_degree(molecule, atom) == 0)
+        || (element == 6
+            && !heavy_neighbours(molecule, atom)
+                .any(|other| crate::molecule::base::is_metal(molecule.atomic_numbers()[other])))
 }
 
 /// The charges that are how a group is written rather than ions: each
@@ -826,7 +866,7 @@ fn charge_pairs(molecule: &MolecularGraph) -> FxHashSet<usize> {
 /// which become the charge pair they are a protonated form of -- and puts one
 /// on every anion that takes one, leaving charge pairs alone. Returns whether
 /// anything changed.
-fn remove_removable_charges(molecule: &mut MolecularGraph) -> bool {
+fn remove_removable_charges(canonizer: &mut Canonizer, molecule: &mut MolecularGraph) -> bool {
     let paired = charge_pairs(molecule);
     let mut lose: Vec<usize> = Vec::new();
     let mut gain: Vec<usize> = Vec::new();
@@ -858,8 +898,79 @@ fn remove_removable_charges(molecule: &mut MolecularGraph) -> bool {
     if lose.is_empty() && gain.is_empty() {
         return false;
     }
+    // An aromatic carbanion is protonated on its own, one per round: where its
+    // proton goes is the molecule's choice, not the record's.
+    if let Some(position) = gain
+        .iter()
+        .position(|&atom| molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom))
+    {
+        let anion = gain.remove(position);
+        if let Some(protonated) = protonated_aromatic_carbanion(canonizer, molecule, anion) {
+            *molecule = protonated;
+            return true;
+        }
+        gain.retain(|&atom| !(molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom)));
+        if lose.is_empty() && gain.is_empty() {
+            return false;
+        }
+    }
     move_protons(molecule, &lose, &gain);
     true
+}
+
+/// An aromatic carbanion with a proton on the carbon that leaves the most
+/// aromatic bonds whose atoms hold no exocyclic double bond, ties broken by the
+/// least canonical SMILES.
+///
+/// Cyclopentadienide's charge is spread over its ring, and a record writes it
+/// on whichever carbon it likes. The proton goes on one carbon, which becomes
+/// sp3, and the ring a diene, so the carbon the record chose would otherwise
+/// pick the isomer. It is the molecule that chooses: every carbon of the π
+/// system that carries a hydrogen is tried. Indenide and fluorenide take the
+/// proton on the five-membered ring, which leaves the benzene rings whole.
+/// Isoindene's six-membered ring is perceived aromatic too, but two of its
+/// atoms hold their double bonds outside it: it is o-quinoid, some 20
+/// kcal/mol above indene, and its bonds to those atoms do not count.
+/// Between dienes that differ only in where the substituent sits, 1- and
+/// 2-substituted cyclopentadiene, there is no compound to prefer, since the two
+/// equilibrate by [1,5]-hydrogen shifts at room temperature; the least
+/// canonical SMILES stands for them. `None` if no carbon gives a structure
+/// with a Kekulé form.
+fn protonated_aromatic_carbanion(
+    canonizer: &mut Canonizer,
+    molecule: &MolecularGraph,
+    anion: usize,
+) -> Option<MolecularGraph> {
+    // The π system: aromatic atoms reached from the anion over aromatic bonds.
+    let mut system = vec![anion];
+    let mut next = 0;
+    while next < system.len() {
+        let atom = system[next];
+        next += 1;
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            if bond.bond_order() == BondOrder::Aromatic && !system.contains(&bond.target()) {
+                system.push(bond.target());
+            }
+        }
+    }
+    system
+        .into_iter()
+        .filter(|&site| {
+            molecule.atomic_numbers()[site] == 6
+                && (site == anion
+                    || (molecule.get_atom_charge(site) == 0 && !hydrogens_on(molecule, site).is_empty()))
+        })
+        .filter_map(|site| {
+            let mut candidate = molecule.clone();
+            *candidate.get_atom_charge_mut(anion) += 1;
+            *candidate.get_atom_charge_mut(site) -= 1;
+            candidate.localize_aromatic_bonds().ok()?;
+            move_protons(&mut candidate, &[], &[site]);
+            let candidate = canonizer.canonize(&candidate);
+            Some((usize::MAX - benzenoid_bonds(&candidate), candidate.to_smiles(), candidate))
+        })
+        .min_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)))
+        .map(|(_, _, candidate)| candidate)
 }
 
 /// Balances the charges no proton removes: a fixed cation by the strongest

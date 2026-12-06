@@ -797,3 +797,27 @@ fn a_salt_kept_whole_stays_a_salt() {
     assert_eq!(parent("C[NH3+].[Cl-]"), canonical("CN.Cl"));
     assert_eq!(parent("CC(=O)[O-].[Na+]"), canonical("CC(=O)[O-].[Na+]"));
 }
+
+/// A carbanion's parent is its carbon acid. Carbon monoxide and an
+/// isonitrile are charge pairs and keep their charges.
+#[test]
+fn a_carbanion_takes_its_proton() {
+    for (anion, acid) in [
+        ("c1cc[cH-]c1", "C1=CC=CC1"),
+        ("CC(=O)[CH-]C(C)=O", "CC(=O)CC(C)=O"),
+        ("[C-]#N", "C#N"),
+        ("[cH-]1c2ccccc2cc1", "C1=Cc2ccccc2C1"),
+    ] {
+        let parent = parent(anion);
+        assert_eq!(net_charge(&parent), 0, "{anion} -> {parent}");
+        assert_eq!(parent, self::parent(acid), "{anion}");
+    }
+    // The record's choice of carbon for the charge does not choose the diene.
+    assert_eq!(parent("ClCCN(CCCl)Cc1cc[cH-]c1"), parent("ClCCN(CCCl)Cc1[cH-]ccc1"));
+    assert_eq!(net_charge(&parent("ClCCN(CCCl)Cc1cc[cH-]c1")), 0);
+    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1[cH-]ccc1"));
+    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1cc[cH-]c1"));
+    for paired in ["[C-]#[O+]", "C[N+]#[C-]"] {
+        assert_eq!(parent(paired), canonical(paired), "{paired}");
+    }
+}

@@ -343,6 +343,17 @@ pub enum SDFParseError {
     IoError(std::io::Error),
 }
 
+impl std::fmt::Display for SDFParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MOLParseError(error) => write!(f, "{error}"),
+            Self::IoError(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SDFParseError {}
+
 /// The atomic number of a MOL block's atom symbol. The query and
 /// R-group symbols reaction and pathway databases use for an unspecified
 /// part of a structure -- `*`, `A`, `Q`, `R`, `R#` and numbered `R1`, `R2`

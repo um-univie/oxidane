@@ -132,22 +132,34 @@ mod property_block {
         assert_eq!(molecule.radical_states(), &[1]);
     }
 
-    /// `M  CHG` supersedes the atom block rather than adding to it.
+    /// `M  CHG` supersedes the atom block rather than adding to it, but it
+    /// may not contradict it.
     ///
     /// Files commonly write both, the atom block entries being there for
-    /// readers too old to know the property lines, and the two are allowed to
-    /// disagree — the property line is the one that counts. This one gives
-    /// atom 1 as +1 in the atom block and -1 in the property block.
+    /// readers too old to know the property lines. Where the atom block is
+    /// silent the property line counts; where it gives an atom a charge and
+    /// the property line another, the file says two things about one atom and
+    /// is refused. This one gives atom 1 as +1 in the atom block and -1 in the
+    /// property block.
     #[test]
     fn m_chg_supersedes_the_atom_block() {
         let molecule = parse(&sdf(
+            &[atom_line("N", 0, 0), atom_line("O", 0, 5)],
+            &["  1  2  1  0  0  0  0"],
+            &["M  CHG  2   1  -1   2  -1"],
+        ));
+        assert_eq!(molecule.charges(), &[-1, -1]);
+        let contradiction = sdf(
             &[atom_line("N", 0, 3), atom_line("O", 0, 5)],
             &["  1  2  1  0  0  0  0"],
             &["M  CHG  1   1  -1"],
+        );
+        assert!(matches!(
+            parse_sdf_file(Cursor::new(contradiction)),
+            Err(crate::io::SDFParseError::MOLParseError(
+                crate::io::MOLParseError::ContradictoryCharges(0)
+            ))
         ));
-        // Atom 2 is not listed, so its atom block charge is superseded by
-        // nothing at all: the block replaces the whole assignment.
-        assert_eq!(molecule.charges(), &[-1, 0]);
     }
 
     /// The first property line is the one that ends the bond block.

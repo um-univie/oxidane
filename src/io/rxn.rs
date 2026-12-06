@@ -55,7 +55,7 @@ impl fmt::Display for ReactionRecordError {
             }
             Self::Smiles(error) => write!(f, "{error}"),
             Self::Header(reason) => write!(f, "RXN header: {reason}"),
-            Self::MolBlock(error) => write!(f, "MOL block: {error:?}"),
+            Self::MolBlock(error) => write!(f, "MOL block: {error}"),
             Self::Count { expected, found } => {
                 write!(
                     f,

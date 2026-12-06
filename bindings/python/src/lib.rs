@@ -388,14 +388,15 @@ impl PyMolecule {
     #[staticmethod]
     fn from_molblock(molblock: &str) -> PyResult<Self> {
         let entries = oxidane::io::parse_sdf_file(std::io::Cursor::new(molblock.as_bytes()))
-            .map_err(value_error)?;
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         if entries.len() != 1 {
             return Err(PyValueError::new_err(format!(
                 "expected one MOL block, found {}",
                 entries.len()
             )));
         }
-        let mut molecules = Molecule3D::from_sdf_entries(entries).map_err(value_error)?;
+        let mut molecules = Molecule3D::from_sdf_entries(entries)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self { inner: molecules.remove(0).to_graph() })
     }
     /// Whether each atom is an ordinary terminal hydrogen that the SMILES writer
@@ -1839,7 +1840,7 @@ impl MolParser {
                         | SDFParseError::MOLParseError(MOLParseError::IoError(error)) => {
                             PyErr::from(error)
                         }
-                        other => value_error(other),
+                        other => PyValueError::new_err(other.to_string()),
                     })?
             }
             _ => {

@@ -71,7 +71,44 @@ pub enum MOLParseError {
     /// The atom, by its index from zero, has more bonds than an atom holds
     /// ([`crate::atom::BOND_CAPACITY`]).
     TooManyBonds(usize),
+    /// The atom, by its index from zero, has a charge in the atom block and a
+    /// different one from the `M  CHG` lines.
+    ContradictoryCharges(usize),
 }
+
+impl std::fmt::Display for MOLParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::IoError(error) => write!(f, "{error}"),
+            Self::UnexpectedEndOfFile => write!(f, "the MOL block is empty"),
+            Self::TruncatedRecord(stage) => {
+                write!(f, "the MOL block ends in its {stage}")
+            }
+            Self::InvalidCounts(line) => write!(f, "invalid counts line {line:?}"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "MOL block version {version} is not supported")
+            }
+            Self::ParseFloatError(error) => write!(f, "invalid coordinate: {error}"),
+            Self::ParseIntError(error) => write!(f, "invalid number: {error}"),
+            Self::InvalidAtom(detail) => write!(f, "invalid atom line: {detail}"),
+            Self::InvalidBond => write!(f, "invalid bond line"),
+            Self::TooManyBonds(atom) => write!(
+                f,
+                "atom {} has more than {} bonds",
+                atom + 1,
+                crate::atom::BOND_CAPACITY
+            ),
+            Self::ContradictoryCharges(atom) => write!(
+                f,
+                "atom {} has one charge in the atom block and another in the \
+                 M  CHG lines; the file contradicts itself",
+                atom + 1
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MOLParseError {}
 
 impl std::str::FromStr for AtomV2000 {
     type Err = MOLParseError;
@@ -445,6 +482,39 @@ pub struct MOLFile {
 }
 
 impl MOLFile {
+    /// Refuses a file whose two charge records contradict each other.
+    ///
+    /// The format lets `M  CHG` supersede the atom block's charges, and a file
+    /// that carries only one of them, or both in agreement, is read by it.
+    /// The lines can also add charges the atom block cannot encode, past
+    /// three, or that it left out.
+    /// What it cannot do is take a charge the atom block gives an atom and put
+    /// a different one there: then the file says two things about the same
+    /// atom, and the one the format prefers is not reliably the true one. In
+    /// 393 of ChemRecon's 8962 MetaCyc molfiles the `M  CHG` lines name the
+    /// wrong atoms, which turns phosphate oxygen anions into carbanions and
+    /// the iron of a ferredoxin into S3+.
+    fn check_charges(&self) -> Result<(), MOLParseError> {
+        let Some(charges) = &self.charges else {
+            return Ok(());
+        };
+        for (index, atom) in self.atoms.iter().enumerate() {
+            let block = atom.formal_charge.unwrap_or(0);
+            if block == 0 {
+                continue;
+            }
+            let stated = charges
+                .iter()
+                .rev()
+                .find(|&&(at, _)| at == index)
+                .map_or(0, |&(_, charge)| charge);
+            if stated != block {
+                return Err(MOLParseError::ContradictoryCharges(index));
+            }
+        }
+        Ok(())
+    }
+
     /// Records a property line, interpreting the ones we understand.
     fn push_property(&mut self, line: String) {
         // A second line of the same kind extends the first rather than
@@ -565,6 +635,7 @@ where
     loop {
         let line = required("properties")?;
         if line.trim() == "M  END" {
+            mol_file.check_charges()?;
             return Ok(mol_file);
         }
         // Understated counts must not turn leftover structure into properties.

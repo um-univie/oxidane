@@ -770,12 +770,17 @@ fn outside_semipolar_rule(molecule: &MolecularGraph, centre: usize) -> bool {
             ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
         )
     };
-    geometric(centre)
-        && molecule.atom_bonds()[centre].iter().any(|b| {
-            b.bond_order() == BondOrder::Double
-                && geometric(b.target())
-                && molecule.atom_bonds()[b.target()].len() > 1
-        })
+    let inward = |b: &oxidane::molecule::bond::BondTarget| {
+        matches!(b.bond_order(), BondOrder::Double | BondOrder::Triple)
+            && molecule.atom_bonds()[b.target()].len() > 1
+    };
+    let ylide = matches!(molecule.atomic_numbers()[centre], 15 | 33 | 51)
+        && molecule.atom_bonds()[centre].iter().any(inward);
+    ylide
+        || (geometric(centre)
+            && molecule.atom_bonds()[centre]
+                .iter()
+                .any(|b| inward(b) && geometric(b.target())))
 }
 
 fn check_record(

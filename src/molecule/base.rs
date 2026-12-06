@@ -1162,7 +1162,23 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // the geometry is read against the centre's other substituents,
             // and a terminal oxygen taking a double bond would leave them.
             // Anywhere else one form is written, in rings and out of them.
-            if self.is_atom_aromatic(centre) || self.carries_a_stereo_double_bond_inward(centre) {
+            // A pnictogen with a double bond inward is an ylide or a
+            // phosphazene, whose charges the tautomer model moves as part of
+            // the group: normalizing them here made the normalized tautomer of
+            // the normalized tautomer another string (PubChem CID 137242538).
+            let pnictogen_ylide = matches!(element, 15 | 33 | 51)
+                && self.get_atom_bonds(centre).is_some_and(|bonds| {
+                    bonds.iter().any(|bond| {
+                        matches!(bond.bond_order(), BondOrder::Double | BondOrder::Triple)
+                            && self
+                                .get_atom_bonds(bond.target())
+                                .is_some_and(|other| other.len() > 1)
+                    })
+                });
+            if self.is_atom_aromatic(centre)
+                || self.carries_a_stereo_double_bond_inward(centre)
+                || pnictogen_ylide
+            {
                 continue;
             }
             // A negative centre is the same bookkeeping the other way round:

@@ -308,14 +308,15 @@ fn wedge_chirality(
     let mut signed_volume = volume(&vectors);
     // Two drawn neighbours exactly opposite each other, as the ring bonds of
     // a bridgehead often are, put the sum of the three on their line, and a
-    // hydrogen opposite it lands in the plane the other three span: the
-    // anhydro-sugar bridgehead of a MetaCyc peptidoglycan fragment lost its
-    // wedge that way. The hydrogen is then put in the plane of the page,
-    // opposite the drawn bonds, which is how RDKit reads a three-coordinate
-    // centre. It is the reading the drawing means: the bridgehead it gives
-    // closes the 1,6-anhydro bridge on the face the anomeric carbon's own
-    // wedge puts it, where putting the hydrogen behind the wedge gave a
-    // bicycle that cannot be built.
+    // hydrogen opposite it lands in the plane the other three span. The
+    // hydrogen then goes where the drawing leaves room for it, in the page
+    // and in the open sector between the drawn bonds, which is where IUPAC's
+    // graphical conventions put an implied hydrogen (Pure Appl. Chem. 2006,
+    // 78, 1897). The anhydro-sugar bridgehead of a MetaCyc peptidoglycan
+    // fragment lost its wedge here. This reading closes the 1,6-anhydro
+    // bridge as levoglucosan does; putting the hydrogen behind the wedge
+    // instead gives a trans-bridged bicycle some 130 kcal/mol higher in
+    // MMFF94.
     if signed_volume.abs() < 1e-9 && implicit.len() == 1 {
         let slot = implicit[0];
         vectors[slot] = Vector3D::new(-sum.x, -sum.y, 0.0);

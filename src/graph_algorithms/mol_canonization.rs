@@ -330,8 +330,8 @@ impl Canonizer {
     /// double bond with two equivalent substituents on one end (the `=C(C)C`
     /// end of a terpenoid chain), describes nothing. Kept, it gave such a
     /// record a key of its own: the same compound drawn without it did not
-    /// match. RDKit removes them, and ChemRecon had 201 molfile records keyed
-    /// apart from their RDKit conversions this way.
+    /// match: ChemRecon had 201 molfile records keyed apart from the same
+    /// compound written without the tag.
     ///
     /// The test is the definition, not an approximation of it: a tag is
     /// taken off when the molecule with that one tag inverted canonizes to

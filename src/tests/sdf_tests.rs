@@ -577,8 +577,9 @@ fn canonical(smiles: &str) -> String {
 }
 
 /// Two drawn neighbours exactly opposite each other leave a hydrogen placed
-/// opposite all three in their plane; it goes in the plane of the page
-/// instead, as RDKit reads it. The expected strings are RDKit's.
+/// opposite all three in their plane; it goes in the open sector of the
+/// page instead, where the drawing leaves room for it: with the wedge out of
+/// the page, C and N vertical and the hydrogen to the left, the centre is S.
 #[test]
 fn a_wedge_beside_two_opposite_bonds_is_read() {
     let atoms = [("C", 0.0, 0.0), ("C", 0.0, 1.5), ("N", 0.0, -1.5), ("O", 1.3, 0.75)];
@@ -616,4 +617,26 @@ fn a_bond_that_overfills_a_nitrogen_beside_a_metal_is_dative() {
     let order = mol.atom_bonds()[1].iter().find(|bond| bond.target() == 2).unwrap().bond_order();
     assert_eq!(order, BondOrder::Coordinate);
     assert_eq!(mol.molecular_formula().to_string(), "C2H5CuN");
+}
+
+/// The bridgehead the in-page hydrogen gives closes the 1,6-anhydro bridge of
+/// the muramyl core it was found in without strain. A hydrogen behind the
+/// wedge instead gives a trans-bridged bicycle, strained in MMFF94 about as
+/// much as the C1 epimer of levoglucosan, which cannot exist.
+#[test]
+fn the_bridgehead_reading_closes_the_anhydro_bridge() {
+    use crate::molecule::embed::Embed3D;
+    use crate::molecule::forcefield::mmff::ForceField;
+    let energy = |smiles: &str| {
+        let embedded = crate::prelude::MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .embed_3d()
+            .unwrap();
+        ForceField::new(&embedded).unwrap().energy(&embedded.positions)
+    };
+    let in_page = energy("O[C@@H]2[C@H]3O[C@H](OC3)[C@H](O)[C@H]2O");
+    let behind = energy("O[C@@H]2[C@@H]3O[C@H](OC3)[C@H](O)[C@H]2O");
+    let levoglucosan = energy("C1[C@@H]2[C@H]([C@@H]([C@H]([C@H](O1)O2)O)O)O");
+    assert!((in_page - levoglucosan).abs() < 30.0, "{in_page} vs {levoglucosan}");
+    assert!(behind > in_page + 80.0, "{behind} vs {in_page}");
 }

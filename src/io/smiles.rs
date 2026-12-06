@@ -346,6 +346,7 @@ impl<'a> SMILESParser<'a> {
             }
             molecule.charge_separate_hypervalent_nitrogen();
             molecule.add_hydrogens();
+            molecule.fold_charge_separated_bonds();
 
             Self::assign_proper_chirality(molecule)?;
             crate::molecule::cip::normalize_tetrahedral_references(molecule, written);
@@ -3830,12 +3831,12 @@ mod tests {
     fn a_selenoxide_counts_as_daylight_counts_a_sulfoxide() {
         // Daylight gives `[Se](=O)` and `[Se+]([O-])` the two electrons it
         // gives `S(=O)`, so selenophene oxide is aromatic however it is
-        // written, exactly as thiophene oxide is. A selenoxide outside a ring
-        // stays what it is.
+        // written, exactly as thiophene oxide is, and both spellings read to
+        // `[se](=O)`. A selenoxide outside a ring stays what it is.
         for (smiles, written) in [
             ("O=[Se]1C=CC=C1", "[se]1(=O)cccc1"),
             ("O=[se]1cccc1", "[se]1(=O)cccc1"),
-            ("[O-][Se+]1C=CC=C1", "[se+]1([O-])cccc1"),
+            ("[O-][Se+]1C=CC=C1", "[se]1(=O)cccc1"),
             ("O=[Se]1C=CC2=CC=CC=C12", "[se]1(=O)ccc2ccccc12"),
             ("O=[Se]1CCCC1", "[Se]1(=O)CCCC1"),
         ] {
@@ -3852,14 +3853,14 @@ mod tests {
 
     #[test]
     fn a_sulfoxide_drawn_as_s_minus_triple_o_plus_counts_as_s_double_o() {
-        // `[S-]#[O+]` is the sulfoxide with both of its charges drawn the
-        // other way round, and the ring gets the same lone pair from it. The
+        // `[S+][O-]` and `[S-]#[O+]` are the sulfoxide with its charges drawn
+        // apart, and both read to `S=O`, the spelling with no charges. The
         // written form reads back as itself, and a saturated ring stays so.
         for (smiles, written) in [
             ("O=S1C=CC=C1", "s1(=O)cccc1"),
-            ("[O-][S+]1C=CC=C1", "[s+]1([O-])cccc1"),
-            ("[O+]#[S-]1C=CC=C1", "[s-]1(#[O+])cccc1"),
-            ("[O+]#[S-]1CCCC1", "[S-]1(#[O+])CCCC1"),
+            ("[O-][S+]1C=CC=C1", "s1(=O)cccc1"),
+            ("[O+]#[S-]1C=CC=C1", "s1(=O)cccc1"),
+            ("[O+]#[S-]1CCCC1", "S1(=O)CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(

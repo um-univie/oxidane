@@ -603,6 +603,7 @@ impl Molecule3D {
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }
+            molecule.fold_charge_separated_bonds();
             if options.stereochemistry {
                 assign_stereochemistry(&mut molecule, &wedges);
             }

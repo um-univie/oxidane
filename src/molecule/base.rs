@@ -1131,6 +1131,227 @@ pub(crate) trait CoreInternals: MoleculeCore {
         }
     }
 
+    /// Writes a charge-separated bond to a hypervalent atom of the third
+    /// period or below in the form with the fewest formal charges.
+    ///
+    /// `C[S+](C)[O-]` and `CS(C)=O` are two spellings of dimethyl sulfoxide,
+    /// `[O-][Cl+3]([O-])([O-])[O-]` and `[O-]Cl(=O)(=O)=O` two of perchlorate,
+    /// `C[P+](C)(C)[CH2-]` and `CP(C)(C)=C` two of one ylide. Both place the
+    /// same atoms, hydrogens and electrons, and a key that tells them apart
+    /// splits one compound in two. The form kept is the one the usual ranking
+    /// of resonance contributors puts first, and the one IUPAC drawing
+    /// conventions and InChI use:
+    ///
+    /// 1. **Fewest formal charges.** A positive atom of P, S, Cl, As, Se, Br,
+    ///    Sb, Te or I takes a double bond from as many singly bonded anionic
+    ///    neighbours as its charge allows, provided both atoms end at a valence
+    ///    their element has. The most electronegative neighbours keep their
+    ///    charge: a carbanion is folded before an amide nitrogen, and that
+    ///    before an oxide.
+    /// 2. **At equal charge, the positive charge on the less electronegative
+    ///    atom.** A cationic nitrogen or oxygen double bonded to a neutral atom
+    ///    of that list gives the charge to it: `CP(C)(C)=[NH+]C` is the
+    ///    aminophosphonium ion `C[P+](C)(C)NC`.
+    ///
+    /// The second rule can leave a cation beside an anion, which the first then
+    /// folds, so the two run until neither changes anything. Second-period
+    /// atoms are left alone: a nitro group or an N-oxide has no uncharged form,
+    /// because nitrogen has no valence of five. Aromatic bonds and atoms with
+    /// unpaired electrons are left as drawn.
+    ///
+    /// ```text
+    /// use oxidane::prelude::*;
+    ///
+    /// let separated = MolecularGraph::from_smiles_single("C[S+](C)[O-]").unwrap();
+    /// let folded = MolecularGraph::from_smiles_single("CS(C)=O").unwrap();
+    /// assert_eq!(separated.to_canonical_smiles(), folded.to_canonical_smiles());
+    /// ```
+    fn fold_charge_separated_bonds(&mut self) {
+        // Pauling electronegativity order of the anionic ends: fold the least
+        // electronegative first, so the charge left behind sits where it is
+        // best held.
+        fn fold_rank(atomic_number: u8) -> u8 {
+            match atomic_number {
+                6 => 0,
+                15 | 33 => 1,
+                34 | 52 => 2,
+                16 => 3,
+                7 => 4,
+                8 => 5,
+                _ => u8::MAX,
+            }
+        }
+        let hypervalent = |atomic_number: u8| matches!(atomic_number, 15 | 16 | 17 | 33 | 34 | 35 | 51 | 52 | 53);
+        // A centre that may exceed the octet is at a valence it can have when
+        // the electrons left after its bonds and charge fill whole lone pairs:
+        // chlorine bonded seven times, sulfur four or six, phosphorus three or
+        // five, and P+ four. The valence table is no help here, because it
+        // holds only the lowest valence of a halogen.
+        let closed_shell = |atomic_number: u8, charge: i8, bonded: i8| {
+            let electrons: i8 = match atomic_number {
+                15 | 33 | 51 => 5,
+                16 | 34 | 52 => 6,
+                _ => 7,
+            };
+            let lone = electrons - charge - bonded;
+            lone >= 0 && lone % 2 == 0
+        };
+        let at_a_valence = |molecule: &Self, atom: usize, charge: i8, bonded: i8| {
+            saturating_valency(molecule.get_atomic_number(atom), charge, bonded) == Some(bonded)
+        };
+        let plain = |molecule: &Self, atom: usize| {
+            molecule.radical_states().get(atom).copied().unwrap_or(0) == 0
+                && molecule.atom_bonds()[atom].iter().all(|bond| {
+                    !matches!(
+                        bond.bond_order(),
+                        BondOrder::Aromatic | BondOrder::Up | BondOrder::Down
+                    )
+                })
+        };
+        let set_order = |molecule: &mut Self, first: usize, second: usize, order: BondOrder| {
+            for (from, to) in [(first, second), (second, first)] {
+                if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
+                    for bond in bonds.iter_mut().filter(|bond| bond.target() == to) {
+                        bond.bond_order = order;
+                    }
+                }
+            }
+        };
+
+        loop {
+            let mut changed = false;
+
+            // Rule 1: fewest formal charges.
+            for centre in 0..self.len() {
+                let charge = self.get_atom_charge(centre);
+                if charge <= 0 || !hypervalent(self.get_atomic_number(centre)) || !plain(self, centre) {
+                    continue;
+                }
+                let mut anions: Vec<usize> = self.atom_bonds()[centre]
+                    .iter()
+                    .filter(|bond| bond.bond_order() == BondOrder::Single)
+                    .map(|bond| bond.target())
+                    .filter(|&end| {
+                        self.get_atom_charge(end) < 0
+                            && fold_rank(self.get_atomic_number(end)) != u8::MAX
+                            && plain(self, end)
+                            && at_a_valence(
+                                self,
+                                end,
+                                self.get_atom_charge(end) + 1,
+                                self.actual_valency(end) + 1,
+                            )
+                    })
+                    .collect();
+                anions.sort_by_key(|&end| (fold_rank(self.get_atomic_number(end)), end));
+                let bonded = self.actual_valency(centre);
+                // As many as the charge allows, but only so many that the centre
+                // ends at one of its valences.
+                let Some(count) = (1..=anions.len().min(charge as usize))
+                    .rev()
+                    .find(|&count| {
+                        closed_shell(
+                            self.get_atomic_number(centre),
+                            charge - count as i8,
+                            bonded + count as i8,
+                        )
+                    })
+                else {
+                    continue;
+                };
+                for &end in &anions[..count] {
+                    set_order(self, centre, end, BondOrder::Double);
+                    let end_charge = self.get_atom_charge(end);
+                    self.set_atom_charge(end, end_charge + 1);
+                }
+                self.set_atom_charge(centre, charge - count as i8);
+                changed = true;
+            }
+
+            // Rule 1, drawn the other way round: an anionic centre multiply
+            // bonded to a cationic nitrogen or oxygen, as in `[S-]#[O+]`, is
+            // the same molecule with one bond fewer and no charges.
+            for centre in 0..self.len() {
+                if self.get_atom_charge(centre) >= 0
+                    || !hypervalent(self.get_atomic_number(centre))
+                    || !plain(self, centre)
+                {
+                    continue;
+                }
+                let partner = self.atom_bonds()[centre]
+                    .iter()
+                    .map(|bond| (bond.target(), bond.bond_order()))
+                    .find(|&(end, order)| {
+                        matches!(order, BondOrder::Double | BondOrder::Triple)
+                            && matches!(self.get_atomic_number(end), 7 | 8)
+                            && self.get_atom_charge(end) > 0
+                            && plain(self, end)
+                            && at_a_valence(
+                                self,
+                                end,
+                                self.get_atom_charge(end) - 1,
+                                self.actual_valency(end) - 1,
+                            )
+                    });
+                let Some((end, order)) = partner else {
+                    continue;
+                };
+                let charge = self.get_atom_charge(centre);
+                if !closed_shell(self.get_atomic_number(centre), charge + 1, self.actual_valency(centre) - 1) {
+                    continue;
+                }
+                let lower = if order == BondOrder::Triple { BondOrder::Double } else { BondOrder::Single };
+                set_order(self, centre, end, lower);
+                self.set_atom_charge(centre, charge + 1);
+                let end_charge = self.get_atom_charge(end);
+                self.set_atom_charge(end, end_charge - 1);
+                changed = true;
+            }
+
+            // Rule 2: the positive charge on the less electronegative atom.
+            let mut moves: Vec<(usize, usize)> = Vec::new();
+            for cation in 0..self.len() {
+                if self.get_atom_charge(cation) != 1
+                    || !matches!(self.get_atomic_number(cation), 7 | 8)
+                    || !plain(self, cation)
+                    || !at_a_valence(self, cation, 0, self.actual_valency(cation) - 1)
+                {
+                    continue;
+                }
+                let partner = self.atom_bonds()[cation].iter().map(|bond| (bond.target(), bond.bond_order())).find(
+                    |&(centre, order)| {
+                        order == BondOrder::Double
+                            && hypervalent(self.get_atomic_number(centre))
+                            && self.get_atom_charge(centre) == 0
+                            && plain(self, centre)
+                            && closed_shell(
+                                self.get_atomic_number(centre),
+                                1,
+                                self.actual_valency(centre) - 1,
+                            )
+                    },
+                );
+                if let Some((centre, _)) = partner {
+                    moves.push((cation, centre));
+                }
+            }
+            for (cation, centre) in moves {
+                // An earlier move this round may have touched either atom.
+                if self.get_atom_charge(cation) != 1 || self.get_atom_charge(centre) != 0 {
+                    continue;
+                }
+                set_order(self, cation, centre, BondOrder::Single);
+                self.set_atom_charge(cation, 0);
+                self.set_atom_charge(centre, 1);
+                changed = true;
+            }
+
+            if !changed {
+                break;
+            }
+        }
+    }
+
     /// Rewrites as a dative bond each bond to a metal that leaves a
     /// non-metal over its valence.
     ///

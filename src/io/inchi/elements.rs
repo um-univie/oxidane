@@ -75,7 +75,9 @@ pub(super) fn isoelectronic_valences(
         (7, false) => &[1],
         (7, true) => &[1, 3, 5, 7],
         (8, false) => &[],
-        (8, true) => &[0, 2, 4, 6, 8],
+        // Capped at the neutral atom's highest, seven: periodate's iodine is
+        // I(VII) beside an oxide, not an iodide eight bonds deep.
+        (8, true) => &[0, 2, 4, 6],
         _ => &[],
     })
 }

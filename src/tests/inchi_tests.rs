@@ -348,3 +348,18 @@ fn bare_protons_and_isoelectronic_ions_read() {
     // A two-centre, three-electron bond has no Lewis structure.
     assert!(MolecularGraph::from_inchi("InChI=1S/F2/c1-2/q-1").is_err());
 }
+
+/// A hypervalent centre holds π bonds to its terminal chalcogens before any
+/// charge is placed, and a ring sulfur with none stays divalent.
+#[test]
+fn hypervalent_centres_are_settled_before_charges() {
+    assert_reads(&[
+        // Periodate: I(VII) beside an oxide.
+        ("InChI=1S/H4IO6/c2-1(3,4,5,6)7/h2-5H/q-1", "OI(O)(O)(O)(=O)[O-]"),
+        // Chlorine trioxide keeps its electron on an oxygen.
+        ("InChI=1S/ClO3/c2-1(3)4", "[O]Cl(=O)=O"),
+    ]);
+    // The ring sulfur of a thiazolone anion is not given two double bonds.
+    let read = read("InChI=1S/C10H5N2O2S2/c13-5-1-2-6-7(3-5)16-10(11-6)9-12-8(14)4-15-9/h1-4,13H/q-1");
+    assert!(!read.contains("=S="), "{read}");
+}

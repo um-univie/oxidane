@@ -650,7 +650,7 @@ fn solve_with(
         .collect();
 
     // Rungs and charge gadgets, atom by atom.
-    let mut rung_edges: Vec<usize> = Vec::new();
+    let mut rung_edges: Vec<(usize, usize)> = Vec::new(); // (edge, atom)
     let mut unclaimed = [0i64; 2]; // positive, negative
     // Each charge an atom may take, by the edge that declines it.
     let mut declines: Vec<(usize, usize, i32, i32)> = Vec::new(); // (edge, atom, sign, shift)
@@ -682,7 +682,7 @@ fn solve_with(
             let first = add_vertex(&mut required, 1);
             let second = add_vertex(&mut required, 1);
             for vertex in [first, second] {
-                rung_edges.push(edges.len());
+                rung_edges.push((edges.len(), atom));
                 edges.push((atom, vertex));
                 roles.push(Role::Other);
             }
@@ -817,6 +817,37 @@ fn solve_with(
     }
     // As few charge separations as the structure allows.
     priority.extend(unused_separations.iter().map(|&edge| (edge, true)));
+    // A hypervalent centre's valence is settled before any charge is placed.
+    // One bonded to a terminal chalcogen holds a π bond to it, the reading
+    // with the fewest formal charges: the sulfur of a sulfonic acid stays at
+    // six, and the charge a phthalocyanine needs goes to its ring nitrogens,
+    // not onto a sulfonyl oxygen bought by dropping the sulfur to four. One
+    // with no terminal chalcogen stays at its lowest valence: a ring sulfur
+    // given two double bonds to move a charge off a carbon is the less
+    // plausible structure by far.
+    let hypervalent_centre = |atom: usize| {
+        data[atom].is_some() && matches!(elements[atom], 15 | 16 | 17 | 33 | 34 | 35 | 52 | 53)
+    };
+    let terminal_chalcogen =
+        |atom: usize| is_chalcogen(elements[atom]) && neighbours[atom].len() == 1;
+    // A radical's electron is left where the fewest-radicals search puts it,
+    // which is where the SMILES reader, folding only closed shells, keeps it:
+    // chlorine trioxide stays `[O]Cl(=O)=O` from either.
+    for &(edge, index) in pi_edges.iter().filter(|_| radicals == 0) {
+        let (a, b) = bonds[index];
+        if (hypervalent_centre(a) && terminal_chalcogen(b))
+            || (hypervalent_centre(b) && terminal_chalcogen(a))
+        {
+            priority.push((edge, true));
+        }
+    }
+    let holds_oxo = |atom: usize| neighbours[atom].iter().any(|&next| terminal_chalcogen(next));
+    priority.extend(
+        rung_edges
+            .iter()
+            .filter(|&&(_, atom)| hypervalent_centre(atom) && !holds_oxo(atom))
+            .map(|&(edge, _)| (edge, true)),
+    );
     // Then the sites, turned down from least to most plausible, so that what
     // is left when the count runs out is the most plausible.
     // An onium whose σ bonds already exceed its neutral valence by one -- a
@@ -925,7 +956,7 @@ fn solve_with(
     });
     priority.extend(group_negatives.iter().map(|&(edge, _)| (edge, false)));
     // The lowest valence that will do.
-    priority.extend(rung_edges.iter().map(|&edge| (edge, true)));
+    priority.extend(rung_edges.iter().map(|&(edge, _)| (edge, true)));
     // A mobile hydrogen on nitrogen before oxygen -- the amide, not the
     // imidic acid, and a sulfamide's `NH2`, not `S(=N)O` -- and among atoms of
     // one element, each its first before any its second.

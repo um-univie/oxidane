@@ -1590,7 +1590,7 @@ fn a_proton_moves_across_a_sulfur_or_phosphorus_centre() {
         assert_eq!(normalized(other), normalized(written), "{other}");
     }
     assert_eq!(normalized("CS(=O)(O)=NC"), "S(=O)(=O)(NC)C");
-    assert_eq!(normalized("CS(O)=NC"), "S(=O)(NC)C");
+    assert_eq!(normalized("CS(O)=NC"), "O=S(NC)C");
     assert_eq!(normalized("N=P(O)(O)O"), "P(O)(O)(=O)N");
     // Written thiono, as registries write a phosphorothioate.
     assert_eq!(normalized("CP(=O)(S)O"), "S=P(O)(O)C");

@@ -2131,11 +2131,14 @@ pub trait ToSMILES: Molecule + Clone {
     /// one when the component has another atom to start at.
     fn smiles_root(&self, component: &[usize]) -> usize {
         let written = |atom: usize| !self.hydrogen_folds_into_neighbour(atom);
+        // Decided by element and bond count, not by whether the atom carries
+        // a tag right now: canonicalization predicts emission orders on
+        // intermediate graphs with and without tags, and a root that moved
+        // with the tag gave a trigonal-bipyramidal centre elsewhere in the
+        // molecule two different neighbour orders.
         let lone_pair_centre = |atom: usize| {
-            matches!(
-                self.get_chiral_class(atom),
-                ChiralClass::TH(_) | ChiralClass::Clockwise | ChiralClass::Counterclockwise
-            ) && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
+            matches!(self.atomic_numbers()[atom], 15 | 16 | 33 | 34 | 51 | 52)
+                && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
         };
         component
             .iter()
@@ -3956,16 +3959,16 @@ mod tests {
             // Hydrogens that a bare symbol would drop.
             ("[PH2](C)(C)C", "[PH2](C)(C)C"),
             ("C[PH](C)C", "[PH](C)(C)C"),
-            ("C[SH]C", "[SH](C)C"),
-            ("O=[SH2]", "[SH2]=O"),
+            ("C[SH]C", "C[SH]C"),
+            ("O=[SH2]", "O=[SH2]"),
             // Hydrogens a bare symbol would invent elsewhere: three bonds have
             // outgrown sulfur's first valence, so every other reader gives this
             // sulfur one hydrogen that it does not have.
             ("C1(=[S]C)NCCN1", "[S](C)=C1NCCN1"),
             // And the ordinary cases stay bare.
-            ("CP(C)C", "P(C)(C)C"),
+            ("CP(C)C", "CP(C)C"),
             ("CS(C)(C)C", "S(C)(C)(C)C"),
-            ("CS(=O)C", "S(=O)(C)C"),
+            ("CS(=O)C", "O=S(C)C"),
             ("C[S]C", "S(C)C"),
             ("c1ccsc1", "s1cccc1"),
             ("c1ccoc1", "o1cccc1"),
@@ -4014,11 +4017,11 @@ mod tests {
         // written, exactly as thiophene oxide is. A selenoxide outside a ring
         // stays what it is.
         for (smiles, written) in [
-            ("O=[Se]1C=CC=C1", "[se]1(=O)cccc1"),
-            ("O=[se]1cccc1", "[se]1(=O)cccc1"),
-            ("[O-][Se+]1C=CC=C1", "[se]1(=O)cccc1"),
-            ("O=[Se]1C=CC2=CC=CC=C12", "[se]1(=O)ccc2ccccc12"),
-            ("O=[Se]1CCCC1", "[Se]1(=O)CCCC1"),
+            ("O=[Se]1C=CC=C1", "O=[se]1cccc1"),
+            ("O=[se]1cccc1", "O=[se]1cccc1"),
+            ("[O-][Se+]1C=CC=C1", "O=[se]1cccc1"),
+            ("O=[Se]1C=CC2=CC=CC=C12", "O=[se]1ccc2ccccc12"),
+            ("O=[Se]1CCCC1", "O=[Se]1CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(
@@ -4037,10 +4040,10 @@ mod tests {
         // drawn two other ways, and all three read as one, in an aromatic
         // ring and in a saturated one. The written form reads back as itself.
         for (smiles, written) in [
-            ("O=S1C=CC=C1", "s1(=O)cccc1"),
-            ("[O-][S+]1C=CC=C1", "s1(=O)cccc1"),
-            ("[O+]#[S-]1C=CC=C1", "s1(=O)cccc1"),
-            ("[O+]#[S-]1CCCC1", "S1(=O)CCCC1"),
+            ("O=S1C=CC=C1", "O=s1cccc1"),
+            ("[O-][S+]1C=CC=C1", "O=s1cccc1"),
+            ("[O+]#[S-]1C=CC=C1", "O=s1cccc1"),
+            ("[O+]#[S-]1CCCC1", "O=S1CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(
@@ -4122,7 +4125,7 @@ mod tests {
                 false
             )
             .unwrap(),
-            "[pH]1cccc1"
+            "c1cc[pH]c1"
         );
     }
 

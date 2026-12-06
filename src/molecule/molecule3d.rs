@@ -413,9 +413,10 @@ impl Molecule3D {
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
                 // A dative bond counts toward the acceptor's valence only, as
-                // RDKit has it, and the acceptor is a metal or boron whose
-                // valence nothing reads: `[n]->[Ag]` stays a pyridine.
+                // RDKit has it: `[n]->[Ag+]` stays a pyridine, and the boron
+                // of `C[NH2]->[BH3]` is four bonds into its valence.
                 BondOrder::Coordinate => 0,
+                BondOrder::CoordinateIn => 2,
             })
             .sum::<i8>()
             / 2
@@ -787,7 +788,9 @@ pub fn increase_bond(bond: &mut BondTarget) {
         BondOrder::Quadruple => panic!("Cannot increase bond beyond quadruple bond"),
         BondOrder::Aromatic => panic!("Cannot increase bond beyond aromatic bond"),
         // TODO handle this in the case of metals
-        BondOrder::Coordinate => panic!("Cannot increase bond beyond coordinate bond"),
+        BondOrder::Coordinate | BondOrder::CoordinateIn => {
+            panic!("Cannot increase bond beyond coordinate bond")
+        }
     }
 }
 

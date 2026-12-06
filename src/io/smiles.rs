@@ -559,15 +559,14 @@ impl<'a> SMILESParser<'a> {
                 }
                 // `->` and `<-`: a dative bond, the arrow pointing from the
                 // atom that gives the electron pair to the one that takes it.
-                // The direction is not stored; a writer puts it back from
-                // the elements (see `dative_arrow`).
+                // Read, like every bond symbol, from the atom before it.
                 b'-' if bytes.get(pointer) == Some(&b'>') => {
                     pointer += 1;
                     parser.last_bond_type = Some(BondOrder::Coordinate);
                 }
                 b'<' if bytes.get(pointer) == Some(&b'-') => {
                     pointer += 1;
-                    parser.last_bond_type = Some(BondOrder::Coordinate);
+                    parser.last_bond_type = Some(BondOrder::CoordinateIn);
                 }
                 b'-' => {
                     parser.last_bond_type = Some(BondOrder::Single);
@@ -931,7 +930,7 @@ impl<'a> SMILESParser<'a> {
             let atom1 = &mut self.atoms[bond.0];
             atom1.add_bond(BondTarget::new(bond.1, bond_order));
             let atom2 = &mut self.atoms[bond.1];
-            atom2.add_bond(BondTarget::new(bond.0, bond_order));
+            atom2.add_bond(BondTarget::new(bond.0, bond_order.reversed()));
         }
         Ok(())
     }
@@ -1221,10 +1220,12 @@ impl<'a> SMILESParser<'a> {
         // the written order of its two atoms. Flipping it here is what lets a
         // closing mark mean what it says: without it `C1CCCC/C=C\\1` parsed as
         // trans when it is cis.
+        // A dative arrow turns round the same way: `->` at the closing digit
+        // makes the closing atom the donor.
         let closing_order = |order: Option<BondOrder>| match order {
             Some(BondOrder::Up) => Some(BondOrder::Down),
             Some(BondOrder::Down) => Some(BondOrder::Up),
-            other => other,
+            other => other.map(BondOrder::reversed),
         };
         match (entry.0, entry.1) {
             (None, _) => {
@@ -1240,7 +1241,7 @@ impl<'a> SMILESParser<'a> {
                     matches!(order, Some(BondOrder::Up | BondOrder::Down))
                 };
                 if let (Some(opening), Some(closing)) = (entry.2, self.last_bond_type)
-                    && opening != closing
+                    && Some(opening) != closing_order(Some(closing))
                     && !directional(entry.2)
                     && !directional(self.last_bond_type)
                 {
@@ -1806,26 +1807,6 @@ const LARGEST_RING_NUMBER: usize = 99;
 /// once, and a fullerene wants more -- reuse cuts the demand a long way but not
 /// below the ceiling for every cage PubChem holds. RDKit reads and writes this
 /// same form, so an answer needing it stays readable elsewhere.
-/// The symbol for a dative bond written from an atom of element `from` to one
-/// of element `to`: the arrow points at the acceptor. A dative bond is stored
-/// without a direction, so the acceptor is taken to be the metal or boron
-/// end, `[NH3]->[Pt]`, `C[NH2]->[BH3]`; with a metal or boron at both ends or
-/// at neither, the heavier element.
-fn dative_arrow(from: u8, to: u8) -> &'static str {
-    let acceptor = |atomic_number: u8| {
-        matches!(
-            atomic_number,
-            3..=5 | 11..=13 | 19..=32 | 37..=51 | 55..=84 | 87..=118
-        )
-    };
-    let to_is_acceptor = match (acceptor(from), acceptor(to)) {
-        (false, true) => true,
-        (true, false) => false,
-        _ => to >= from,
-    };
-    if to_is_acceptor { "->" } else { "<-" }
-}
-
 fn write_ring_label(out: &mut String, label: usize) {
     use std::fmt::Write;
     if label > LARGEST_RING_NUMBER {
@@ -2016,10 +1997,13 @@ pub trait ToSMILES: Molecule {
                         .entry(*start)
                         .or_default()
                         .push((*end, ring_number, *bond_order));
-                    ring_closures
-                        .entry(*end)
-                        .or_default()
-                        .push((*start, ring_number, *bond_order));
+                    // Each end reads the bond from itself, which turns a dative
+                    // arrow round at the far end.
+                    ring_closures.entry(*end).or_default().push((
+                        *start,
+                        ring_number,
+                        bond_order.reversed(),
+                    ));
                     ring_number += 1;
                 }
             }
@@ -2123,7 +2107,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         ring_closures.entry(*end).or_default().push((
                             *start,
                             ring_number,
-                            *bond_order,
+                            bond_order.reversed(),
                         ));
                         ring_number += 1;
                     }
@@ -2192,10 +2176,11 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         .entry(first)
                         .or_default()
                         .push((second, number, bond_order));
-                    ring_closures
-                        .entry(second)
-                        .or_default()
-                        .push((first, number, bond_order));
+                    ring_closures.entry(second).or_default().push((
+                        first,
+                        number,
+                        bond_order.reversed(),
+                    ));
                     if closes < released.len() {
                         released[closes].push(number);
                     }
@@ -2981,14 +2966,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 BondOrder::Triple => smiles.push('#'),
                 BondOrder::Quadruple => smiles.push('$'),
                 BondOrder::Aromatic => smiles.push(':'),
-                BondOrder::Coordinate => {
-                    if let Some(parent) = node.parent() {
-                        smiles.push_str(dative_arrow(
-                            self.atomic_numbers()[parent],
-                            self.atomic_numbers()[node.index()],
-                        ));
-                    }
-                }
+                // Read from the parent, as the string reads it.
+                BondOrder::Coordinate => smiles.push_str("->"),
+                BondOrder::CoordinateIn => smiles.push_str("<-"),
             }
         }
 
@@ -3260,13 +3240,6 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 if (bond_order == BondOrder::Single && !are_both_atoms_aromatic)
                     || bond_order == BondOrder::Aromatic
                 {
-                    write_ring_label(smiles, ring_number);
-                } else if bond_order == BondOrder::Coordinate {
-                    // Read from this atom toward the partner it closes to.
-                    smiles.push_str(dative_arrow(
-                        self.atomic_numbers()[node.index()],
-                        self.atomic_numbers()[neighbor],
-                    ));
                     write_ring_label(smiles, ring_number);
                 } else {
                     let _ = write!(smiles, "{bond_order}");

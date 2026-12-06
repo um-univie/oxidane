@@ -401,6 +401,31 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         path_length_limit: Option<usize>,
         strict_flag: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // A dative bond is a lone pair lent to a metal, not one of the donor's
+        // σ bonds, and the electron counts below read an atom's σ bonds as the
+        // length of its bond list. Perceiving with the dative bonds set aside
+        // keeps `c1cc[n](->[Ag+])cc1` a pyridine. They go back where they were:
+        // the order of a bond list is what a stereo tag is read against.
+        if self
+            .atom_bonds()
+            .iter()
+            .any(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
+        {
+            let mut set_aside = Vec::new();
+            for (atom, bonds) in self.atom_bonds_mut().iter_mut().enumerate() {
+                for position in (0..bonds.len()).rev() {
+                    if bonds.as_slice()[position].bond_order().is_dative() {
+                        set_aside.push((atom, position, bonds.remove(position)));
+                    }
+                }
+            }
+            let result =
+                self.aromatize_with(scratch, aromaticity_model, path_length_limit, strict_flag);
+            for (atom, position, bond) in set_aside.into_iter().rev() {
+                self.atom_bonds_mut()[atom].insert(position, bond);
+            }
+            return result;
+        }
         let num_atoms = self.len();
 
         let AromaticityScratch {

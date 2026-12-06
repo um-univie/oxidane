@@ -142,12 +142,33 @@ pub enum BondOrder {
     Triple,
     Aromatic,
     Quadruple,
+    /// A dative bond whose electron pair this atom gives to the target:
+    /// `->` read from this atom. A bond's two atoms each list it, so the
+    /// target lists it as [`BondOrder::CoordinateIn`].
     Coordinate,
+    /// A dative bond whose electron pair the target gives to this atom: `<-`
+    /// read from this atom. The other side of [`BondOrder::Coordinate`].
+    CoordinateIn,
     Up,
     Down,
 }
 
 impl BondOrder {
+    /// Whether this is a dative bond, in either direction.
+    pub fn is_dative(self) -> bool {
+        matches!(self, BondOrder::Coordinate | BondOrder::CoordinateIn)
+    }
+
+    /// The order as the bond's other atom lists it: a dative bond turns
+    /// round, every other order is the same from both ends.
+    pub fn reversed(self) -> BondOrder {
+        match self {
+            BondOrder::Coordinate => BondOrder::CoordinateIn,
+            BondOrder::CoordinateIn => BondOrder::Coordinate,
+            other => other,
+        }
+    }
+
     pub fn from_sdf_str(slice: &str) -> Result<BondOrder, String> {
         match slice.trim().to_lowercase().as_str() {
             "1" => Ok(BondOrder::Single),
@@ -155,6 +176,9 @@ impl BondOrder {
             "3" => Ok(BondOrder::Triple),
             // V2000 type 4 is aromatic; a molfile has no quadruple bond.
             "4" => Ok(BondOrder::Aromatic),
+            // Not in the V2000 specification, but what RDKit writes for a
+            // dative bond, from the first atom to the second; V3000 has it.
+            "9" => Ok(BondOrder::Coordinate),
             _ => Err(format!("Invalid bond order: {}", slice)),
         }
     }
@@ -167,7 +191,10 @@ impl BondOrder {
             BondOrder::Triple => 121,
             BondOrder::Aromatic => 122,
             BondOrder::Quadruple => 123,
-            BondOrder::Coordinate => 124,
+            // One code for both directions: whichever atom a caller reads the
+            // bond from, it must get the same code. The direction is the
+            // atoms' to carry.
+            BondOrder::Coordinate | BondOrder::CoordinateIn => 124,
             BondOrder::Up => 125,
             BondOrder::Down => 126,
         }
@@ -180,7 +207,7 @@ impl BondOrder {
             BondOrder::Quadruple => 4,
             // TODO: Implement aromatic bond order
             BondOrder::Aromatic => 1,
-            BondOrder::Coordinate => 1,
+            BondOrder::Coordinate | BondOrder::CoordinateIn => 1,
             BondOrder::Up => 1,
             BondOrder::Down => 1,
         }
@@ -195,8 +222,8 @@ impl Display for BondOrder {
             BondOrder::Triple => write!(f, "#"),
             BondOrder::Aromatic => write!(f, ":"),
             BondOrder::Quadruple => write!(f, "$"),
-            // To be implemented correctly
             BondOrder::Coordinate => write!(f, "->"),
+            BondOrder::CoordinateIn => write!(f, "<-"),
             BondOrder::Up => write!(f, "/"),
             BondOrder::Down => write!(f, "\\"),
         }

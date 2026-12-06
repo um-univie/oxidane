@@ -1,39 +1,60 @@
-//! Dative bonds, `->` and `<-`, as RDKit writes metal complexes.
+//! Dative bonds, `->` and `<-`, as RDKit writes metal complexes. The arrow
+//! points from the atom giving the electron pair to the one taking it, and
+//! the molecule keeps that direction.
 
 use crate::graph_algorithms::mol_canonization::{canonicalize_and_sort_smiles, canonize_mol};
 use crate::io::ReactionRecord;
+use crate::molecule::mass_spec::{ParentOptions, parent_smiles};
 use crate::prelude::*;
 
-fn written(smiles: &str) -> String {
-    canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles()
+fn read(smiles: &str) -> MolecularGraph {
+    MolecularGraph::from_smiles_single(smiles).unwrap()
+}
+
+fn canonical(smiles: &str) -> String {
+    canonicalize_and_sort_smiles(smiles, true).unwrap()
+}
+
+/// The order `atom` lists its bond to `other` with.
+fn order(mol: &MolecularGraph, atom: usize, other: usize) -> BondOrder {
+    mol.atom_bonds()[atom]
+        .iter()
+        .find(|bond| bond.target() == other)
+        .unwrap()
+        .bond_order()
 }
 
 #[test]
-fn a_dative_bond_is_read_as_a_coordinate_bond() {
-    let mol = MolecularGraph::from_smiles_single("[NH3]->[Pt+2]").unwrap();
-    assert_eq!(mol.atom_bonds()[0][0].bond_order(), BondOrder::Coordinate);
-    let reversed = MolecularGraph::from_smiles_single("[Pt+2]<-[NH3]").unwrap();
-    assert_eq!(
-        reversed.atom_bonds()[0][0].bond_order(),
-        BondOrder::Coordinate
-    );
-    // The donor keeps its hydrogens and the acceptor its charge.
-    assert_eq!(mol.molecular_formula(), reversed.molecular_formula());
+fn each_end_reads_the_arrow_from_itself() {
+    let mol = read("[NH3]->[Pt+2]");
+    assert_eq!(order(&mol, 0, 1), BondOrder::Coordinate);
+    assert_eq!(order(&mol, 1, 0), BondOrder::CoordinateIn);
+    let reversed = read("[Pt+2]<-[NH3]");
+    assert_eq!(order(&reversed, 0, 1), BondOrder::CoordinateIn);
+    assert_eq!(order(&reversed, 1, 0), BondOrder::Coordinate);
+    assert_eq!(canonical("[NH3]->[Pt+2]"), canonical("[Pt+2]<-[NH3]"));
 }
 
 #[test]
-fn the_arrow_points_at_the_metal() {
-    for smiles in ["[NH3]->[Pt+2]", "[Pt+2]<-[NH3]"] {
-        let out = written(smiles);
-        assert!(
-            out.contains("->[Pt+2]") || out.contains("[Pt+2]<-"),
-            "{out}"
-        );
-    }
-    // A dative bond leaves both valences alone, so neither end needs a
-    // bracket: `N(C)->B`, as RDKit reads it.
-    let out = written("C[NH2]->[BH3]");
-    assert!(out.ends_with("->B") || out.starts_with("B<-"), "{out}");
+fn the_direction_is_part_of_the_molecule() {
+    let forward = canonical("[NH3]->[BH3]");
+    let backward = canonical("[NH3]<-[BH3]");
+    assert_ne!(forward, backward);
+    assert_eq!(canonical(&forward), forward);
+    assert_eq!(canonical(&backward), backward);
+}
+
+#[test]
+fn a_dative_bond_counts_toward_the_acceptor_only() {
+    // The donor keeps its hydrogens; the boron is four bonds into its
+    // valence, so it takes two hydrogens unbracketed and its bracket stays.
+    let mol = read("CN->B");
+    assert_eq!(mol.molecular_formula().to_string(), "CH7BN");
+    let out = canonize_mol(&read("C[NH2]->[BH3]")).to_smiles();
+    assert!(out.contains("[BH3]"), "{out}");
+    // A pyridine stays a pyridine when it donates.
+    let pyridine = read("c1cc[n](->[Ag+])cc1");
+    assert!(pyridine.is_atom_aromatic(3));
 }
 
 #[test]
@@ -42,24 +63,46 @@ fn complexes_round_trip() {
         "[NH3]->[Pt](<-[NH3])([Cl])[Cl]",
         "[OH2]->[Ag+2](<-[OH2])(<-[OH2])<-[OH2]",
         "c1cc[n](->[Ag+2](<-[n]2ccccc2)(<-[n]2ccccc2)<-[n]2ccccc2)cc1",
-        // A dative bond closing a ring, at either end of the ring label.
+        // A dative bond closing a ring, the arrow at either end of the label.
         "[Cu+2]1<-[NH2]CC[NH2]->1",
         "[NH2]1CC[NH2]->[Cu+2]<-1",
+        "[NH2]->1CC[NH2]->[Cu+2]1",
     ] {
-        let once = canonicalize_and_sort_smiles(smiles, true).unwrap();
-        let twice =
-            canonicalize_and_sort_smiles(&once, true).unwrap_or_else(|e| panic!("{once}: {e:?}"));
-        assert_eq!(once, twice, "{smiles}");
-        let a = MolecularGraph::from_smiles(smiles).unwrap();
-        let b = MolecularGraph::from_smiles(&once).unwrap();
-        let formula = |parts: &[MolecularGraph]| {
-            parts
+        let once = canonical(smiles);
+        assert_eq!(canonical(&once), once, "{smiles}");
+        let a = read(smiles);
+        let b = read(&once);
+        assert_eq!(
+            a.molecular_formula(),
+            b.molecular_formula(),
+            "{smiles} -> {once}"
+        );
+        let accepted = |mol: &MolecularGraph| {
+            let mut counts: Vec<usize> = mol
+                .atom_bonds()
                 .iter()
-                .map(|part| part.molecular_formula().to_string())
-                .collect::<Vec<_>>()
+                .map(|bonds| {
+                    bonds
+                        .iter()
+                        .filter(|bond| bond.bond_order() == BondOrder::CoordinateIn)
+                        .count()
+                })
+                .filter(|&count| count > 0)
+                .collect();
+            counts.sort();
+            counts
         };
-        assert_eq!(formula(&a), formula(&b), "{smiles} -> {once}");
+        assert_eq!(accepted(&a), accepted(&b), "{smiles} -> {once}");
     }
+    // The three writings of the chelate are one molecule.
+    assert_eq!(
+        canonical("[Cu+2]1<-[NH2]CC[NH2]->1"),
+        canonical("[NH2]1CC[NH2]->[Cu+2]<-1")
+    );
+    assert_eq!(
+        canonical("[Cu+2]1<-[NH2]CC[NH2]->1"),
+        canonical("[NH2]->1CC[NH2]->[Cu+2]1")
+    );
 }
 
 #[test]
@@ -67,6 +110,26 @@ fn malformed_arrows_are_refused() {
     for smiles in ["C<C", "C<", "C->", "C<-", "->C", "C-><-C"] {
         assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
     }
+    // Both ends of the ring bond claim to give the pair.
+    assert!(MolecularGraph::from_smiles("[NH2]->1CC[NH2]->[Cu+2]->1").is_err());
+}
+
+#[test]
+fn a_molfile_dative_bond_points_from_the_first_atom() {
+    let block = "\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0\n    1.0000    0.0000    0.0000 B   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  9  0  0  0  0\nM  END\n";
+    let entries = crate::io::parse_sdf_file(std::io::Cursor::new(block.as_bytes())).unwrap();
+    let mol = crate::molecule::Molecule3D::from_sdf_entries(entries).unwrap()[0].to_graph();
+    assert_eq!(order(&mol, 0, 1), BondOrder::Coordinate);
+    assert_eq!(order(&mol, 1, 0), BondOrder::CoordinateIn);
+}
+
+#[test]
+fn a_dative_bond_to_an_ionic_metal_is_cut_without_moving_charge() {
+    let options = ParentOptions::default();
+    assert_eq!(
+        parent_smiles("c1cc[n](->[Mg+2])cc1", &options).unwrap(),
+        canonical("c1ccncc1")
+    );
 }
 
 #[test]

@@ -267,7 +267,8 @@ pub enum BondExpression {
     Triple,
     /// Quadruple bond (`$`).
     Quadruple,
-    /// Coordinate bond (`->` or `<-`). Native graphs store this undirected.
+    /// Coordinate bond (`->` or `<-`). Matches a dative bond in either
+    /// direction: the query keeps no arrow, though a molecule does.
     Coordinate,
     /// Aromatic bond
     Aromatic,

@@ -291,9 +291,10 @@ pub trait MoleculeCore {
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
                 // A dative bond counts toward the acceptor's valence only, as
-                // RDKit has it, and the acceptor is a metal or boron whose
-                // valence nothing reads: `[n]->[Ag]` stays a pyridine.
+                // RDKit has it: `[n]->[Ag+]` stays a pyridine, and the boron
+                // of `C[NH2]->[BH3]` is four bonds into its valence.
                 BondOrder::Coordinate => 0,
+                BondOrder::CoordinateIn => 2,
             })
             .sum::<i8>())
             / 2
@@ -636,7 +637,8 @@ pub trait MoleculeCore {
         self.atom_bonds_mut().push(atom.bonds);
     }
 
-    /// Bonds `source` and `target`.
+    /// Bonds `source` and `target`, `bond_order` read from `source`: a
+    /// [`BondOrder::Coordinate`] makes `source` the donor.
     ///
     /// # Panics
     ///
@@ -644,7 +646,7 @@ pub trait MoleculeCore {
     /// adds bonds an input asked for checks first and reports the input.
     fn add_bond(&mut self, source: usize, target: usize, bond_order: BondOrder) {
         self.atom_bonds_mut()[source].push(BondTarget::new(target, bond_order));
-        self.atom_bonds_mut()[target].push(BondTarget::new(source, bond_order));
+        self.atom_bonds_mut()[target].push(BondTarget::new(source, bond_order.reversed()));
     }
 
     fn add_hydrogens(&mut self) {

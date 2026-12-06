@@ -389,7 +389,11 @@ pub fn feature_invariants<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<u32> {
 /// carbon compare equal.
 pub(super) fn bond_code(order: BondOrder) -> u8 {
     match order {
-        BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate => 1,
+        BondOrder::Single
+        | BondOrder::Up
+        | BondOrder::Down
+        | BondOrder::Coordinate
+        | BondOrder::CoordinateIn => 1,
         BondOrder::Double => 2,
         BondOrder::Triple => 3,
         BondOrder::Quadruple => 4,

@@ -465,7 +465,11 @@ pub(crate) fn tetrahedral_ring_closure_inverts<M: MoleculeCore + ?Sized>(
             !mol.hydrogen_folds_into_neighbour(bond.target())
                 && matches!(
                     bond.bond_order(),
-                    BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate
+                    BondOrder::Single
+                        | BondOrder::Up
+                        | BondOrder::Down
+                        | BondOrder::Coordinate
+                        | BondOrder::CoordinateIn
                 )
         })
 }

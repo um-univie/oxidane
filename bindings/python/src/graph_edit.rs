@@ -34,8 +34,9 @@ fn bond_order(symbol: &str) -> PyResult<BondOrder> {
         ":" => Ok(BondOrder::Aromatic),
         "$" => Ok(BondOrder::Quadruple),
         "->" => Ok(BondOrder::Coordinate),
+        "<-" => Ok(BondOrder::CoordinateIn),
         _ => Err(PyValueError::new_err(
-            "bond order must be -, =, #, :, $ or ->",
+            "bond order must be -, =, #, :, $, -> or <-",
         )),
     }
 }
@@ -308,7 +309,7 @@ pub(super) fn with_bond(
 fn order_units(order: Option<BondOrder>) -> PyResult<i32> {
     match order {
         None => Ok(0),
-        Some(BondOrder::Single | BondOrder::Coordinate) => Ok(1),
+        Some(BondOrder::Single | BondOrder::Coordinate | BondOrder::CoordinateIn) => Ok(1),
         Some(BondOrder::Double) => Ok(2),
         Some(BondOrder::Triple) => Ok(3),
         Some(BondOrder::Quadruple) => Ok(4),

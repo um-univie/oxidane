@@ -484,7 +484,11 @@ impl Molecule3D {
                     Some(0) | None => {}
                     Some(stereo) => wedges.push((bond.atom1, bond.atom2, stereo)),
                 }
-                for (from, to) in [(bond.atom1, bond.atom2), (bond.atom2, bond.atom1)] {
+                let orders = [bond.bond_order, bond.bond_order.reversed()];
+                for ((from, to), order) in [(bond.atom1, bond.atom2), (bond.atom2, bond.atom1)]
+                    .into_iter()
+                    .zip(orders)
+                {
                     let held = bonds
                         .get_mut(from)
                         .ok_or(SDFParseError::MOLParseError(MOLParseError::InvalidBond))?;
@@ -493,7 +497,7 @@ impl Molecule3D {
                             from,
                         )));
                     }
-                    held.push(BondTarget::new(to, bond.bond_order));
+                    held.push(BondTarget::new(to, order));
                 }
             }
             let mut molecule = Molecule3D {

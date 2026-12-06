@@ -52,6 +52,12 @@ pub struct AtomInvariant {
     /// electron came out on was then decided by the input's atom order rather
     /// than by the molecule.
     radical_state: u8,
+    /// How many dative bonds the atom accepts. The canonization graph labels
+    /// a dative bond the same whichever end it is read from, so the arrow's
+    /// direction is told by its ends: `[NH3]->[BH3]` and `[NH3]<-[BH3]` are
+    /// different molecules. Zero, and so no change to any ordering, on a
+    /// molecule without dative bonds.
+    dative_bonds_accepted: u8,
     /// The atom's class, as in `[CH3:1]`, where the caller asks for classes to
     /// count; zero otherwise. Classes are no part of the molecule, so the
     /// ordinary canonical form ignores them. An atom-mapped writing still
@@ -95,6 +101,7 @@ impl AtomInvariant {
             heavy_atom_bond_count,
             hydrogen_isotopes,
             radical_state,
+            dative_bonds_accepted: 0,
             atom_class: 0,
         }
     }
@@ -688,7 +695,7 @@ pub trait MoleculeGraph: MoleculeCore {
         }
         hydrogen_isotopes.sort_unstable_by(|first, second| second.cmp(first));
 
-        AtomInvariant::new(
+        let mut invariant = AtomInvariant::new(
             atomic_number,
             charge,
             is_aromatic,
@@ -698,7 +705,12 @@ pub trait MoleculeGraph: MoleculeCore {
             heavy_atom_bond_count as u8,
             hydrogen_isotopes,
             radical_state,
-        )
+        );
+        invariant.dative_bonds_accepted = bonds
+            .iter()
+            .filter(|bond| bond.bond_order() == BondOrder::CoordinateIn)
+            .count() as u8;
+        invariant
     }
 }
 

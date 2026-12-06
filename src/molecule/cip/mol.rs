@@ -142,7 +142,7 @@ impl CipMol {
                     BondOrder::Quadruple => 4,
                     // Unresolved aromatic: read as single, as RDKit does.
                     BondOrder::Aromatic => 1,
-                    BondOrder::Coordinate => 0,
+                    BondOrder::Coordinate | BondOrder::CoordinateIn => 0,
                 };
                 let key = (atom.min(other), atom.max(other));
                 list.push(CipBond {

@@ -401,6 +401,7 @@ fn has_ionic_metal_bond(molecule: &MolecularGraph) -> bool {
 /// electron. Returns whether anything was broken.
 fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
     let mut broken = Vec::new();
+    let mut donated = Vec::new();
     for metal in 0..molecule.atomic_numbers().len() {
         if !is_ionic_metal(molecule.atomic_numbers()[metal]) {
             continue;
@@ -411,6 +412,11 @@ fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
                 && takes_metal_electron(molecule.atomic_numbers()[partner])
             {
                 broken.push((metal, partner));
+            } else if bond.bond_order() == BondOrder::CoordinateIn {
+                // A dative bond is the ligand's lone pair, and the ligand
+                // takes it back: no charge moves, as RDKit's
+                // `MetalDisconnector` has it.
+                donated.push((metal, partner));
             }
         }
     }
@@ -420,7 +426,11 @@ fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
         *molecule.get_atom_charge_mut(partner) -= 1;
         clear_tetrahedral(molecule, partner);
     }
-    !broken.is_empty()
+    for &(metal, partner) in &donated {
+        remove_bond(molecule, metal, partner);
+        clear_tetrahedral(molecule, partner);
+    }
+    !broken.is_empty() || !donated.is_empty()
 }
 
 // ---------------------------------------------------------------- spellings

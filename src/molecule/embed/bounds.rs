@@ -117,7 +117,11 @@ pub(super) fn vdw_radius(atomic_number: u8) -> f64 {
 /// simplification since real increments are element-pair-specific.
 fn bond_order_factor(order: BondOrder) -> f64 {
     match order {
-        BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate => {
+        BondOrder::Single
+        | BondOrder::Up
+        | BondOrder::Down
+        | BondOrder::Coordinate
+        | BondOrder::CoordinateIn => {
             SINGLE_BOND_RADIUS_SCALE
         }
         BondOrder::Aromatic => AROMATIC_BOND_RADIUS_SCALE,

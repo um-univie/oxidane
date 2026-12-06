@@ -942,9 +942,11 @@ impl<'a> SMARTSMatcher<'a> {
             BondExpression::Quadruple => {
                 self.get_bond_order(atom1, atom2) == Some(BondOrder::Quadruple)
             }
-            BondExpression::Coordinate => {
-                self.get_bond_order(atom1, atom2) == Some(BondOrder::Coordinate)
-            }
+            // The query does not keep the arrow's direction; see
+            // `BondExpression::Coordinate`.
+            BondExpression::Coordinate => self
+                .get_bond_order(atom1, atom2)
+                .is_some_and(BondOrder::is_dative),
 
             BondExpression::Single => {
                 self.get_bond_order(atom1, atom2)

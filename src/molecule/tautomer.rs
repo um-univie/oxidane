@@ -2109,7 +2109,11 @@ fn used_valence<M: Molecule + ?Sized>(molecule: &M, atom: usize) -> Option<i64> 
     let mut bonded = 0i64;
     for bond in bonds {
         bonded += match bond.bond_order() {
-            BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate => 1,
+            BondOrder::Single
+            | BondOrder::Up
+            | BondOrder::Down
+            | BondOrder::Coordinate
+            | BondOrder::CoordinateIn => 1,
             BondOrder::Double => 2,
             BondOrder::Triple => 3,
             BondOrder::Quadruple => 4,

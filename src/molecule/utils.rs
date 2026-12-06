@@ -11,7 +11,9 @@ pub fn decrease_bond(bond: &mut BondTarget) {
         BondOrder::Triple => bond.bond_order = BondOrder::Double,
         BondOrder::Quadruple => bond.bond_order = BondOrder::Triple,
         BondOrder::Aromatic => bond.bond_order = BondOrder::Single,
-        BondOrder::Coordinate => panic!("Cannot decrease bond beyond coordinate bond"),
+        BondOrder::Coordinate | BondOrder::CoordinateIn => {
+            panic!("Cannot decrease bond beyond coordinate bond")
+        }
     }
 }
 

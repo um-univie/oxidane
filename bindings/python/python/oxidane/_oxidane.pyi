@@ -678,8 +678,9 @@ class PyMolecule:
     def bonds(self) -> List[tuple[int, int, str]]:
         r"""Every bond once, as ``(begin, end, symbol)`` with ``begin < end``.
 
-        Symbols are ``-``, ``=``, ``#``, ``:``, ``$``, ``->`` and the directional
-        ``/`` and ``\\``.
+        Symbols are ``-``, ``=``, ``#``, ``:``, ``$``, the directional ``/`` and
+        ``\\``, and ``->`` or ``<-`` for a dative bond, read from ``begin``:
+        ``->`` when ``begin`` gives the electron pair.
 
         >>> import oxidane as ox
         >>> ox.Molecule("C=O").bonds()[0]

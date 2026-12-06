@@ -21,6 +21,7 @@ mod smarts_tests;
 mod ring_aromaticity_tests;
 mod smiles_tests;
 mod atom_class_tests;
+mod dative_bond_tests;
 mod split_tests;
 mod tautomer_tests;
 

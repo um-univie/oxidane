@@ -483,19 +483,30 @@ class PyMolecule:
         '[CH3:3][OH:4]'
         """
     def parent(self, *, disconnect_metals: bool = True, neutralize: bool = True,
-               strip_salts: bool = True, tautomer: bool = True) -> PyMolecule:
+               strip_salts: bool = True, tautomer: bool = True,
+               inorganic: bool = False) -> PyMolecule:
         r"""This molecule's parent compound, as :func:`parent_compound` describes
         it, as a molecule. Atom classes stay on the atoms they were on, so a
         caller can follow each atom into the parent: give every atom its index
         plus one with :meth:`with_atom_classes` and read :meth:`atom_classes`
         back. Hydrogens added or moved carry no class, nor does an atom whose
-        component was dropped as a counterion.
+        component was dropped as a counterion. ``inorganic=True`` standardizes
+        a record without carbon too, as a structure database does.
 
         >>> import oxidane as ox
         >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")
         >>> parent = salt.with_atom_classes([1, 2, 3, 4, 5]).parent(tautomer=False)
         >>> parent.to_smiles(atom_classes=True)
         '[OH:4][C:2](=[O:3])[CH3:1]'
+        """
+    def largest_fragment(self) -> PyMolecule:
+        r"""The largest component, as RDKit's ``LargestFragmentChooser`` picks it:
+        the most atoms, hydrogens counted, then the greatest molecular weight,
+        then the first canonical SMILES. Atom classes are kept.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)[O-].[Na+].O").largest_fragment().to_canonical_smiles()
+        'O=C([O-])C'
         """
     def without_isotopes(self) -> PyMolecule:
         r"""A copy with every isotope label removed.

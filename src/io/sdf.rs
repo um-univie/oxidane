@@ -288,6 +288,21 @@ pub enum SDFParseError {
     IoError(std::io::Error),
 }
 
+/// The atomic number of a MOL block's atom symbol. The query and
+/// R-group symbols reaction and pathway databases use for an unspecified
+/// part of a structure -- `*`, `A`, `Q`, `R`, `R#` and numbered `R1`, `R2`
+/// -- are read as the wildcard atom, which SMILES writes `*`.
+fn molfile_atomic_number(symbol: &str) -> Option<u8> {
+    if let Some(atomic_number) = symbol.atomic_number() {
+        return Some(atomic_number);
+    }
+    let numbered_r_group = symbol
+        .strip_prefix('R')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    (matches!(symbol, "*" | "A" | "Q" | "R" | "R#") || numbered_r_group)
+        .then_some(crate::atom::WILDCARD_ATOMIC_NUMBER)
+}
+
 pub fn parse_sdf_file<R: BufRead>(reader: R) -> Result<Vec<SDFEntry>, SDFParseError> {
     let mut entries = Vec::new();
     let mut lines = reader.lines();
@@ -415,7 +430,7 @@ impl Molecule3D {
             let mut isotopes = vec![0u16; number_of_atoms];
 
             for atom in &entry.mol_file.atoms {
-                atomic_numbers.push(atom.symbol.as_str().atomic_number().ok_or(
+                atomic_numbers.push(molfile_atomic_number(atom.symbol.as_str()).ok_or(
                     SDFParseError::MOLParseError(MOLParseError::InvalidAtom(
                         atom.symbol.to_string(),
                     )),

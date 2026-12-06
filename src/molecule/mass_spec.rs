@@ -116,6 +116,13 @@ pub struct ParentOptions {
     /// documentation then hold for each tautomer separately. For a database
     /// that standardizes charges and tautomers as separate steps.
     pub tautomer: bool,
+    /// Standardize a record without carbon too. Off by default: a spectral
+    /// library has no organic compound for such a record to be the parent
+    /// of, so it comes back after the metals and spellings only. A structure
+    /// database standardizes `[OH3+]` to water and a phosphate anion to
+    /// phosphoric acid like any other record. A transition-metal ion written
+    /// as its own component still marks a complex, which is left as written.
+    pub inorganic: bool,
 }
 
 impl Default for ParentOptions {
@@ -125,6 +132,7 @@ impl Default for ParentOptions {
             neutralize: true,
             strip_salts: true,
             tautomer: true,
+            inorganic: false,
         }
     }
 }
@@ -215,7 +223,7 @@ fn parents_with(
     // is written back as it came.
     let complex = components.iter().any(is_metal_ion);
     let organic = components.iter().any(has_carbon);
-    let tautomerized = !complex && organic;
+    let tautomerized = !complex && (organic || options.inorganic);
     let parents: Vec<MolecularGraph> = if !tautomerized {
         components
     } else {
@@ -294,6 +302,38 @@ fn read_back(canonizer: &mut Canonizer, component: &MolecularGraph) -> Molecular
         *again.atom_classes_mut() = Some(carried);
     }
     canonizer.canonize(&again)
+}
+
+/// The largest component, as RDKit's `LargestFragmentChooser` picks it: the
+/// most atoms, hydrogens counted, then the greatest molecular weight, then
+/// the first canonical SMILES. `None` for no components.
+///
+/// ```
+/// use oxidane::molecule::mass_spec::largest_component;
+/// use oxidane::prelude::*;
+/// let parts = MolecularGraph::from_smiles("CC(=O)[O-].[Na+].O").unwrap();
+/// let largest = largest_component(parts).unwrap();
+/// assert_eq!(largest.to_smiles(), "CC(=O)[O-]");
+/// ```
+pub fn largest_component(components: Vec<MolecularGraph>) -> Option<MolecularGraph> {
+    use crate::molecule::descriptors::MolecularDescriptors;
+    with_canonizer(|canonizer| {
+        components
+            .into_iter()
+            .map(|component| {
+                let key = canonizer.canonize(&component).to_smiles();
+                (component, key)
+            })
+            .min_by(|(left, left_key), (right, right_key)| {
+                right
+                    .atomic_numbers()
+                    .len()
+                    .cmp(&left.atomic_numbers().len())
+                    .then_with(|| right.molecular_weight().total_cmp(&left.molecular_weight()))
+                    .then_with(|| left_key.cmp(right_key))
+            })
+            .map(|(component, _)| component)
+    })
 }
 
 /// The atoms carrying a double bond's geometry.

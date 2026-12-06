@@ -290,7 +290,10 @@ pub trait MoleculeCore {
                 BondOrder::Triple => 6,
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
-                BondOrder::Coordinate => 2,
+                // A dative bond counts toward the acceptor's valence only, as
+                // RDKit has it, and the acceptor is a metal or boron whose
+                // valence nothing reads: `[n]->[Ag]` stays a pyridine.
+                BondOrder::Coordinate => 0,
             })
             .sum::<i8>())
             / 2

@@ -17,7 +17,9 @@ use oxidane::io::{
 use oxidane::molecule::base::MoleculeCore;
 use oxidane::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
 use oxidane::io::{ReactionRecord, ReactionRecordError};
-use oxidane::molecule::mass_spec::{ParentOptions, parent_components, parent_smiles};
+use oxidane::molecule::mass_spec::{
+    ParentOptions, largest_component, parent_components, parent_smiles,
+};
 use oxidane::molecule::reaction::ReactionSmarts as RustReaction;
 use oxidane::molecule::tautomer::{TautomerRules, normalized_smiles, tautomer_key_from_smiles};
 use oxidane::molecule::{MolecularGraph, Molecule3D};
@@ -797,30 +799,46 @@ impl PyMolecule {
     /// caller can follow each atom into the parent: give every atom its index
     /// plus one with :meth:`with_atom_classes` and read :meth:`atom_classes`
     /// back. Hydrogens added or moved carry no class, nor does an atom whose
-    /// component was dropped as a counterion.
+    /// component was dropped as a counterion. ``inorganic=True`` standardizes
+    /// a record without carbon too, as a structure database does.
     ///
     /// >>> import oxidane as ox
     /// >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")
     /// >>> parent = salt.with_atom_classes([1, 2, 3, 4, 5]).parent(tautomer=False)
     /// >>> parent.to_smiles(atom_classes=True)
     /// '[OH:4][C:2](=[O:3])[CH3:1]'
-    #[pyo3(signature = (*, disconnect_metals=true, neutralize=true, strip_salts=true, tautomer=true))]
+    #[pyo3(signature = (*, disconnect_metals=true, neutralize=true, strip_salts=true, tautomer=true, inorganic=false))]
     fn parent(
         &self,
         disconnect_metals: bool,
         neutralize: bool,
         strip_salts: bool,
         tautomer: bool,
+        inorganic: bool,
     ) -> PyResult<Self> {
         let mut options = ParentOptions::default();
         options.disconnect_metals = disconnect_metals;
         options.neutralize = neutralize;
         options.strip_salts = strip_salts;
         options.tautomer = tautomer;
+        options.inorganic = inorganic;
         let components = self.inner.split_components().map_err(value_error)?;
         let parents = parent_components(components, &options);
         Ok(Self {
             inner: MolecularGraph::combine(&parents.iter().collect::<Vec<_>>()),
+        })
+    }
+    /// The largest component, as RDKit's ``LargestFragmentChooser`` picks it:
+    /// the most atoms, hydrogens counted, then the greatest molecular weight,
+    /// then the first canonical SMILES. Atom classes are kept.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CC(=O)[O-].[Na+].O").largest_fragment().to_canonical_smiles()
+    /// 'O=C([O-])C'
+    fn largest_fragment(&self) -> PyResult<Self> {
+        let components = self.inner.split_components().map_err(value_error)?;
+        Ok(Self {
+            inner: largest_component(components).unwrap_or_else(|| self.inner.clone()),
         })
     }
     /// A copy with every isotope label removed.

@@ -735,3 +735,39 @@ fn without_the_tautomer_the_charged_atom_takes_the_proton() {
     assert!(written.contains("[OH:6]"), "{written}");
     assert!(written.contains("=[O:5]"), "{written}");
 }
+
+/// With `inorganic` a record without carbon is standardized too.
+#[test]
+fn inorganic_records_are_standardized_when_asked() {
+    let options = ParentOptions {
+        inorganic: true,
+        tautomer: false,
+        strip_salts: false,
+        ..ParentOptions::default()
+    };
+    let parent = |smiles: &str| parent_smiles(smiles, &options).unwrap();
+    assert_eq!(parent("[OH3+]"), canonical("O"));
+    assert_eq!(parent("OP(=O)([O-])[O-]"), canonical("OP(=O)(O)O"));
+    // The default leaves them alone.
+    assert_eq!(
+        super::mass_spec_tests::parent("[OH3+]"),
+        canonical("[OH3+]")
+    );
+    // A complex keeps its charges.
+    assert_eq!(parent("[F-].[F-].[Fe+2]"), canonical("[F-].[F-].[Fe+2]"));
+}
+
+#[test]
+fn largest_component_as_rdkit_picks_it() {
+    use crate::molecule::mass_spec::largest_component;
+    let largest = |smiles: &str| {
+        let parts = MolecularGraph::from_smiles(smiles).unwrap();
+        canonical(&largest_component(parts).unwrap().to_smiles())
+    };
+    assert_eq!(
+        largest("O.O.O=P([O-])([O-])[O-].[Fe+3]"),
+        canonical("O=P([O-])([O-])[O-]")
+    );
+    assert_eq!(largest("ClCC1CO1.NCCN"), canonical("NCCN"));
+    assert_eq!(largest("CCO"), canonical("CCO"));
+}

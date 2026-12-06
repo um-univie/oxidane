@@ -533,3 +533,27 @@ fn a_flat_azo_bond_keeps_its_geometry() {
         assert_eq!(canonize_mol(&read).to_smiles(), expected, "{smiles}");
     }
 }
+
+#[test]
+fn query_and_r_group_atoms_read_as_wildcards() {
+    for (symbol, expected) in [
+        ("*  ", 0),
+        ("R# ", 0),
+        ("R1 ", 0),
+        ("A  ", 0),
+        ("Q  ", 0),
+        ("Rb ", 37),
+    ] {
+        let block = format!(
+            "\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.0000    0.0000    0.0000 {symbol} 0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0  0  0  0\nM  END\n"
+        );
+        let entries = crate::io::parse_sdf_file(std::io::Cursor::new(block.as_bytes())).unwrap();
+        let molecules = crate::molecule::Molecule3D::from_sdf_entries(entries).unwrap();
+        // Element symbols that start with R stay elements.
+        assert_eq!(
+            molecules[0].to_graph().atomic_numbers()[1],
+            expected,
+            "{symbol}"
+        );
+    }
+}

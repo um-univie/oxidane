@@ -95,7 +95,17 @@ impl ReactionRecord {
     /// a CXSMILES extension or a name, is ignored.
     pub fn from_reaction_smiles(smiles: &str) -> Result<Self, ReactionRecordError> {
         let text = smiles.split_whitespace().next().unwrap_or("");
-        let sides: Vec<&str> = text.split('>').collect();
+        // A `>` right after a `-` is the head of a dative bond, `N->[Mg]`,
+        // and separates nothing.
+        let mut sides: Vec<&str> = Vec::new();
+        let mut start = 0;
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'>' && !(index > 0 && text.as_bytes()[index - 1] == b'-') {
+                sides.push(&text[start..index]);
+                start = index + 1;
+            }
+        }
+        sides.push(&text[start..]);
         if sides.len() != 3 {
             return Err(ReactionRecordError::NotAReaction(smiles.to_string()));
         }
@@ -224,12 +234,27 @@ impl ReactionRecord {
         let write = |molecules: &[MolecularGraph]| {
             let mut written: Vec<String> = molecules
                 .iter()
+                // Read back through SMILES first: a molecule from an RXN
+                // file keeps its hydrogens as atoms, and canonisation is
+                // defined on the hydrogen-suppressed graph a SMILES gives.
                 .map(|molecule| {
-                    if atom_classes {
-                        canonize_mol_with_atom_classes(molecule).to_smiles_with_atom_classes()
+                    let written = if atom_classes {
+                        molecule.to_smiles_with_atom_classes()
                     } else {
-                        canonize_mol(molecule).to_smiles()
-                    }
+                        molecule.to_smiles()
+                    };
+                    MolecularGraph::from_smiles(&written)
+                        .unwrap_or_else(|_| vec![molecule.clone()])
+                        .iter()
+                        .map(|part| {
+                            if atom_classes {
+                                canonize_mol_with_atom_classes(part).to_smiles_with_atom_classes()
+                            } else {
+                                canonize_mol(part).to_smiles()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(".")
                 })
                 .collect();
             written.sort();

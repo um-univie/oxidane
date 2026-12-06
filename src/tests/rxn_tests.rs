@@ -1,6 +1,7 @@
 //! Recorded reactions read from reaction SMILES and RXN files.
 
 use crate::io::{ReactionRecord, ReactionRecordError};
+use crate::prelude::*;
 
 const ESTERIFICATION: &str =
     "[CH3:1][C:2](=[O:3])[OH:4].[CH3:5][OH:6]>[H+]>[CH3:1][C:2](=[O:3])[O:6][CH3:5].[OH2:4]";
@@ -141,5 +142,33 @@ fn rxn_and_reaction_smiles_agree() {
     assert_eq!(
         from_file.to_canonical_reaction_smiles(true),
         from_smiles.to_canonical_reaction_smiles(true)
+    );
+}
+
+#[test]
+fn rxn_with_an_r_group() {
+    let block = RXN.replacen(
+        "1.0000    0.0000    0.0000 O   0",
+        "1.0000    0.0000    0.0000 R#  0",
+        1,
+    );
+    let reaction = ReactionRecord::from_rxn(&block).unwrap();
+    assert_eq!(reaction.reactants[0].atomic_numbers()[1], 0);
+}
+
+/// Hydrogens drawn as atoms give the same canonical reaction SMILES as
+/// hydrogens folded into counts. The molecule is dihydropteroate as an
+/// EC-BLAST RXN file in ChemRecon draws it, every hydrogen an atom.
+#[test]
+fn canonical_rxn_with_explicit_hydrogens() {
+    let mol = include_str!("../../tests/dihydropteroate_explicit_h.mol");
+    let rxn = format!("$RXN\n\n  test\n\n  1  0\n$MOL\n{mol}");
+    let reaction = ReactionRecord::from_rxn(&rxn).unwrap();
+    let smiles = reaction.to_reaction_smiles(false);
+    assert_eq!(
+        reaction.to_canonical_reaction_smiles(false),
+        ReactionRecord::from_reaction_smiles(&smiles)
+            .unwrap()
+            .to_canonical_reaction_smiles(false)
     );
 }

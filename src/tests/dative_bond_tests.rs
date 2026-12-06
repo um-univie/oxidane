@@ -189,3 +189,48 @@ fn a_reaction_forms_and_breaks_dative_bonds_the_way_it_says() {
     let wrong_way = ReactionSmarts::parse("[N:1]<-[Cu+2:2]>>[N:1].[Cu+2:2]").unwrap();
     assert!(wrong_way.apply(&complex).is_empty());
 }
+
+#[test]
+fn bonds_that_overfill_a_donor_beside_a_metal_are_read_as_dative() {
+    for (smiles, dative) in [
+        ("C1=CC=N([Ag+])C=C1", "[Ag+]<-n1ccccc1"),
+        ("c1ccn([Ag+])cc1", "[Ag+]<-n1ccccc1"),
+        ("[NH3][Pt]([NH3])(Cl)Cl", "[NH3]->[Pt](<-[NH3])(Cl)Cl"),
+        ("CS(C)[Pt]", "CS(C)->[Pt]"),
+        ("[OH2][Cu+2]", "[OH2]->[Cu+2]"),
+    ] {
+        assert_eq!(canonical(smiles), canonical(dative), "{smiles}");
+    }
+    // At a valence its element has, a bond to a metal stays a bond.
+    for smiles in [
+        "N[Cu]",
+        "CC(=O)O[Na]",
+        "C[N+](C)(C)[Cu]",
+        "c1cc[n]([Mg+])c1",
+    ] {
+        let mol = MolecularGraph::from_smiles(smiles).unwrap();
+        assert!(
+            mol.iter().all(|part| part
+                .atom_bonds()
+                .iter()
+                .flatten()
+                .all(|bond| !bond.bond_order().is_dative())),
+            "{smiles}"
+        );
+    }
+}
+
+/// A porphyrin drawn aromatic with four plain bonds to its metal: the
+/// Kekulé structure decides which two nitrogens lend a pair.
+#[test]
+fn an_aromatic_porphyrin_bonded_to_its_metal() {
+    let mol = read(
+        "[Mg]123n4c5c(c(c4C=C6N1=C(C=c7n2c(c(c7C)CCC(O)=O)=CC8=N3C(=C5)C(C)=C8CCC(O)=O)C(C=C)=C6C)C=C)C",
+    );
+    let magnesium = mol.atomic_numbers().iter().position(|&z| z == 12).unwrap();
+    let accepted = mol.atom_bonds()[magnesium]
+        .iter()
+        .filter(|bond| bond.bond_order() == BondOrder::CoordinateIn)
+        .count();
+    assert_eq!(accepted, 2);
+}

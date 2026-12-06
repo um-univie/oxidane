@@ -1131,6 +1131,134 @@ pub(crate) trait CoreInternals: MoleculeCore {
         }
     }
 
+    /// Rewrites as a dative bond each bond to a metal that leaves a
+    /// non-metal over its valence.
+    ///
+    /// Porphyrins, corrins and other chelates are drawn, in molfiles above
+    /// all, with every nitrogen bonded to the metal by a plain single bond.
+    /// Two of a porphyrin's four nitrogens then carry four bonds, which no
+    /// neutral nitrogen has; the other two, three. The four-bonded ones are
+    /// lending their lone pair, and a dative bond from the nitrogen to the
+    /// metal says exactly that, with every atom at a valence it can have.
+    /// This is RDKit's `cleanupOrganometallics`, and it is not a guess: a
+    /// neutral four-bonded nitrogen beside a metal has no other reading.
+    ///
+    /// A donor is N, P, As, O, S, Se or a halogen whose valence, its formal
+    /// charge allowed for, is none its element has; its bonds to metals are
+    /// made dative, the heaviest metal first, until it has one. An atom no
+    /// number of them would bring to an allowed valence is left as drawn.
+    ///
+    /// An atom written aromatic is left to
+    /// [`CoreInternals::aromatic_dative_bonds_to_metals`]: its valence is not
+    /// a whole number until the ring is kekulized, and the pyrrole-type
+    /// nitrogens of a porphyrin, which bond to the metal, round to the same
+    /// count as the pyridine-type ones, which lend it a pair.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    ///
+    /// // Pyridine bonded to silver by a single bond: read as it donates.
+    /// let mol = MolecularGraph::from_smiles_single("C1=CC=N([Ag+])C=C1").unwrap();
+    /// assert_eq!(mol.get_bond_order(3, 4), BondOrder::Coordinate);
+    /// ```
+    fn dative_bonds_to_metals(&mut self) {
+        let mut changes: Vec<(usize, usize)> = Vec::new();
+        for atom in 0..self.len() {
+            let atomic_number = self.get_atomic_number(atom);
+            if !matches!(atomic_number, 7 | 8 | 9 | 15 | 16 | 17 | 33 | 34 | 35 | 53)
+                || self.atom_bonds()[atom]
+                    .iter()
+                    .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+            {
+                continue;
+            }
+            let Some(valences) = atomic_number.valencies() else {
+                continue;
+            };
+            let shift = charge_valency_shift(atomic_number, self.get_atom_charge(atom));
+            let allowed: Vec<i8> = valences.map(|valence| valence + shift).collect();
+            let mut valence = self.actual_valency(atom);
+            if allowed.contains(&valence) {
+                continue;
+            }
+            let mut metals: Vec<usize> = self.atom_bonds()[atom]
+                .iter()
+                .filter(|bond| bond.bond_order() == BondOrder::Single)
+                .map(|bond| bond.target())
+                .filter(|&target| is_metal(self.get_atomic_number(target)))
+                .collect();
+            metals.sort_by_key(|&metal| (std::cmp::Reverse(self.get_atomic_number(metal)), metal));
+            let mut chosen = Vec::new();
+            for metal in metals {
+                if allowed.contains(&valence) {
+                    break;
+                }
+                chosen.push(metal);
+                valence -= 1;
+            }
+            if allowed.contains(&valence) {
+                changes.extend(chosen.into_iter().map(|metal| (atom, metal)));
+            }
+        }
+        for (donor, metal) in changes {
+            for (first, second, order) in [
+                (donor, metal, BondOrder::Coordinate),
+                (metal, donor, BondOrder::CoordinateIn),
+            ] {
+                if let Some(bonds) = self.get_atom_bonds_mut(first) {
+                    for bond in bonds.iter_mut() {
+                        if bond.target() == second {
+                            bond.bond_order = order;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rewrites as dative the single bonds from aromatic N, P, O, S and Se to
+    /// metals, and says whether there were any.
+    ///
+    /// For a reader whose aromatic rings will not kekulize as drawn: pyridine
+    /// bonded to silver, `c1ccn([Ag+])cc1`, has no Kekulé structure while the
+    /// nitrogen spends a bond on the silver, and one once it lends the silver
+    /// its lone pair instead. The reader keeps the rewrite only if the ring
+    /// then kekulizes.
+    fn aromatic_dative_bonds_to_metals(&mut self) -> bool {
+        let mut changes: Vec<(usize, usize)> = Vec::new();
+        for atom in 0..self.len() {
+            if !matches!(self.get_atomic_number(atom), 7 | 8 | 15 | 16 | 34)
+                || !self.atom_bonds()[atom]
+                    .iter()
+                    .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+            {
+                continue;
+            }
+            for bond in self.atom_bonds()[atom].iter() {
+                if bond.bond_order() == BondOrder::Single
+                    && is_metal(self.get_atomic_number(bond.target()))
+                {
+                    changes.push((atom, bond.target()));
+                }
+            }
+        }
+        for &(donor, metal) in &changes {
+            for (first, second, order) in [
+                (donor, metal, BondOrder::Coordinate),
+                (metal, donor, BondOrder::CoordinateIn),
+            ] {
+                if let Some(bonds) = self.get_atom_bonds_mut(first) {
+                    for bond in bonds.iter_mut() {
+                        if bond.target() == second {
+                            bond.bond_order = order;
+                        }
+                    }
+                }
+            }
+        }
+        !changes.is_empty()
+    }
+
     fn check_for_metal_center(&self, system: &BitSet) -> bool {
         system.iter().any(|atom_idx| {
             let atomic_number = self.atomic_numbers()[atom_idx];
@@ -1536,6 +1664,17 @@ pub fn cycle_to_bitset(cycle: &[usize]) -> BitSet {
 /// Using `charge.abs()` for everything gets the anions right and every cation
 /// wrong, which is what this replaced.
 #[inline]
+/// The metals, for reading a bond to one as dative: the alkali and
+/// alkaline-earth metals, aluminium, the transition metals, the lanthanides
+/// and actinides, and the post-transition metals gallium to bismuth. The
+/// metalloids (B, Si, Ge, As, Sb, Te) are not among them.
+pub(crate) fn is_metal(atomic_number: u8) -> bool {
+    matches!(
+        atomic_number,
+        3 | 4 | 11 | 12 | 13 | 19..=31 | 37..=50 | 55..=83 | 87..=103
+    )
+}
+
 pub(crate) fn charge_valency_shift(atomic_number: u8, charge: i8) -> i8 {
     // The overwhelmingly common case, and the answer is zero for every branch
     // below, so it is worth not reaching them.

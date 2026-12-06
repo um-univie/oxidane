@@ -326,6 +326,7 @@ impl<'a> SMILESParser<'a> {
         let (mut molecules, write_orders) =
             SMILESParser::parse_fragments(smiles, options.ring_closure_after_branch)?;
         for (molecule, written) in molecules.iter_mut().zip(write_orders.iter()) {
+            molecule.dative_bonds_to_metals();
             molecule.charge_separate_hypervalent_nitrogen();
             molecule.add_hydrogens();
 
@@ -340,9 +341,17 @@ impl<'a> SMILESParser<'a> {
                 // structure here, where the answer can be refused; the call
                 // perception makes later finds the bonds already localized and
                 // returns at once.
-                molecule
-                    .localize_aromatic_bonds()
-                    .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                if let Err(failure) = molecule.localize_aromatic_bonds() {
+                    // An aromatic donor drawn bonded to a metal: see
+                    // `aromatic_dative_bonds_to_metals`.
+                    let mut dative = molecule.clone();
+                    if !(dative.aromatic_dative_bonds_to_metals()
+                        && dative.localize_aromatic_bonds().is_ok())
+                    {
+                        return Err(SMILESParseError::Kekulization(failure.to_string()));
+                    }
+                    *molecule = dative;
+                }
                 // Bonds are whole now, so an atom's count is exact; after
                 // perception an aromatic bond only counts as one and a half.
                 if options.check_valence {
@@ -359,9 +368,17 @@ impl<'a> SMILESParser<'a> {
             } else if options.check_valence {
                 // The bonds stay as written, so count them on a Kekulé copy.
                 let mut localized = molecule.clone();
-                localized
-                    .localize_aromatic_bonds()
-                    .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                if let Err(failure) = localized.localize_aromatic_bonds() {
+                    let mut dative = molecule.clone();
+                    if !dative.aromatic_dative_bonds_to_metals() {
+                        return Err(SMILESParseError::Kekulization(failure.to_string()));
+                    }
+                    localized = dative.clone();
+                    localized
+                        .localize_aromatic_bonds()
+                        .map_err(|_| SMILESParseError::Kekulization(failure.to_string()))?;
+                    *molecule = dative;
+                }
                 check_valences(&localized, smiles)?;
             }
         }

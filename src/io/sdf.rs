@@ -2,7 +2,7 @@ use crate::io::{MOLFile, MOLParseError, parse_mol_file};
 use crate::molecule::aromaticity::{
     AromaticityModel, MoleculeAromaticity, default_aromaticity_model,
 };
-use crate::molecule::base::MoleculeCore;
+use crate::molecule::base::{CoreInternals, MoleculeCore};
 use crate::molecule::bond::BondSet;
 use crate::molecule::bond::Bonds;
 use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
@@ -533,6 +533,7 @@ impl Molecule3D {
                 ..Default::default()
             };
 
+            molecule.dative_bonds_to_metals();
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }

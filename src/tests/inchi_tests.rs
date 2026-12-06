@@ -355,17 +355,88 @@ fn bare_protons_and_isoelectronic_ions_read() {
 fn hypervalent_centres_are_settled_before_charges() {
     assert_reads(&[
         // Periodate: I(VII) beside an oxide.
-        ("InChI=1S/H4IO6/c2-1(3,4,5,6)7/h2-5H/q-1", "OI(O)(O)(O)(=O)[O-]"),
+        (
+            "InChI=1S/H4IO6/c2-1(3,4,5,6)7/h2-5H/q-1",
+            "OI(O)(O)(O)(=O)[O-]",
+        ),
         // A phosphodiester's charge stays on an oxygen.
-        ("InChI=1S/C2H7O4P/c1-5-7(3,4)6-2/h1-2H3,(H,3,4)/p-1", "COP(=O)([O-])OC"),
+        (
+            "InChI=1S/C2H7O4P/c1-5-7(3,4)6-2/h1-2H3,(H,3,4)/p-1",
+            "COP(=O)([O-])OC",
+        ),
         // Hypochlorite: chlorine has one σ bond, too few to hold an ion past its octet.
         ("InChI=1S/ClO/c1-2/q-1", "[O-]Cl"),
         // Thiosulfate's charges stay on its oxygens.
-        ("InChI=1S/2Na.H2O3S2/c;;1-5(2,3)4/h;;(H2,1,2,3,4)/q2*+1;/p-2", "S=S(=O)([O-])[O-].[Na+].[Na+]"),
+        (
+            "InChI=1S/2Na.H2O3S2/c;;1-5(2,3)4/h;;(H2,1,2,3,4)/q2*+1;/p-2",
+            "S=S(=O)([O-])[O-].[Na+].[Na+]",
+        ),
         // Chlorine trioxide keeps its electron on an oxygen.
         ("InChI=1S/ClO3/c2-1(3)4", "[O]Cl(=O)=O"),
     ]);
     // The ring sulfur of a thiazolone anion is not given two double bonds.
-    let read = read("InChI=1S/C10H5N2O2S2/c13-5-1-2-6-7(3-5)16-10(11-6)9-12-8(14)4-15-9/h1-4,13H/q-1");
+    let read =
+        read("InChI=1S/C10H5N2O2S2/c13-5-1-2-6-7(3-5)16-10(11-6)9-12-8(14)4-15-9/h1-4,13H/q-1");
     assert!(!read.contains("=S="), "{read}");
+}
+
+/// A double bond `/b` gives a geometry is double in every reading, and a
+/// positive charge goes on fluorine only where nothing else can hold it.
+#[test]
+fn stated_double_bonds_hold_and_fluorine_is_no_cation() {
+    assert_reads(&[("InChI=1S/ClF4/c2-1(3,4)5/q+1", "F[Cl+](F)(F)F")]);
+    // A lysophospholipid record missing its amine hydrogens: the radical it
+    // needs goes on the nitrogen, and the 7,8 double bond stays.
+    let molecule = MolecularGraph::from_inchi(
+        "InChI=1S/C19H36NO7P/c1-2-3-4-5-6-7-8-9-10-11-12-13-19(22)25-16-18(21)17-27-28(23,24)26-15-14-20/h7-8,18,21H,2-6,9-17H2,1H3,(H,23,24)/q+1/p-1/b8-7+",
+    )
+    .unwrap();
+    let smiles = molecule
+        .iter()
+        .map(|m| m.to_smiles())
+        .collect::<Vec<_>>()
+        .join(".");
+    assert!(
+        smiles.contains("/C=C/") || smiles.contains("\\C=C\\"),
+        "{smiles}"
+    );
+    assert!(!smiles.contains("[CH+]"), "{smiles}");
+}
+
+/// InChI writes an acridinium perchlorate as perchloric acid and the dye less
+/// a proton; the dye is read back as the cation, which is the salt the record
+/// was and the reading whose own InChI is this one. An amine hydrochloride
+/// stays the neutral pair.
+#[test]
+fn quinoid_bases_take_back_a_mineral_acids_proton() {
+    assert_reads(&[
+        (
+            "InChI=1S/C21H20N4O4.ClHO4/c22-15-5-3-13-10-14-4-6-16(23)12-18(14)24(17(13)11-15)9-1-2-21(28)29-25-19(26)7-8-20(25)27;2-1(3,4)5/h3-6,10-12H,1-2,7-9H2,(H3,22,23);(H,2,3,4,5)",
+            "Nc1ccc2cc3ccc(N)cc3[n+](CCCC(=O)ON3C(=O)CCC3=O)c2c1.[O-]Cl(=O)(=O)=O",
+        ),
+        (
+            "InChI=1S/C17H17N3O2.ClHO4/c18-13-5-3-11-8-12-4-6-14(19)10-16(12)20(15(11)9-13)7-1-2-17(21)22;2-1(3,4)5/h3-6,8-10H,1-2,7H2,(H4,18,19,21,22);(H,2,3,4,5)",
+            "Nc1ccc2cc3ccc(N)cc3[n+](CCCC(=O)O)c2c1.[O-]Cl(=O)(=O)=O",
+        ),
+        (
+            "InChI=1S/C14H13N3.ClH/c1-17-13-7-11(15)4-2-9(13)6-10-3-5-12(16)8-14(10)17;/h2-8H,1H3,(H3,15,16);1H",
+            "Nc1ccc2cc3ccc(N)cc3[n+](C)c2c1.[Cl-]",
+        ),
+        ("InChI=1S/CH5N.ClH/c1-2;/h2H2,1H3;1H", "CN.Cl"),
+    ]);
+}
+
+/// A 2-aminothiazole hydrochloride is no quinoid base: it stays the neutral
+/// pair, with no carbocation.
+#[test]
+fn an_aminoheterocycle_hydrochloride_stays_a_neutral_pair() {
+    let molecules =
+        MolecularGraph::from_inchi("InChI=1S/C3H4N2S.ClH/c4-3-5-1-2-6-3;/h1-2H,(H2,4,5);1H")
+            .unwrap();
+    let smiles = molecules
+        .iter()
+        .map(|m| m.to_smiles())
+        .collect::<Vec<_>>()
+        .join(".");
+    assert!(!smiles.contains('+') && !smiles.contains('-'), "{smiles}");
 }

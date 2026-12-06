@@ -318,6 +318,159 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
+        let answer = self.canonize_settled(molecule);
+        self.without_tags_that_change_nothing(answer)
+    }
+
+    /// Takes off every stereo tag whose inversion gives the same molecule,
+    /// and canonizes what is left.
+    ///
+    /// `C[C@H](C)O` and `C[C@@H](C)O` are isopropanol, and so is `CC(C)O`;
+    /// the tag on a centre with two equivalent ligands, or the geometry on a
+    /// double bond with two equivalent substituents on one end (the `=C(C)C`
+    /// end of a terpenoid chain), describes nothing. Kept, it gave such a
+    /// record a key of its own: the same compound drawn without it did not
+    /// match. RDKit removes them, and ChemRecon had 201 molfile records keyed
+    /// apart from their RDKit conversions this way.
+    ///
+    /// The test is the definition, not an approximation of it: a tag is
+    /// taken off when the molecule with that one tag inverted canonizes to
+    /// the same string. Two ligands in one orbit of the constitution's
+    /// symmetry are not enough on their own -- the ring carbons of
+    /// cis-1,4-dimethylcyclohexane have such a pair and are stereogenic, and
+    /// so is the pseudo-asymmetric middle carbon of a pentitol whose arms
+    /// have opposite configurations. Only a tag with such a pair is tested,
+    /// so a molecule without symmetry pays nothing.
+    fn without_tags_that_change_nothing<T: Molecule + Clone + ToSMILES>(
+        &mut self,
+        molecule: T,
+    ) -> T {
+        let Some(classes) = molecule.chiral_classes() else {
+            return molecule;
+        };
+        if classes.iter().all(|&class| class == ChiralClass::None) {
+            return molecule;
+        }
+        let count = molecule.len();
+        let mut orbit: Vec<usize> = (0..count).collect();
+        fn root(orbit: &mut [usize], mut atom: usize) -> usize {
+            while orbit[atom] != atom {
+                orbit[atom] = orbit[orbit[atom]];
+                atom = orbit[atom];
+            }
+            atom
+        }
+        for permutation in &self.graph_automorphisms {
+            for (atom, &image) in permutation.iter().enumerate() {
+                if atom < count && image < count {
+                    let (a, b) = (root(&mut orbit, atom), root(&mut orbit, image));
+                    if a != b {
+                        orbit[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+        let orbit_of: Vec<usize> = (0..count).map(|atom| root(&mut orbit, atom)).collect();
+        // Two heavy neighbours in one orbit; a hydrogen is never one, the
+        // case of two of them being `clear_tags_on_centres_with_two_hydrogens`.
+        let tied = |atoms: &[usize]| {
+            let heavy: Vec<usize> = atoms
+                .iter()
+                .copied()
+                .filter(|&atom| molecule.atomic_numbers()[atom] != 1)
+                .map(|atom| orbit_of[atom])
+                .collect();
+            (0..heavy.len()).any(|i| heavy[i + 1..].contains(&heavy[i]))
+        };
+        let neighbours = |atom: usize, except: Option<usize>, double: bool| -> Vec<usize> {
+            molecule.atom_bonds()[atom]
+                .iter()
+                .filter(|bond| double || bond.bond_order() != BondOrder::Double)
+                .map(|bond| bond.target())
+                .filter(|&target| Some(target) != except)
+                .collect()
+        };
+
+        // Each candidate: the atoms whose tags go together, and the atom whose
+        // tag is inverted to test them.
+        let mut candidates: Vec<(Vec<usize>, usize)> = Vec::new();
+        for atom in 0..count {
+            match classes[atom] {
+                ChiralClass::TH(_) | ChiralClass::Clockwise | ChiralClass::Counterclockwise => {
+                    if tied(&neighbours(atom, None, true)) {
+                        candidates.push((vec![atom], atom));
+                    }
+                }
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise => {
+                    let Some(partner) = molecule.atom_bonds()[atom]
+                        .iter()
+                        .filter(|bond| bond.bond_order() == BondOrder::Double)
+                        .map(|bond| bond.target())
+                        .find(|&target| {
+                            matches!(
+                                classes[target],
+                                ChiralClass::CisTransClockwise
+                                    | ChiralClass::CisTransCounterclockwise
+                            )
+                        })
+                    else {
+                        continue;
+                    };
+                    if partner > atom
+                        && (tied(&neighbours(atom, Some(partner), false))
+                            || tied(&neighbours(partner, Some(atom), false)))
+                    {
+                        candidates.push((vec![atom, partner], atom));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if candidates.is_empty() {
+            return molecule;
+        }
+
+        let mut current = molecule;
+        let mut written: Option<String> = None;
+        for (tags, inverted) in candidates {
+            let flipped_class = match current.get_chiral_class(inverted) {
+                ChiralClass::TH(1) => ChiralClass::TH(2),
+                ChiralClass::TH(2) => ChiralClass::TH(1),
+                ChiralClass::Clockwise => ChiralClass::Counterclockwise,
+                ChiralClass::Counterclockwise => ChiralClass::Clockwise,
+                ChiralClass::CisTransClockwise => ChiralClass::CisTransCounterclockwise,
+                ChiralClass::CisTransCounterclockwise => ChiralClass::CisTransClockwise,
+                _ => continue,
+            };
+            let as_is = match &written {
+                Some(smiles) => smiles.clone(),
+                None => {
+                    let smiles = self.canonize_settled(current.clone()).to_smiles();
+                    written = Some(smiles.clone());
+                    smiles
+                }
+            };
+            let mut flipped = current.clone();
+            if let Some(classes) = flipped.chiral_classes_mut() {
+                classes[inverted] = flipped_class;
+            }
+            if self.canonize_settled(flipped).to_smiles() == as_is
+                && let Some(classes) = current.chiral_classes_mut()
+            {
+                for atom in tags {
+                    classes[atom] = ChiralClass::None;
+                }
+                written = None;
+            }
+        }
+        // Canonized once more either way: the tests left the canonizer's
+        // automorphisms describing whichever molecule they canonized last.
+        self.canonize_settled(current)
+    }
+
+    /// [`Canonizer::canonize_perceived`] without taking off tags that change
+    /// nothing.
+    fn canonize_settled<T: Molecule + Clone + ToSMILES>(&mut self, molecule: T) -> T {
         // Perception reads the atoms in the order they arrive in, and the
         // canonical order is not that order: a graphene flake's carbonyl ring
         // comes out Kekule from the molecule as written and aromatic from the

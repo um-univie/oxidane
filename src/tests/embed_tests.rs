@@ -1253,3 +1253,24 @@ mod tests {
         }
     }
 }
+
+/// A bridgehead at a cyclopropane fusion sits outside its neighbours'
+/// tetrahedron at its minimum; tagged housane embeds, with its stereo, as
+/// RDKit embeds it.
+#[test]
+fn housane_embeds_with_its_stereo() {
+    use crate::io::ToSMILES;
+    use crate::molecule::chirality::ChiralClassifier;
+    use crate::molecule::embed::Embed3D;
+    let canon = |s: &str| {
+        crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(s, true).unwrap()
+    };
+    for smiles in ["C1C[C@@H]2C[C@H]12", "C[C@@]12C[C@@H]1CC2", "C1[C@@H]2C[C@H]12"] {
+        let mut embedded = crate::prelude::MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .embed_3d()
+            .unwrap_or_else(|e| panic!("{smiles}: {e}"));
+        embedded.identify_chiral_classes();
+        assert_eq!(canon(&embedded.to_graph().to_smiles()), canon(smiles), "{smiles}");
+    }
+}

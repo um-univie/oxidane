@@ -89,11 +89,47 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
     // whose torsion across the double bond is -179.7 degrees, which is as trans
     // as a geometry gets, and still marks the bond 3. Reading the coordinates
     // there reports a configuration the file went out of its way to withhold.
-    let undefined: BondSet = wedges
+    let mut undefined: BondSet = wedges
         .iter()
         .filter(|&&(_, _, stereo)| stereo == 3 || stereo == 4)
         .map(|&(a, b, _)| (a.min(b), a.max(b)))
         .collect();
+    // A wavy single bond beside a double bond is the other way of saying it:
+    // the substituent may be on either side, so the double bond has no
+    // geometry either. MetaCyc's cinnamate draws its carboxyl that way, and
+    // the trans placement of the coordinates was read as E. The bond is read
+    // from its first atom, as wedges are. From an atom that could be a
+    // stereocentre it says that centre is unknown instead, so a double bond at
+    // its far end is left to the drawing.
+    let double_bonds_at = |atom: usize| -> Vec<(usize, usize)> {
+        molecule.atom_bonds()[atom]
+            .iter()
+            .filter(|bond| bond.bond_order() == BondOrder::Double)
+            .map(|bond| (atom.min(bond.target()), atom.max(bond.target())))
+            .collect()
+    };
+    let could_be_a_centre = |atom: usize| {
+        let bonds = &molecule.atom_bonds()[atom];
+        bonds.len() >= 3
+            && bonds
+                .iter()
+                .all(|bond| matches!(bond.bond_order(), BondOrder::Single))
+            && bonds
+                .iter()
+                .filter(|bond| molecule.get_atomic_number(bond.target()) == 1)
+                .count()
+                <= 1
+    };
+    for &(start, end, stereo) in wedges {
+        if stereo != 4 {
+            continue;
+        }
+        let mut ends = double_bonds_at(start);
+        if !could_be_a_centre(start) {
+            ends.extend(double_bonds_at(end));
+        }
+        undefined.extend(ends);
+    }
 
     let is_flat = molecule
         .positions
@@ -250,10 +286,11 @@ fn wedge_chirality(
         .iter()
         .filter(|v| v.length() > 1e-9)
         .fold(Vector3D::default(), |total, &v| total + v);
-    for slot in vectors.iter_mut() {
-        if slot.length() <= 1e-9 {
-            *slot = -sum;
-        }
+    let implicit: Vec<usize> = (0..vectors.len())
+        .filter(|&slot| vectors[slot].length() <= 1e-9)
+        .collect();
+    for &slot in &implicit {
+        vectors[slot] = -sum;
     }
 
     // The volume of the tetrahedron the four neighbours actually span, rather
@@ -265,8 +302,25 @@ fn wedge_chirality(
     // Every stereocentre whose wedge happened to point at its highest-indexed
     // neighbour was silently dropped — 84 of 1501 in the corpus, all of them
     // ring fusions where the wedge lands on a ring bond.
-    let signed_volume = (vectors[1] - vectors[0])
-        .dot(&(vectors[2] - vectors[0]).cross(&(vectors[3] - vectors[0])));
+    let volume = |vectors: &[Vector3D]| {
+        (vectors[1] - vectors[0]).dot(&(vectors[2] - vectors[0]).cross(&(vectors[3] - vectors[0])))
+    };
+    let mut signed_volume = volume(&vectors);
+    // Two drawn neighbours exactly opposite each other, as the ring bonds of
+    // a bridgehead often are, put the sum of the three on their line, and a
+    // hydrogen opposite it lands in the plane the other three span: the
+    // anhydro-sugar bridgehead of a MetaCyc peptidoglycan fragment lost its
+    // wedge that way. The hydrogen is then put in the plane of the page,
+    // opposite the drawn bonds, which is how RDKit reads a three-coordinate
+    // centre. It is the reading the drawing means: the bridgehead it gives
+    // closes the 1,6-anhydro bridge on the face the anomeric carbon's own
+    // wedge puts it, where putting the hydrogen behind the wedge gave a
+    // bicycle that cannot be built.
+    if signed_volume.abs() < 1e-9 && implicit.len() == 1 {
+        let slot = implicit[0];
+        vectors[slot] = Vector3D::new(-sum.x, -sum.y, 0.0);
+        signed_volume = volume(&vectors);
+    }
     if signed_volume.abs() < 1e-9 {
         // Still flat: the file marked a bond but the geometry does not resolve,
         // so there is nothing to say.

@@ -557,3 +557,63 @@ fn query_and_r_group_atoms_read_as_wildcards() {
         );
     }
 }
+
+/// A molfile atom block with one bond list, read as a molecule graph.
+fn read_block(atoms: &[(&str, f64, f64)], bonds: &[(usize, usize, u8, u8)]) -> crate::prelude::MolecularGraph {
+    let mut block = format!("\n  test\n\n{:3}{:3}  0  0  0  0  0  0  0  0999 V2000\n", atoms.len(), bonds.len());
+    for (symbol, x, y) in atoms {
+        block += &format!("{x:10.4}{y:10.4}    0.0000 {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n");
+    }
+    for (a, b, order, stereo) in bonds {
+        block += &format!("{a:3}{b:3}{order:3}{stereo:3}  0  0  0\n");
+    }
+    block += "M  END\n";
+    let entries = parse_sdf_file(Cursor::new(block.as_bytes())).unwrap();
+    Molecule3D::from_sdf_entries(entries).unwrap()[0].to_graph()
+}
+
+fn canonical(smiles: &str) -> String {
+    crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(smiles, true).unwrap()
+}
+
+/// Two drawn neighbours exactly opposite each other leave a hydrogen placed
+/// opposite all three in their plane; it goes in the plane of the page
+/// instead, as RDKit reads it. The expected strings are RDKit's.
+#[test]
+fn a_wedge_beside_two_opposite_bonds_is_read() {
+    let atoms = [("C", 0.0, 0.0), ("C", 0.0, 1.5), ("N", 0.0, -1.5), ("O", 1.3, 0.75)];
+    for (stereo, expected) in [(1, "C[C@@H](N)O"), (6, "C[C@H](N)O")] {
+        let mol = read_block(&atoms, &[(1, 2, 1, 0), (1, 3, 1, 0), (1, 4, 1, stereo)]);
+        assert_eq!(canonical(&mol.to_smiles()), canonical(expected), "stereo {stereo}");
+    }
+}
+
+/// A wavy bond beside a double bond leaves its geometry unknown, however
+/// the coordinates place it: MetaCyc's cinnamate.
+#[test]
+fn a_wavy_bond_beside_a_double_bond_unsets_it() {
+    let atoms = [
+        ("C", 0.0, 0.0),
+        ("C", 1.3, 0.75),
+        ("C", 2.6, 0.0),
+        ("C", 3.9, 0.75),
+    ];
+    let trans = read_block(&atoms, &[(1, 2, 1, 0), (2, 3, 2, 0), (3, 4, 1, 0)]);
+    assert_eq!(canonical(&trans.to_smiles()), canonical("C/C=C/C"));
+    // Wavy from the far end of a substituent, as MetaCyc draws it.
+    let wavy = read_block(&atoms, &[(1, 2, 1, 0), (2, 3, 2, 0), (4, 3, 1, 4)]);
+    assert_eq!(canonical(&wavy.to_smiles()), canonical("CC=CC"));
+}
+
+/// A molfile chelate drawn with plain bonds to the metal reads with the
+/// over-valent nitrogen lending its pair.
+#[test]
+fn a_bond_that_overfills_a_nitrogen_beside_a_metal_is_dative() {
+    use crate::molecule::bond::BondOrder;
+    // CH2=NH bonded to copper: the nitrogen has four bonds.
+    let atoms = [("C", 0.0, 0.0), ("N", 1.3, 0.75), ("Cu", 2.6, 0.0), ("C", 1.3, 2.25)];
+    let mol = read_block(&atoms, &[(1, 2, 2, 0), (2, 3, 1, 0), (2, 4, 1, 0)]);
+    let order = mol.atom_bonds()[1].iter().find(|bond| bond.target() == 2).unwrap().bond_order();
+    assert_eq!(order, BondOrder::Coordinate);
+    assert_eq!(mol.molecular_formula().to_string(), "C2H5CuN");
+}

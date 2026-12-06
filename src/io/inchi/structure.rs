@@ -123,7 +123,13 @@ fn valences(atomic_number: u8, data: &Element, charge: i32, hypervalent: bool) -
     match (atomic_number, charge) {
         (7, 0) => &[3],
         (17 | 35 | 53, 0) if !hypervalent => &[1],
-        _ => data.valences_at(charge),
+        _ => match data.valences_at(charge) {
+            // InChI's table stops at ±2 and leaves some anions out altogether,
+            // the iodide of triiodide among them.
+            [] => super::elements::isoelectronic_valences(atomic_number, charge, hypervalent)
+                .unwrap_or(&[]),
+            listed => listed,
+        },
     }
 }
 
@@ -198,17 +204,24 @@ pub(super) fn build(inchi: &InChI) -> Result<Vec<MolecularGraph>, InChIError> {
     for (component, solved) in prepared.iter().zip(&solved) {
         molecules.push(assemble(component, solved, &mut exchangeable)?);
     }
-    if exchangeable.iter().any(|&count| count > 0) {
-        return Err(InChIError::Inconsistent(
-            "more exchangeable isotopic hydrogens than exchangeable hydrogens".into(),
-        ));
-    }
+    // A bare proton is as exchangeable as a hydrogen gets: what the
+    // components leave of the isotopic `/h` is its. `InChI=1S/p+1/i/hD` is a
+    // deuteron.
     for _ in 0..bare_protons {
         let mut proton = MolecularGraph::default();
         let mut atom = Atom::new(1);
         atom.charge = 1;
         proton.add_atom(atom);
+        if let Some(slot) = exchangeable.iter().position(|&count| count > 0) {
+            exchangeable[slot] -= 1;
+            *proton.isotopes_mut() = Some(vec![slot as u16 + 1]);
+        }
         molecules.push(proton);
+    }
+    if exchangeable.iter().any(|&count| count > 0) {
+        return Err(InChIError::Inconsistent(
+            "more exchangeable isotopic hydrogens than exchangeable hydrogens".into(),
+        ));
     }
     Ok(molecules)
 }

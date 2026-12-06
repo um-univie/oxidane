@@ -335,3 +335,16 @@ fn layers_describing_other_structures_are_skipped() {
         smiles("NC(N)=O")
     );
 }
+
+/// A bare proton keeps its isotope, and ions with no row in InChI's table read
+/// with the valences of the atom they are isoelectronic with.
+#[test]
+fn bare_protons_and_isoelectronic_ions_read() {
+    assert_reads(&[
+        ("InChI=1S/p+1/i/hD", "[2H+]"),
+        ("InChI=1S/p+1/i/hT", "[3H+]"),
+        ("InChI=1S/I3.K/c1-3-2;/q-1;+1", "I[I-]I.[K+]"),
+    ]);
+    // A two-centre, three-electron bond has no Lewis structure.
+    assert!(MolecularGraph::from_inchi("InChI=1S/F2/c1-2/q-1").is_err());
+}

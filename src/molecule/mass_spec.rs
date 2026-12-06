@@ -106,7 +106,11 @@ pub struct ParentOptions {
     /// Add and remove protons until the net charge is as close to zero as the
     /// fixed charges allow.
     pub neutralize: bool,
-    /// Drop counterions, solvents and repeated components.
+    /// Drop counterions, solvents and repeated components. Off, the record
+    /// keeps them, and with [`ParentOptions::neutralize`] its charges are
+    /// balanced across all of its components, so a salt stays a salt: the
+    /// charge of a metal cation or a quaternary nitrogen is balanced by the
+    /// strongest acid in the record.
     pub strip_salts: bool,
     /// Write each component as its canonical tautomer, and let protons move
     /// through it while charges are removed. Without it the parent keeps the
@@ -239,6 +243,8 @@ fn parents_with(
             .collect();
         if options.strip_salts {
             strip_salts(canonizer, parents, options.tautomer)
+        } else if options.neutralize {
+            balance_the_record(parents)
         } else {
             parents
         }
@@ -889,6 +895,88 @@ fn balance_fixed_charges(molecule: &mut MolecularGraph) -> bool {
         move_protons(molecule, &[], &chosen);
     }
     true
+}
+
+/// A record kept whole, counterions and all, balanced as a whole.
+///
+/// Each component is neutralized on its own, which is right for a parent
+/// that stands alone and wrong for a salt that keeps its counterions: the
+/// calcium aspartate `[Ca+2].[NH3+]C(CC(=O)[O-])C(=O)[O-]` (twice) came out
+/// as two neutral aspartic acids beside a bare `[Ca+2]`, a record with a net
+/// charge of +2 that no vial holds. The charges no proton removes -- a metal
+/// cation, a quaternary nitrogen, a sulfonium -- are balanced by the
+/// strongest acids or bases anywhere in the record, by the order
+/// [`balance_fixed_charges`] uses within a component, a hydrohalic acid
+/// ahead of all of them: the sulfonium iodide keeps its iodide. The protons
+/// go round the components in turn, so two identical aspartates give one
+/// proton each rather than one giving both. Ties go to the component whose
+/// SMILES sorts first, then the lower atom index, both properties of the
+/// record. The net charge only ever comes closer to zero.
+fn balance_the_record(mut parents: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
+    let net: i32 = parents
+        .iter()
+        .map(|component| component.formal_charge() as i32)
+        .sum();
+    if net == 0 {
+        return parents;
+    }
+    let keys: Vec<String> = parents.iter().map(|component| component.to_smiles()).collect();
+    let mut sites: Vec<(u8, usize, usize)> = Vec::new();
+    for (index, component) in parents.iter().enumerate() {
+        for atom in 0..component.atomic_numbers().len() {
+            let rank = if net > 0 {
+                record_acid_rank(component, atom)
+            } else {
+                base_rank(component, atom)
+            };
+            if let Some(rank) = rank {
+                sites.push((rank, index, atom));
+            }
+        }
+    }
+    let mut taken = vec![0usize; parents.len()];
+    let mut chosen: Vec<Vec<usize>> = vec![Vec::new(); parents.len()];
+    for _ in 0..net.unsigned_abs() {
+        let Some(best) = (0..sites.len()).min_by(|&left, &right| {
+            let key = |site: usize| {
+                let (rank, index, atom) = sites[site];
+                (rank, taken[index], &keys[index], atom)
+            };
+            key(left).cmp(&key(right))
+        }) else {
+            break;
+        };
+        let (_, index, atom) = sites.swap_remove(best);
+        taken[index] += 1;
+        chosen[index].push(atom);
+    }
+    for (component, atoms) in parents.iter_mut().zip(chosen) {
+        if atoms.is_empty() {
+            continue;
+        }
+        if net > 0 {
+            move_protons(component, &atoms, &[]);
+        } else {
+            move_protons(component, &[], &atoms);
+        }
+    }
+    parents
+}
+
+/// [`acid_rank`] for a whole record, one step down to make room at the top
+/// for the hydrohalic acids, which are stronger than any of its acids:
+/// `HCl`, `HBr` and `HI` give their protons before a sulfonic acid does.
+/// Hydrogen fluoride is about as weak as a carboxylic acid and ranks with
+/// them.
+fn record_acid_rank(molecule: &MolecularGraph, atom: usize) -> Option<u8> {
+    let halide = matches!(molecule.atomic_numbers()[atom], 9 | 17 | 35 | 53)
+        && molecule.get_atom_charge(atom) == 0
+        && heavy_degree(molecule, atom) == 0
+        && hydrogens_on(molecule, atom).len() == 1;
+    if halide {
+        return Some(if molecule.atomic_numbers()[atom] == 9 { 3 } else { 0 });
+    }
+    acid_rank(molecule, atom).map(|rank| rank + 1)
 }
 
 /// How strong an acid the OH at `atom` is, lower first: a sulfonic, sulfuric

@@ -771,3 +771,29 @@ fn largest_component_as_rdkit_picks_it() {
     assert_eq!(largest("ClCC1CO1.NCCN"), canonical("NCCN"));
     assert_eq!(largest("CCO"), canonical("CCO"));
 }
+
+/// A record that keeps its counterions is balanced as a whole: the charge of
+/// a metal or a sulfonium is balanced by the strongest acid in the record.
+#[test]
+fn a_salt_kept_whole_stays_a_salt() {
+    let options = ParentOptions {
+        disconnect_metals: false,
+        strip_salts: false,
+        tautomer: false,
+        inorganic: true,
+        ..ParentOptions::default()
+    };
+    let parent = |smiles: &str| parent_smiles(smiles, &options).unwrap();
+    // Calcium aspartate: one alpha-carboxylate on each aspartate.
+    assert_eq!(
+        parent("[Ca+2].[NH3+][C@@H](CC(=O)[O-])C(=O)[O-].[NH3+][C@@H](CC(=O)[O-])C(=O)[O-]"),
+        canonical("[Ca+2].N[C@@H](CC(=O)O)C(=O)[O-].N[C@@H](CC(=O)O)C(=O)[O-]")
+    );
+    // The sulfonium keeps an iodide; the amine's goes as hydrogen iodide.
+    assert_eq!(
+        parent("CC[S+](CC)CCCCCC(C)(C)[NH3+].[I-].[I-]"),
+        canonical("CC[S+](CC)CCCCCC(C)(C)N.I.[I-]")
+    );
+    assert_eq!(parent("C[NH3+].[Cl-]"), canonical("CN.Cl"));
+    assert_eq!(parent("CC(=O)[O-].[Na+]"), canonical("CC(=O)[O-].[Na+]"));
+}

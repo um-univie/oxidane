@@ -1686,14 +1686,24 @@ pub(crate) fn charge_valency_shift(atomic_number: u8, charge: i8) -> i8 {
         5 | 13 | 31 | 49 | 81 => -charge,
         // C, Si, Ge, Sn, Pb
         6 | 14 | 32 | 50 | 82 => -charge.abs(),
-        // N, P, As, Sb, Bi
-        7 | 15 | 33 | 51 | 83 => charge,
-        // O, S, Se, Te, Po
-        8 | 16 | 34 | 52 | 84 => charge,
-        // F, Cl, Br, I, At
-        9 | 17 | 35 | 53 | 85 => charge,
+        // N, P, As, Sb, Bi; O, S, Se, Te, Po; F, Cl, Br, I, At. A charged atom
+        // takes the valence of the element it is isoelectronic with: N+ that
+        // of carbon, O+ that of nitrogen. Valence rises with the charge until
+        // four valence electrons are left, as in carbon, and falls after: N2+
+        // and O3+ are boron-like and three-valent, S3+ aluminium-like.
+        7 | 15 | 33 | 51 | 83 => group_15_to_17_shift(5, charge),
+        8 | 16 | 34 | 52 | 84 => group_15_to_17_shift(6, charge),
+        9 | 17 | 35 | 53 | 85 => group_15_to_17_shift(7, charge),
         _ => -charge.abs(),
     }
+}
+
+/// The shift for an element with `electrons` valence electrons, whose lowest
+/// valence is `8 - electrons`: up by the charge while at least four electrons
+/// are left, then down to the number that are.
+fn group_15_to_17_shift(electrons: i8, charge: i8) -> i8 {
+    let left = electrons - charge;
+    if left >= 4 { charge } else { left - (8 - electrons) }
 }
 
 /// The valence a bare atom settles on once it already carries `bonded` bonds'

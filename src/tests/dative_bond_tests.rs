@@ -234,3 +234,17 @@ fn an_aromatic_porphyrin_bonded_to_its_metal() {
         .count();
     assert_eq!(accepted, 2);
 }
+
+/// Past the carbon-like charge a cation's valence falls again: S3+ is
+/// aluminium-like and takes one hydrogen beside two bonds, not three.
+#[test]
+fn a_highly_charged_chalcogen_has_the_valence_of_its_isoelectronic_element() {
+    use crate::molecule::base::saturating_valency;
+    assert_eq!(saturating_valency(16, 3, 2), Some(3));
+    assert_eq!(saturating_valency(7, 1, 1), Some(4));
+    assert_eq!(saturating_valency(7, 2, 1), Some(3));
+    assert_eq!(saturating_valency(8, 1, 1), Some(3));
+    assert_eq!(saturating_valency(8, 2, 1), Some(4));
+    assert_eq!(saturating_valency(8, 3, 1), Some(3));
+    assert_eq!(saturating_valency(17, 3, 1), Some(4));
+}

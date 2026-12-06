@@ -25,8 +25,10 @@
 /// - `node_match(pattern_node, target_node)` decides whether a node may stand
 ///   for another.
 /// - `edge_match(pattern_edge, target_a, target_b)` decides whether the
-///   pattern's edge is satisfied between two target nodes. It is responsible
-///   for rejecting the case where they are not joined at all.
+///   pattern's edge is satisfied between two target nodes, given in the order
+///   of the edge's own two nodes: `target_a` stands for its first. A directed
+///   edge, a dative bond, needs that. It is responsible for rejecting the case
+///   where they are not joined at all.
 pub(crate) struct Monomorphism<Neighbours, NodeMatch, EdgeMatch> {
     pub pattern_node_count: usize,
     /// Owned so that callers can build it on the fly; one small allocation per
@@ -160,10 +162,10 @@ where
                 let mut anchor = None;
                 let mut back_edges = Vec::new();
                 for (edge_index, &(first, second)) in self.pattern_edges.iter().enumerate() {
-                    let other = if first == node {
-                        second
+                    let (other, node_is_first) = if first == node {
+                        (second, true)
                     } else if second == node {
-                        first
+                        (first, false)
                     } else {
                         continue;
                     };
@@ -171,7 +173,7 @@ where
                         continue;
                     }
                     anchor.get_or_insert(other);
-                    back_edges.push((edge_index, other));
+                    back_edges.push((edge_index, other, node_is_first));
                 }
                 placed[node] = true;
                 Step { node, anchor, back_edges }
@@ -186,7 +188,9 @@ where
 struct Step {
     node: usize,
     anchor: Option<usize>,
-    back_edges: Vec<(usize, usize)>,
+    /// The edge, the placed node at its other end, and whether this step's
+    /// node is the edge's first.
+    back_edges: Vec<(usize, usize, bool)>,
 }
 
 /// The state of one search: the mapping so far, which target nodes it uses,
@@ -237,8 +241,13 @@ where
             if self.used[target] || !(self.problem.node_match)(step.node, target) {
                 continue;
             }
-            if !step.back_edges.iter().all(|&(edge_index, other)| {
-                (self.problem.edge_match)(edge_index, target, self.assignment[other])
+            if !step.back_edges.iter().all(|&(edge_index, other, node_is_first)| {
+                let placed = self.assignment[other];
+                if node_is_first {
+                    (self.problem.edge_match)(edge_index, target, placed)
+                } else {
+                    (self.problem.edge_match)(edge_index, placed, target)
+                }
             }) {
                 continue;
             }

@@ -267,9 +267,10 @@ pub enum BondExpression {
     Triple,
     /// Quadruple bond (`$`).
     Quadruple,
-    /// Coordinate bond (`->` or `<-`). Matches a dative bond in either
-    /// direction: the query keeps no arrow, though a molecule does.
+    /// Dative bond `->`: the bond's first atom gives the electron pair.
     Coordinate,
+    /// Dative bond `<-`: the bond's second atom gives the electron pair.
+    CoordinateIn,
     /// Aromatic bond
     Aromatic,
     /// Any bond wildcard
@@ -296,6 +297,14 @@ pub enum BondExpression {
         operator: LogicalOperator,
         operands: Vec<BondExpression>,
     },
+}
+
+impl BondExpression {
+    /// The expression read from the bond's other atom: a directional mark
+    /// or a dative arrow turns round, everything else stays.
+    pub(crate) fn reversed(self) -> BondExpression {
+        super::smarts_stereo::reverse_bond(self)
+    }
 }
 
 /// Represents a complete SMARTS pattern
@@ -1357,7 +1366,7 @@ impl CxSMARTSParser {
                     return Err(CxSMARTSError::InvalidBond("expected <-".into()));
                 }
                 self.advance_position();
-                BondExpression::Coordinate
+                BondExpression::CoordinateIn
             }
             '$' => BondExpression::Quadruple,
             '=' => BondExpression::Double,

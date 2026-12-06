@@ -812,7 +812,7 @@ pub trait MoleculeCore {
             .position(|bond| bond.target == atom1)
             .unwrap();
         self.atom_bonds_mut()[atom1][bond1].bond_order = new_order;
-        self.atom_bonds_mut()[atom2][bond2].bond_order = new_order;
+        self.atom_bonds_mut()[atom2][bond2].bond_order = new_order.reversed();
     }
 
     fn get_bond_order(&self, atom1: usize, atom2: usize) -> BondOrder {

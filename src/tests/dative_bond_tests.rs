@@ -140,3 +140,52 @@ fn a_dative_bond_does_not_split_a_reaction_smiles() {
     assert!(reaction.agents.is_empty());
     assert_eq!(reaction.products.len(), 1);
 }
+
+#[test]
+fn a_smarts_arrow_matches_one_direction() {
+    use crate::io::find_cxsmarts_matches;
+    let complex = read("[NH3]->[Cu+2]");
+    let found = |smarts: &str| !find_cxsmarts_matches(&complex, smarts).unwrap().is_empty();
+    assert!(found("[#7]->[Cu]"));
+    assert!(found("[Cu]<-[#7]"));
+    assert!(!found("[#7]<-[Cu]"));
+    assert!(!found("[Cu]->[#7]"));
+    assert!(found("[#7]~[Cu]"));
+    // Through a ring closure, the chelate's two donors.
+    let chelate = read("[Cu+2]1<-[NH2]CC[NH2]->1");
+    assert!(
+        !find_cxsmarts_matches(&chelate, "[Cu]1<-NCCN->1")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        find_cxsmarts_matches(&chelate, "[Cu]1->NCCN->1")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_reaction_forms_and_breaks_dative_bonds_the_way_it_says() {
+    use crate::molecule::reaction::ReactionSmarts;
+    let reactants = MolecularGraph::from_smiles("N.[Cu+2]").unwrap();
+    let reactants = MolecularGraph::combine(&reactants.iter().collect::<Vec<_>>());
+    for rule in [
+        "[N:1].[Cu+2:2]>>[N:1]->[Cu+2:2]",
+        "[N:1].[Cu+2:2]>>[Cu+2:2]<-[N:1]",
+    ] {
+        let products = ReactionSmarts::parse(rule).unwrap().apply(&reactants);
+        assert_eq!(products.len(), 1, "{rule}");
+        assert_eq!(
+            canonize_mol(&products[0]).to_smiles(),
+            canonical("[NH3]->[Cu+2]"),
+            "{rule}"
+        );
+    }
+    // The rule that breaks it matches only the bond pointing its way.
+    let complex = read("[NH3]->[Cu+2]");
+    let breaks = ReactionSmarts::parse("[N:1]->[Cu+2:2]>>[N:1].[Cu+2:2]").unwrap();
+    assert_eq!(breaks.apply(&complex).len(), 1);
+    let wrong_way = ReactionSmarts::parse("[N:1]<-[Cu+2:2]>>[N:1].[Cu+2:2]").unwrap();
+    assert!(wrong_way.apply(&complex).is_empty());
+}

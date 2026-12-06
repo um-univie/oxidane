@@ -225,6 +225,8 @@ pub(super) fn reverse_bond(expr: Bond) -> Bond {
         Bond::DirectionalDown => Bond::DirectionalUp,
         Bond::DirectionalUpOrUnspec => Bond::DirectionalDownOrUnspec,
         Bond::DirectionalDownOrUnspec => Bond::DirectionalUpOrUnspec,
+        Bond::Coordinate => Bond::CoordinateIn,
+        Bond::CoordinateIn => Bond::Coordinate,
         Bond::Not(inner) => Bond::Not(Box::new(reverse_bond(*inner))),
         Bond::Logical { operator, operands } => Bond::Logical {
             operator,

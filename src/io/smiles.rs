@@ -2140,10 +2140,16 @@ pub trait ToSMILES: Molecule + Clone {
             matches!(self.atomic_numbers()[atom], 15 | 16 | 33 | 34 | 51 | 52)
                 && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
         };
+        // Hydrogens last: they are not vertices of the labelling, so among
+        // equivalent ones the order is not canonical, and a tritiated
+        // polyphosphane, every heavy atom of it a three-bonded phosphorus,
+        // started at whichever `[3H]` came first.
+        let heavy = |atom: usize| self.atomic_numbers()[atom] != 1;
         component
             .iter()
             .copied()
-            .find(|&atom| written(atom) && !lone_pair_centre(atom))
+            .find(|&atom| written(atom) && heavy(atom) && !lone_pair_centre(atom))
+            .or_else(|| component.iter().copied().find(|&atom| written(atom) && heavy(atom)))
             .or_else(|| component.iter().copied().find(|&atom| written(atom)))
             .unwrap_or(component[0])
     }

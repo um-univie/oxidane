@@ -225,7 +225,7 @@ fn isotopes_are_counted_from_inchis_own_masses() {
         // Bromine's reference is 80, its rounded average mass.
         ("InChI=1S/CH3Br/c1-2/h1H3/i2-1", "C[79Br]"),
         ("InChI=1S/CH4O/c1-2/h2H,1H3/i1D3", "[2H]C([2H])([2H])O"),
-        ("InChI=1S/H2O/h1H2/i/hD2", "[2H]O[2H]"),
+        ("InChI=1S/H2O/h1H2/i/hD2", "O([2H])[2H]"),
         // The deuterium of the isotopic layer's `/h` is the record's, and here
         // it is on the water, not on the ester beside it.
         (

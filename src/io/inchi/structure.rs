@@ -119,14 +119,37 @@ fn is_conventionally_charged(atomic_number: u8) -> bool {
 /// or with more σ bonds and hydrogens than one -- since a π bond is all the
 /// higher valences would otherwise buy: `[B]Cl`, with its unpaired electrons,
 /// came back as `B#Cl`.
-fn valences(atomic_number: u8, data: &Element, charge: i32, hypervalent: bool) -> &'static [u8] {
+/// How far an atom's σ structure lets it past its lowest valence: not at all,
+/// beside a chalcogen (the oxygens of a chlorate), or with more σ bonds and
+/// hydrogens than one (the centre of triiodide).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hypervalence {
+    None,
+    BesideChalcogen,
+    ManySigma,
+}
+
+fn valences(
+    atomic_number: u8,
+    data: &Element,
+    charge: i32,
+    hypervalence: Hypervalence,
+) -> &'static [u8] {
+    let hypervalent = hypervalence != Hypervalence::None;
     match (atomic_number, charge) {
         (7, 0) => &[3],
         (17 | 35 | 53, 0) if !hypervalent => &[1],
         _ => match data.valences_at(charge) {
             // InChI's table stops at ±2 and leaves some anions out altogether,
             // the iodide of triiodide among them.
-            [] => super::elements::isoelectronic_valences(atomic_number, charge, hypervalent)
+            // An ion past its octet holds the extra pairs in three-centre σ
+            // bonds, so it needs the σ bonds: hypochlorite is `[O-]Cl`, not
+            // `[Cl-]=O`.
+            [] => super::elements::isoelectronic_valences(
+                atomic_number,
+                charge,
+                hypervalence == Hypervalence::ManySigma,
+            )
                 .unwrap_or(&[]),
             listed => listed,
         },
@@ -143,7 +166,7 @@ fn charge_shift(
     atomic_number: u8,
     data: &Element,
     sign: i32,
-    beside_chalcogen: bool,
+    beside_chalcogen: Hypervalence,
 ) -> Option<i32> {
     let neutral = *valences(atomic_number, data, 0, beside_chalcogen)
         .iter()
@@ -157,7 +180,7 @@ fn charge_shift(
 /// Whether the element's anion has a valence one below a neutral one, which is
 /// what a negative charge spending one of the atom's units needs. Sulfur's
 /// anion raises its highest valence but still lowers each of the others.
-fn lowers(atomic_number: u8, data: &Element, hypervalent: bool) -> bool {
+fn lowers(atomic_number: u8, data: &Element, hypervalent: Hypervalence) -> bool {
     let neutral = valences(atomic_number, data, 0, hypervalent);
     valences(atomic_number, data, -1, hypervalent)
         .iter()
@@ -464,7 +487,7 @@ fn solve(prepared: &Prepared) -> Option<Solved> {
         solved.charges[0] = prepared.charge;
         if let Some(data) = element(atomic_number).filter(|data| !data.metal) {
             let held = solved.hydrogens[0];
-            if let Some(&valence) = valences(atomic_number, data, prepared.charge, false)
+            if let Some(&valence) = valences(atomic_number, data, prepared.charge, Hypervalence::None)
                 .iter()
                 .find(|&&valence| u32::from(valence) >= held)
             {
@@ -542,12 +565,18 @@ fn solve_with(
             group_of[atom] = Some(index);
         }
     }
-    let beside_chalcogen: Vec<bool> = (0..atoms)
+    let beside_chalcogen: Vec<Hypervalence> = (0..atoms)
         .map(|atom| {
-            neighbours[atom].len() + prepared.hydrogens[atom] as usize > 1
-                || neighbours[atom]
-                    .iter()
-                    .any(|&next| is_chalcogen(elements[next]))
+            if neighbours[atom].len() + prepared.hydrogens[atom] as usize > 1 {
+                Hypervalence::ManySigma
+            } else if neighbours[atom]
+                .iter()
+                .any(|&next| is_chalcogen(elements[next]))
+            {
+                Hypervalence::BesideChalcogen
+            } else {
+                Hypervalence::None
+            }
         })
         .collect();
 
@@ -818,7 +847,7 @@ fn solve_with(
     // As few charge separations as the structure allows.
     priority.extend(unused_separations.iter().map(|&edge| (edge, true)));
     // A hypervalent centre's valence is settled before any charge is placed.
-    // One bonded to a terminal chalcogen holds a π bond to it, the reading
+    // One bonded to a terminal oxygen holds a π bond to it, the reading
     // with the fewest formal charges: the sulfur of a sulfonic acid stays at
     // six, and the charge a phthalocyanine needs goes to its ring nitrogens,
     // not onto a sulfonyl oxygen bought by dropping the sulfur to four. One
@@ -833,10 +862,32 @@ fn solve_with(
     // A radical's electron is left where the fewest-radicals search puts it,
     // which is where the SMILES reader, folding only closed shells, keeps it:
     // chlorine trioxide stays `[O]Cl(=O)=O` from either.
+    // An anion that raises a phosphorus, sulfur, arsenic or selenium centre
+    // past its neutral valence is an ate complex a phosphate or sulfonate
+    // never needs: `[P-](=O)(=O)` is the phosphodiester's `P(=O)[O-]` with
+    // its charge moved onto the centre. It is refused before the π bonds are
+    // asked for, so they cannot buy it.
+    priority.extend(
+        declines
+            .iter()
+            .filter(|&&(_, atom, sign, shift)| {
+                sign < 0 && shift > 0 && matches!(elements[atom], 15 | 16 | 33 | 34 | 52)
+            })
+            .map(|&(edge, ..)| (edge, true)),
+    );
+    // Only to oxygen, and only on a centre whose terminal chalcogens are all
+    // oxygens: a thiophosphate or a thiosulfate keeps its charges where the
+    // charge ranking puts them, which is where the SMILES reader leaves them.
+    let terminal_oxygen = |atom: usize| elements[atom] == 8 && neighbours[atom].len() == 1;
+    let oxo_centre = |atom: usize| {
+        hypervalent_centre(atom)
+            && neighbours[atom]
+                .iter()
+                .all(|&next| !terminal_chalcogen(next) || elements[next] == 8)
+    };
     for &(edge, index) in pi_edges.iter().filter(|_| radicals == 0) {
         let (a, b) = bonds[index];
-        if (hypervalent_centre(a) && terminal_chalcogen(b))
-            || (hypervalent_centre(b) && terminal_chalcogen(a))
+        if (oxo_centre(a) && terminal_oxygen(b)) || (oxo_centre(b) && terminal_oxygen(a))
         {
             priority.push((edge, true));
         }

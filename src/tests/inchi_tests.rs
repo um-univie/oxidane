@@ -356,6 +356,12 @@ fn hypervalent_centres_are_settled_before_charges() {
     assert_reads(&[
         // Periodate: I(VII) beside an oxide.
         ("InChI=1S/H4IO6/c2-1(3,4,5,6)7/h2-5H/q-1", "OI(O)(O)(O)(=O)[O-]"),
+        // A phosphodiester's charge stays on an oxygen.
+        ("InChI=1S/C2H7O4P/c1-5-7(3,4)6-2/h1-2H3,(H,3,4)/p-1", "COP(=O)([O-])OC"),
+        // Hypochlorite: chlorine has one σ bond, too few to hold an ion past its octet.
+        ("InChI=1S/ClO/c1-2/q-1", "[O-]Cl"),
+        // Thiosulfate's charges stay on its oxygens.
+        ("InChI=1S/2Na.H2O3S2/c;;1-5(2,3)4/h;;(H2,1,2,3,4)/q2*+1;/p-2", "S=S(=O)([O-])[O-].[Na+].[Na+]"),
         // Chlorine trioxide keeps its electron on an oxygen.
         ("InChI=1S/ClO3/c2-1(3)4", "[O]Cl(=O)=O"),
     ]);

@@ -492,6 +492,9 @@ class PyMolecule:
         back. Hydrogens added or moved carry no class, nor does an atom whose
         component was dropped as a counterion. ``inorganic=True`` standardizes
         a record without carbon too, as a structure database does.
+        ``natural_isotopes=True`` removes isotope labels that name the
+        element's most abundant isotope (see :meth:`without_natural_isotopes`);
+        pass ``False`` to keep every label as read.
 
         >>> import oxidane as ox
         >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")

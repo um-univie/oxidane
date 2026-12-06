@@ -802,13 +802,16 @@ impl PyMolecule {
     /// back. Hydrogens added or moved carry no class, nor does an atom whose
     /// component was dropped as a counterion. ``inorganic=True`` standardizes
     /// a record without carbon too, as a structure database does.
+    /// ``natural_isotopes=True`` removes isotope labels that name the
+    /// element's most abundant isotope (see :meth:`without_natural_isotopes`);
+    /// pass ``False`` to keep every label as read.
     ///
     /// >>> import oxidane as ox
     /// >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")
     /// >>> parent = salt.with_atom_classes([1, 2, 3, 4, 5]).parent(tautomer=False)
     /// >>> parent.to_smiles(atom_classes=True)
     /// '[OH:4][C:2](=[O:3])[CH3:1]'
-    #[pyo3(signature = (*, disconnect_metals=true, neutralize=true, strip_salts=true, tautomer=true, inorganic=false))]
+    #[pyo3(signature = (*, disconnect_metals=true, neutralize=true, strip_salts=true, tautomer=true, inorganic=false, natural_isotopes=true))]
     fn parent(
         &self,
         disconnect_metals: bool,
@@ -816,6 +819,7 @@ impl PyMolecule {
         strip_salts: bool,
         tautomer: bool,
         inorganic: bool,
+        natural_isotopes: bool,
     ) -> PyResult<Self> {
         let mut options = ParentOptions::default();
         options.disconnect_metals = disconnect_metals;
@@ -823,6 +827,7 @@ impl PyMolecule {
         options.strip_salts = strip_salts;
         options.tautomer = tautomer;
         options.inorganic = inorganic;
+        options.natural_isotopes = natural_isotopes;
         let components = self.inner.split_components().map_err(value_error)?;
         let parents = parent_components(components, &options);
         Ok(Self {
@@ -841,6 +846,20 @@ impl PyMolecule {
         Ok(Self {
             inner: largest_component(components).unwrap_or_else(|| self.inner.clone()),
         })
+    }
+    /// A copy without the isotope labels that name the element's most
+    /// abundant isotope. ``[39K+]`` and ``[12CH4]`` say what an unlabelled atom
+    /// is taken to be already; ``[13C]``, ``[2H]`` and ``[18F]`` are kept,
+    /// since tracers, internal standards and radiotracers are compounds of
+    /// their own. :meth:`without_isotopes` removes every label.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("[39K+].[13CH3][12CH2]O").without_natural_isotopes().to_canonical_smiles()
+    /// 'OC[13CH3].[K+]'
+    fn without_natural_isotopes(&self) -> Self {
+        let mut inner = self.inner.clone();
+        inner.remove_natural_isotope_labels();
+        Self { inner }
     }
     /// A copy with every isotope label removed.
     ///

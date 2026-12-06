@@ -821,3 +821,26 @@ fn a_carbanion_takes_its_proton() {
         assert_eq!(parent(paired), canonical(paired), "{paired}");
     }
 }
+
+/// A label naming the element's most abundant isotope says nothing an
+/// unlabelled atom does not, and the parent drops it; any other label is a
+/// different compound and stays.
+#[test]
+fn natural_isotope_labels_are_dropped_and_others_kept() {
+    assert_eq!(parent("[39K+].[Cl-]"), parent("[K+].[Cl-]"));
+    assert_eq!(parent("[12CH3][12CH2]O"), parent("CCO"));
+    assert_eq!(parent("[1H]OC"), parent("CO"));
+    assert_ne!(parent("[13CH3]CO"), parent("CCO"));
+    assert_ne!(parent("[2H]OC"), parent("CO"));
+    // Copper's InChI reference mass, 64, is a radioisotope, not its main one.
+    assert_ne!(parent("[64Cu+2]"), parent("[Cu+2]"));
+    // A centre only the label made is no centre once it is gone.
+    assert_eq!(parent("[12CH3][C@H](O)C"), parent("CC(O)C"));
+    // Off, the labels stay as read.
+    let mut keep = ParentOptions::default();
+    keep.natural_isotopes = false;
+    assert_ne!(
+        parent_smiles("[12CH3][12CH2]O", &keep).unwrap(),
+        parent_smiles("CCO", &keep).unwrap()
+    );
+}

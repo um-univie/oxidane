@@ -325,6 +325,49 @@ pub trait MoleculeCore {
         Some(isotope)
     }
 
+    /// Removes every isotope label that names its element's most abundant
+    /// isotope, and returns whether there was one.
+    ///
+    /// `[39K+]`, `[12CH4]` and `[1H]` say what an unlabelled atom is already
+    /// taken to be: every monoisotopic mass, formula match and isotope pattern
+    /// starts from the most abundant isotope. A database record that carries
+    /// such a label -- InChI's `/i1+0` on potassium is one -- almost always
+    /// means the natural element, and keeping the label would split one
+    /// compound into two keys. Labels on any other isotope are kept: `[13C]`,
+    /// `[2H]` and `[18F]` are tracers, internal standards and radiotracers, and
+    /// are different compounds. So is `[64Cu]`, though InChI's `/i1+0` on
+    /// copper spells it, because 64 is copper's rounded average mass and not
+    /// its main isotope.
+    ///
+    /// A stereocentre that only the label made is no longer one; the canonical
+    /// writer drops its tag.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    ///
+    /// let mut molecule = MolecularGraph::from_smiles_single("[12CH3][13CH2]O").unwrap();
+    /// assert!(molecule.remove_natural_isotope_labels());
+    /// assert_eq!(molecule.to_smiles(), MolecularGraph::from_smiles_single("C[13CH2]O").unwrap().to_smiles());
+    /// ```
+    fn remove_natural_isotope_labels(&mut self) -> bool {
+        use chemistry_consts::ElementProperties;
+        let elements: Vec<u8> = self.atomic_numbers().to_vec();
+        let Some(isotopes) = self.isotopes_mut() else {
+            return false;
+        };
+        let mut removed = false;
+        for (isotope, element) in isotopes.iter_mut().zip(elements) {
+            if *isotope != 0 && element.most_abundant_isotope() == Some(*isotope) {
+                *isotope = 0;
+                removed = true;
+            }
+        }
+        if isotopes.iter().all(|&isotope| isotope == 0) {
+            *self.isotopes_mut() = None;
+        }
+        removed
+    }
+
     /// Degree of all atoms in the molecule.
     fn degrees(&self) -> Vec<i8> {
         self.atomic_numbers()

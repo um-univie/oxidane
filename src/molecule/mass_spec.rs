@@ -127,6 +127,15 @@ pub struct ParentOptions {
     /// phosphoric acid like any other record. A transition-metal ion written
     /// as its own component still marks a complex, which is left as written.
     pub inorganic: bool,
+    /// Remove isotope labels that name the element's most abundant isotope:
+    /// `[39K+]` is potassium, `[12CH4]` methane. Labels on any other isotope
+    /// stay, so a tracer, an internal standard or a radiotracer keeps its own
+    /// parent; see
+    /// [`MoleculeCore::remove_natural_isotope_labels`](crate::molecule::base::MoleculeCore::remove_natural_isotope_labels).
+    /// Off, every label is kept as read. Removing all of them is a separate
+    /// step, for a database that wants a tracer to share its parent with the
+    /// unlabelled compound.
+    pub natural_isotopes: bool,
 }
 
 impl Default for ParentOptions {
@@ -137,6 +146,7 @@ impl Default for ParentOptions {
             strip_salts: true,
             tautomer: true,
             inorganic: false,
+            natural_isotopes: true,
         }
     }
 }
@@ -219,6 +229,9 @@ fn parents_with(
     };
     for component in &mut components {
         repair_spellings(component);
+        if options.natural_isotopes {
+            component.remove_natural_isotope_labels();
+        }
     }
     // A transition-metal ion written as its own component is the centre of a
     // complex written ionically -- heme as a porphyrin dianion and `[Fe+2]` --

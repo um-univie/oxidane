@@ -1207,9 +1207,20 @@ fn solve_with(
     // The lowest valence that will do.
     priority.extend(rung_edges.iter().map(|&(edge, _)| (edge, true)));
     // A mobile hydrogen on nitrogen before oxygen -- the amide, not the
-    // imidic acid, and a sulfamide's `NH2`, not `S(=N)O` -- and among atoms of
-    // one element, each its first before any its second.
-    hydrogen_edges.sort_by_key(|&(round, _, atom)| (elements[atom] != 7, round, atom));
+    // imidic acid, and a sulfamide's `NH2`, not `S(=N)O`. Among nitrogens, one
+    // outside a ring is filled before any ring nitrogen takes one: the amino
+    // group of adenine, cytosine, guanine or a 2-aminothiazole, whose ring is
+    // aromatic, not the imino tautomer that hands a hydrogen to the ring and
+    // leaves `=NH` outside it. A ring nitrogen holds one only when the group
+    // has one to spare, as guanine's N1 does. Otherwise each atom takes its
+    // first hydrogen before any takes its second.
+    let ring_atom: Vec<bool> = (0..atoms)
+        .map(|atom| group_of[atom].is_some() && in_ring(prepared, atom))
+        .collect();
+    hydrogen_edges.sort_by_key(|&(round, _, atom)| {
+        let nitrogen = elements[atom] == 7;
+        (!nitrogen, nitrogen && ring_atom[atom], round, atom)
+    });
     priority.extend(hydrogen_edges.iter().map(|&(_, edge, _)| (edge, true)));
 
     let selection = instance.select(&priority);

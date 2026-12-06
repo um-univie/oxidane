@@ -440,3 +440,27 @@ fn an_aminoheterocycle_hydrochloride_stays_a_neutral_pair() {
         .join(".");
     assert!(!smiles.contains('+') && !smiles.contains('-'), "{smiles}");
 }
+
+/// An aminoheterocycle reads as its amino tautomer, its ring aromatic, not
+/// the imine that hands a hydrogen to a ring nitrogen.
+#[test]
+fn aminoheterocycles_read_as_amines() {
+    for inchi in [
+        // Adenine.
+        "InChI=1S/C5H5N5/c6-4-3-5(9-1-7-3)10-2-8-4/h1-2H,(H3,6,7,8,9,10)",
+        // Cytosine.
+        "InChI=1S/C4H5N3O/c5-3-1-2-6-4(8)7-3/h1-2H,(H3,5,6,7,8)",
+        // 2-Aminothiazole.
+        "InChI=1S/C3H4N2S/c4-3-5-1-2-6-3/h1-2H,(H2,4,5)",
+        // Guanine, which keeps N1-H and its lactam.
+        "InChI=1S/C5H5N5O/c6-5-9-3-2(4(11)10-5)7-1-8-3/h1H,(H4,6,7,8,9,10,11)",
+    ] {
+        let smiles = MolecularGraph::from_inchi(inchi)
+            .unwrap()
+            .iter()
+            .map(|m| m.to_smiles())
+            .collect::<Vec<_>>()
+            .join(".");
+        assert!(!smiles.contains("=N"), "{inchi} read as {smiles}");
+    }
+}

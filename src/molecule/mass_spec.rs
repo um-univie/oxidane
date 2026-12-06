@@ -247,9 +247,7 @@ fn parents_with(
     let mut parents: Vec<MolecularGraph> = parents
         .iter()
         .map(|component| {
-            let again = MolecularGraph::from_smiles_single(&component.to_smiles())
-                .map(|again| canonizer.canonize(&again))
-                .unwrap_or_else(|_| canonizer.canonize(component));
+            let again = read_back(canonizer, component);
             if geometries(&again) <= geometries(component) {
                 return again;
             }
@@ -271,14 +269,31 @@ fn parents_with(
             } else {
                 plain
             };
-            let again = MolecularGraph::from_smiles_single(&plain.to_smiles())
-                .map(|again| canonizer.canonize(&again))
-                .unwrap_or_else(|_| canonizer.canonize(&plain));
+            let again = read_back(canonizer, &plain);
             again
         })
         .collect();
     parents.sort_by_cached_key(|component| component.to_smiles());
     parents
+}
+
+/// A component written as SMILES, read back and canonized, so that it is
+/// what its SMILES says. Atom classes are carried across by the order the
+/// writer put the atoms in, which is the order the reader numbers them.
+fn read_back(canonizer: &mut Canonizer, component: &MolecularGraph) -> MolecularGraph {
+    let Ok(mut again) = MolecularGraph::from_smiles_single(&component.to_smiles()) else {
+        return canonizer.canonize(component);
+    };
+    if let Some(classes) = component.atom_classes()
+        && classes.iter().any(|&class| class > 0)
+    {
+        let mut carried = vec![0; again.atomic_numbers().len()];
+        for (slot, atom) in carried.iter_mut().zip(component.smiles_atom_order()) {
+            *slot = classes.get(atom).copied().unwrap_or(0);
+        }
+        *again.atom_classes_mut() = Some(carried);
+    }
+    canonizer.canonize(&again)
 }
 
 /// The atoms carrying a double bond's geometry.

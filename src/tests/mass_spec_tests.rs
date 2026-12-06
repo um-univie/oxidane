@@ -655,3 +655,83 @@ fn without_the_tautomer_the_parent_is_a_fixed_point() {
         assert_eq!(as_drawn(&once), once, "{smiles}");
     }
 }
+
+/// Each atom labelled with its own index plus one.
+fn labelled(smiles: &str) -> Vec<MolecularGraph> {
+    let parts = MolecularGraph::from_smiles(smiles).expect("the SMILES parses");
+    let mut molecule = MolecularGraph::combine(&parts.iter().collect::<Vec<_>>());
+    let count = molecule.atomic_numbers().len();
+    *molecule.atom_classes_mut() = Some((1..=count).collect());
+    molecule.split_components().expect("components split")
+}
+
+const TRACKED: &[&str] = &[
+    "CCO",
+    "CC[NH3+].[Cl-]",
+    "CC(=O)O[Na]",
+    "[NH3+]CC([O-])=O",
+    "Oc1ccccn1",
+    "C[S+](C)[O-]",
+    "C[N+](C)(C)CC(=O)O",
+    "CC(C)NCC(O)COc1cccc2ccccc12.Cl",
+    "OC(=O)C=CC(=O)O.CN1CCCC1",
+    "N=N#N",
+    "C/C=C/C(=O)[O-].[K+]",
+    "C[C@H](N)C(=O)[O-].[Na+]",
+    "[13CH3]C(=O)[O-].[NH4+]",
+];
+
+/// Atom classes stay on the heavy atoms they were on, with the tautomer step
+/// and without it, and do not change what the parent is.
+#[test]
+fn atom_classes_follow_their_atoms_into_the_parent() {
+    for &smiles in TRACKED {
+        let parts = MolecularGraph::from_smiles(smiles).unwrap();
+        let source = MolecularGraph::combine(&parts.iter().collect::<Vec<_>>());
+        for tautomer in [true, false] {
+            let options = ParentOptions {
+                tautomer,
+                ..ParentOptions::default()
+            };
+            let parents = parent_components(labelled(smiles), &options);
+            let plain: Vec<String> = parents.iter().map(|parent| parent.to_smiles()).collect();
+            assert_eq!(
+                plain.join("."),
+                parent_smiles(smiles, &options).unwrap(),
+                "{smiles}"
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for parent in &parents {
+                let classes = parent.atom_classes().clone().expect("classes kept");
+                for (atom, &atomic_number) in parent.atomic_numbers().iter().enumerate() {
+                    if atomic_number == 1 {
+                        continue;
+                    }
+                    let class = classes[atom];
+                    assert!(class > 0, "{smiles}: heavy atom {atom} lost its class");
+                    assert!(seen.insert(class), "{smiles}: class {class} twice");
+                    assert_eq!(
+                        source.atomic_numbers()[class - 1],
+                        atomic_number,
+                        "{smiles}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Without the tautomer step the proton goes to the atom that was charged.
+#[test]
+fn without_the_tautomer_the_charged_atom_takes_the_proton() {
+    let options = ParentOptions {
+        tautomer: false,
+        ..ParentOptions::default()
+    };
+    // Atom 6 is the carboxylate oxygen, atom 5 the carbonyl.
+    let parents = parent_components(labelled("C/C=C/C(=O)[O-].[K+]"), &options);
+    assert_eq!(parents.len(), 1);
+    let written = parents[0].to_smiles_with_atom_classes();
+    assert!(written.contains("[OH:6]"), "{written}");
+    assert!(written.contains("=[O:5]"), "{written}");
+}

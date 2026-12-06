@@ -358,6 +358,21 @@ class PyMolecule:
         >>> ox.Molecule("CO").with_atom_classes([3, 4]).to_smiles(atom_classes=True)
         '[CH3:3][OH:4]'
         """
+    def parent(self, *, disconnect_metals: bool = True, neutralize: bool = True,
+               strip_salts: bool = True, tautomer: bool = True) -> PyMolecule:
+        r"""This molecule's parent compound, as :func:`parent_compound` describes
+        it, as a molecule. Atom classes stay on the atoms they were on, so a
+        caller can follow each atom into the parent: give every atom its index
+        plus one with :meth:`with_atom_classes` and read :meth:`atom_classes`
+        back. Hydrogens added or moved carry no class, nor does an atom whose
+        component was dropped as a counterion.
+
+        >>> import oxidane as ox
+        >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")
+        >>> parent = salt.with_atom_classes([1, 2, 3, 4, 5]).parent(tautomer=False)
+        >>> parent.to_smiles(atom_classes=True)
+        '[OH:4][C:2](=[O:3])[CH3:1]'
+        """
     def without_isotopes(self) -> PyMolecule:
         r"""A copy with every isotope label removed.
 
@@ -1118,6 +1133,96 @@ class MolParser:
         >>> water = ox.MolParser().parse_file(path)[0]
         >>> water.to_graph().molecular_formula()
         'H2O'
+        """
+
+class ReactionRecord:
+    r"""A recorded reaction: reactants, agents and products, each a
+    :class:`Molecule` whose atom classes hold the atom map, as reaction
+    databases store it. Read from a reaction SMILES with
+    :meth:`from_smiles` or from an MDL RXN file with :meth:`from_rxn`. A record
+    is not a transformation; to apply one, see :class:`ReactionSmarts`. To
+    draw it, ``ox.Reaction(record.reactants, record.products)``.
+
+    >>> import oxidane as ox
+    >>> r = ox.ReactionRecord.from_smiles("[CH3:1][OH:2].[Na+:3]>>[CH3:1][O-:2].[Na+:3]")
+    >>> len(r.reactants), len(r.agents), len(r.products)
+    (2, 0, 2)
+    >>> r.atom_map()
+    [((0, 0), (0, 0)), ((0, 1), (0, 1)), ((1, 0), (1, 0))]
+    """
+    @staticmethod
+    def from_smiles(smiles: str) -> ReactionRecord:
+        r"""Read a reaction SMILES, ``reactants>agents>products``; each component
+        of a side is one participant. Text after the first space, such as a
+        CXSMILES extension, is ignored.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("CCO>[Cu]>CC=O").to_smiles()
+        'CCO>[Cu]>CC=O'
+        """
+    @staticmethod
+    def from_rxn(rxn: str) -> ReactionRecord:
+        r"""Read an MDL RXN file (V2000) given as a string: one MOL block for each
+        reactant, product and agent. Implicit hydrogens are added, and the
+        atom-atom mapping column becomes the atom classes, as in
+        :meth:`Molecule.from_molblock`.
+
+        >>> import oxidane as ox
+        >>> mol = "\n\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  1  0  0\nM  END\n"
+        >>> r = ox.ReactionRecord.from_rxn("$RXN\n\n\n\n  1  1\n$MOL\n" + mol + "$MOL\n" + mol)
+        >>> r.to_smiles(atom_classes=True)
+        '[OH2:1]>>[OH2:1]'
+        """
+    @property
+    def reactants(self) -> List[PyMolecule]:
+        r"""The reactants, in the order written.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("C.O>>CO").reactants]
+        ['C', 'O']
+        """
+    @property
+    def agents(self) -> List[PyMolecule]:
+        r"""The agents written between the two ``>``: solvents, catalysts, reagents.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("CCO>[Cu]>CC=O").agents]
+        ['[Cu]']
+        """
+    @property
+    def products(self) -> List[PyMolecule]:
+        r"""The products, in the order written.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("C.O>>CO").products]
+        ['CO']
+        """
+    def to_smiles(self, *, atom_classes: bool = False) -> str:
+        r"""The reaction SMILES in the order held; ``atom_classes=True`` writes the
+        atom map.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("[CH3:1][OH:2]>>[CH2:1]=[O:2]").to_smiles()
+        'CO>>C=O'
+        """
+    def to_canonical_smiles(self, *, atom_classes: bool = False) -> str:
+        r"""The canonical reaction SMILES: each participant canonical and each side
+        sorted. With ``atom_classes=True`` the map is written, and atoms the
+        graph cannot tell apart are placed by it, so every writing of one mapped
+        reaction gives one string. Map numbers are kept as written.
+
+        >>> import oxidane as ox
+        >>> a = ox.ReactionRecord.from_smiles("O.C>>CO").to_canonical_smiles()
+        >>> a == ox.ReactionRecord.from_smiles("C.O>>OC").to_canonical_smiles()
+        True
+        """
+    def atom_map(self) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        r"""The atom map as ``((reactant, atom), (product, atom))`` pairs, one for
+        each class found once on each side, in order of the class.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("[CH3:1][OH:2]>>[OH:2][CH3:1]").atom_map()
+        [((0, 0), (0, 1)), ((0, 1), (0, 0))]
         """
 
 class ReactionSmarts:

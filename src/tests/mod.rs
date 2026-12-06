@@ -15,6 +15,7 @@ mod mcsplit_tests;
 mod mass_spec_tests;
 mod publication_regression_tests;
 mod reaction_tests;
+mod rxn_tests;
 mod sdf_tests;
 mod smarts_tests;
 mod ring_aromaticity_tests;

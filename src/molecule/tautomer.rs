@@ -2780,10 +2780,19 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
     // choice made below can then be made by a rule that reads atom positions.
     let atom_count = skeleton.atomic_numbers().len();
     let mut tagged = skeleton;
+    // The caller's own classes, an atom map say, are put back afterwards on
+    // the atoms they came with; the slot holds the atoms' indices meanwhile.
+    let own_classes = tagged.atom_classes().clone();
     *tagged.atom_classes_mut() = Some((0..atom_count).collect());
     let mut canonical = canonize_skeleton(canonizer, &tagged, &groups);
     let origins = canonical.atom_classes().clone()?;
-    *canonical.atom_classes_mut() = None;
+    *canonical.atom_classes_mut() = own_classes.and_then(|own| {
+        let carried: Vec<usize> = origins
+            .iter()
+            .map(|&origin| own.get(origin).copied().unwrap_or(0))
+            .collect();
+        carried.iter().any(|&class| class > 0).then_some(carried)
+    });
 
     let mut position = vec![usize::MAX; atom_count];
     for (canonical_position, &original) in origins.iter().enumerate() {

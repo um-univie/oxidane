@@ -1887,6 +1887,38 @@ pub trait ToSMILES: Molecule {
         self.write_smiles(true)
     }
 
+    /// The atoms in the order [`ToSMILES::to_smiles`] writes them, as indices
+    /// into this molecule. A hydrogen folded into its neighbour's `H` count is
+    /// not written and not listed. Reading the SMILES back gives these atoms
+    /// first, in this order, and then the hydrogens.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// let molecule = MolecularGraph::from_smiles_single("C(O)C").unwrap();
+    /// assert_eq!(molecule.to_smiles(), "C(O)C");
+    /// assert_eq!(molecule.smiles_atom_order(), vec![0, 1, 2]);
+    /// ```
+    fn smiles_atom_order(&self) -> Vec<usize>
+    where
+        Self: Clone + Sized,
+    {
+        // Each atom is labelled with its own index; the writer brackets every
+        // labelled atom and ends its bracket with the label, and labels do not
+        // change the path the writer takes.
+        let mut tagged = self.clone();
+        *tagged.atom_classes_mut() = Some((1..=self.atomic_numbers().len()).collect());
+        let written = tagged.to_smiles_with_atom_classes();
+        written
+            .split('[')
+            .skip(1)
+            .filter_map(|bracket| {
+                let inside = bracket.split(']').next()?;
+                let (_, label) = inside.rsplit_once(':')?;
+                label.parse::<usize>().ok().map(|label| label - 1)
+            })
+            .collect()
+    }
+
     fn to_smiles_with_implicit_hydrogens(&self) -> String {
         if self.atomic_numbers().is_empty() {
             return String::new();

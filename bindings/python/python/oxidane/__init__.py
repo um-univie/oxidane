@@ -7,6 +7,7 @@ from ._oxidane import (
     MolParser,
     PyMolecule,
     PyMolecule3D,
+    ReactionRecord,
     ReactionSmarts,
     Smarts,
     canonical_smiles,
@@ -35,7 +36,7 @@ Molecule3D = PyMolecule3D
 __version__ = "0.4.1"
 __all__ = [
     "Molecule", "Molecule3D", "PyMolecule", "PyMolecule3D", "MolParser",
-    "Smarts", "Reaction", "ReactionSmarts",
+    "Smarts", "Reaction", "ReactionRecord", "ReactionSmarts",
     "canonical_smiles", "canonical_tautomer", "tautomer_key", "parent_compound",
     "process_file",
     "CommonCore", "find_common_core",

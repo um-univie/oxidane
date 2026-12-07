@@ -1148,7 +1148,8 @@ impl PyMolecule {
     }
 
     /// The average molecular weight in g/mol from standard atomic weights, with
-    /// exact masses for labelled isotopes. NaN if a written isotope has no
+    /// exact masses for labelled isotopes. Americium and heavier count at the
+    /// mass of their longest-lived nuclide. NaN if a written isotope has no
     /// tabulated mass.
     ///
     /// >>> import oxidane as ox

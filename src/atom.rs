@@ -84,6 +84,16 @@ pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
         .map(|&(_, _, mass)| mass)
 }
 
+/// Mass of an unlabelled atom: the element's standard atomic weight, or for
+/// an element without one (americium and heavier) the mass of its
+/// longest-lived nuclide, the one IUPAC tables give in brackets. `None` only
+/// for a number that is not an element.
+pub(crate) fn atomic_weight(atomic_number: u8) -> Option<f64> {
+    atomic_number
+        .standard_atomic_weight()
+        .or_else(|| atomic_number.monoisotopic_mass().filter(|&mass| mass > 0.0))
+}
+
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct Atom {
     pub atomic_number: u8,

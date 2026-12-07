@@ -52,9 +52,10 @@ On the same 100,000 compounds, comparing with RDKit 2026.09.3:
 Molecular weights differ in the last digits because the two use different
 tables of standard atomic weights (carbon 12.0106 against 12.011). Ring
 counts differ for cages such as DABCO, where oxidane counts the smallest set
-of smallest rings (two) and RDKit's symmetrized set has three. Compounds with
-elements that have no standard atomic weight (curium, nobelium and other
-synthetic elements) currently get no mass for those atoms.
+of smallest rings (two) and RDKit's symmetrized set has three. Americium and
+heavier elements have no standard atomic weight. Oxidane counts them at the
+exact mass of their longest-lived nuclide and RDKit at its mass number, so the
+10 compounds containing one differ by about 0.1 Da.
 
 ## Timings
 

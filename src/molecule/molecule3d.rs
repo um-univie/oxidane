@@ -1,4 +1,4 @@
-use crate::molecule::base::CoreInternals;
+use super::neighbor_grid::NeighborGrid;
 use crate::inline_vec::InlineVec;
 use crate::int_map::{IntMap, IntSet};
 use crate::molecule::bond::Bonds;
@@ -9,14 +9,13 @@ use crate::{
     molecule::{
         bond::{BondAngle, BondOrder, BondTarget},
         traits::*,
-        utils::{decrease_bond, reconstruct_path, update_degrees},
+        utils::reconstruct_path,
     },
     prelude::*,
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
 use rayon::prelude::*;
-use super::neighbor_grid::NeighborGrid;
 
 use std::{
     collections::VecDeque,
@@ -426,52 +425,42 @@ impl Molecule3D {
         self.update_atom_charge(neighbor_index, charge);
     }
 
+    /// Assigns bond orders, formal charges and unpaired electrons to the
+    /// bonds the atoms already have, keeping the molecule's total charge, by
+    /// [`crate::molecule::lewis::assign_lewis_structure`]. Leaves everything
+    /// unchanged if no structure fits.
     pub fn identify_bond_types(&mut self) {
-        //, previous_state: Option<IntMap<usize,Vec<Bond>>>) {
-        let mut degrees = self.degrees();
-
-        //TODO: Implement a way to keep track of previous state
-
-        if degrees.iter().all(|&a| a == 0) {
-            return;
-        }
-
-        // I am not sure if this is the right place for this.
-        // filter for both carbon and a positive degree
-        let oversaturated_carbons: Vec<(usize, i8)> = degrees
-            .iter()
-            .enumerate()
-            .flat_map(|(index, degree)| {
-                if self.atomic_numbers[index] == 6 && *degree > 0 {
-                    Some((index, *degree))
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        oversaturated_carbons.iter().for_each(|(index, degree)| {
-            let bonds = &self.atom_bonds[*index];
-            let mut max_degree = 0;
-            let mut max_degree_index = 0;
-
+        use crate::molecule::lewis::{ChargeSpec, LewisOptions, assign_lewis_structure};
+        let atoms: Vec<Atom> = self.atomic_numbers.iter().map(|&z| Atom::new(z)).collect();
+        let mut connectivity = MolecularGraph::from_atoms(&atoms);
+        for (a, bonds) in self.atom_bonds.iter().enumerate() {
             for bond in bonds {
-                let neighbor_index = bond.target();
-                let neighbor_number_of_carbons = self.number_of_bonded_element(neighbor_index, 6);
-                if neighbor_number_of_carbons > max_degree {
-                    max_degree = neighbor_number_of_carbons;
-                    max_degree_index = neighbor_index;
+                if a < bond.target() {
+                    connectivity.add_bond(a, bond.target(), BondOrder::Single);
                 }
             }
-
-            if max_degree != 0 {
-                self.shift_charge(*index, max_degree_index, *degree);
-            }
-        });
-
-        if !backtrack_bonding(self, &mut degrees) {
-            relaxed_backtrack_bonding(self, &mut degrees);
         }
+        let total = self.charge();
+        let Ok(structure) = assign_lewis_structure(
+            &connectivity,
+            &ChargeSpec::Total(total),
+            None,
+            &LewisOptions::default(),
+        ) else {
+            return;
+        };
+        for (a, bonds) in self.atom_bonds.iter_mut().enumerate() {
+            for bond in bonds.iter_mut() {
+                if let Some(found) = structure.atom_bonds()[a]
+                    .iter()
+                    .find(|b| b.target() == bond.target())
+                {
+                    bond.bond_order = found.bond_order();
+                }
+            }
+        }
+        self.charges = structure.charges().to_vec();
+        self.radical_states = structure.radical_states().to_vec();
     }
 
     pub fn split_components(&self) -> Vec<Molecule3D> {
@@ -710,7 +699,11 @@ impl Molecule3D {
                 vertex_degrees[index] = *degree;
             }
 
-            let count = vertex_degrees.iter().copied().collect::<IntSet<usize>>().len();
+            let count = vertex_degrees
+                .iter()
+                .copied()
+                .collect::<IntSet<usize>>()
+                .len();
             if count == last_count {
                 break;
             }
@@ -718,124 +711,6 @@ impl Molecule3D {
         }
         vertex_degrees
     }
-}
-/// Heuristically adjusts bond orders to satisfy valence shells across all atoms.
-fn backtrack_bonding(molecule: &mut Molecule3D, degrees: &mut [i8]) -> bool {
-    if degrees.iter().all(|&degree| degree >= 0) {
-        return true;
-    }
-
-    // Find the first unsatisfied atom (negative degree)
-    let mut unsatisfied_atom_index = degrees.iter().position(|&degree| degree < 0).unwrap();
-
-    let number_of_double_bonds = molecule.atom_bonds[unsatisfied_atom_index]
-        .iter()
-        .filter(|&bond| bond.bond_order == BondOrder::Double)
-        .count();
-
-    // If there are more than two unsatisfied atoms and an atom already has a double bond then we need to find the next unsatisfied atom
-    if number_of_double_bonds > 0 && degrees.iter().filter(|&degree| *degree < 0).count() > 2 {
-        for (index, degree) in degrees.iter().enumerate() {
-            if *degree < 0 && index > unsatisfied_atom_index {
-                unsatisfied_atom_index = index;
-                break;
-            }
-        }
-    }
-
-    for &neighbor in &molecule.atom_bonds[unsatisfied_atom_index].clone() {
-        let number_of_neighbor_atom_double_bonds = molecule.atom_bonds[neighbor.target]
-            .iter()
-            .filter(|bond| bond.bond_order == BondOrder::Double)
-            .count();
-
-        if Molecule3D::can_increase_bond(unsatisfied_atom_index, neighbor.target, degrees)
-            && number_of_neighbor_atom_double_bonds == 0
-        {
-            increase_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, false);
-            if backtrack_bonding(molecule, degrees) {
-                return true;
-            }
-            decrease_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, true);
-        }
-    }
-    false
-}
-
-pub fn increase_bonds(molecule: &mut Molecule3D, atom_index: usize, neighbor_index: usize) {
-    for bond in &mut molecule.atom_bonds[atom_index] {
-        if bond.target == neighbor_index {
-            increase_bond(bond);
-        }
-    }
-    for bond in &mut molecule.atom_bonds[neighbor_index] {
-        if bond.target == atom_index {
-            increase_bond(bond);
-        }
-    }
-}
-
-pub fn increase_bond(bond: &mut BondTarget) {
-    match bond.bond_order {
-        BondOrder::Single => bond.bond_order = BondOrder::Double,
-        BondOrder::Up => bond.bond_order = BondOrder::Double,
-        BondOrder::Down => bond.bond_order = BondOrder::Double,
-        BondOrder::Double => bond.bond_order = BondOrder::Triple,
-        // TODO handle this in the case of metals
-        BondOrder::Triple => bond.bond_order = BondOrder::Quadruple,
-        BondOrder::Quadruple => panic!("Cannot increase bond beyond quadruple bond"),
-        BondOrder::Aromatic => panic!("Cannot increase bond beyond aromatic bond"),
-        // TODO handle this in the case of metals
-        BondOrder::Coordinate | BondOrder::CoordinateIn => {
-            panic!("Cannot increase bond beyond coordinate bond")
-        }
-    }
-}
-
-pub fn decrease_bonds(molecule: &mut Molecule3D, atom_index: usize, neighbor_index: usize) {
-    for bond in &mut molecule.atom_bonds[atom_index] {
-        if bond.target == neighbor_index {
-            decrease_bond(bond);
-        }
-    }
-    for bond in &mut molecule.atom_bonds[neighbor_index] {
-        if bond.target == atom_index {
-            decrease_bond(bond);
-        }
-    }
-}
-
-pub fn relaxed_backtrack_bonding(molecule: &mut Molecule3D, degrees: &mut [i8]) -> bool {
-    // If all degrees are zero or only one degree is negative (positive charge) then we are done
-    if degrees.iter().all(|&degree| degree >= 0) {
-        return true;
-    }
-
-    // Find the first unsatisfied atom (negative degree)
-    let unsatisfied_atom_index = degrees.iter().position(|&degree| degree < 0).unwrap();
-
-    for &neighbor in &molecule.atom_bonds[unsatisfied_atom_index].clone() {
-        let number_of_neighbor_atom_double_bonds = molecule.atom_bonds[neighbor.target]
-            .iter()
-            .filter(|bond| bond.bond_order == BondOrder::Double)
-            .count();
-
-        if Molecule3D::can_increase_bond(unsatisfied_atom_index, neighbor.target, degrees)
-            && number_of_neighbor_atom_double_bonds == 0
-        {
-            increase_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, false);
-            if relaxed_backtrack_bonding(molecule, degrees) {
-                return true;
-            }
-            decrease_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, true);
-        }
-    }
-
-    false
 }
 
 impl MoleculeCore for Molecule3D {

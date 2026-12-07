@@ -26,6 +26,7 @@ mod resonance_spelling_tests;
 mod meaningless_stereo_tests;
 mod split_tests;
 mod tautomer_tests;
+mod lewis_tests;
 
 mod bond_capacity_tests;
 mod hostile_input_tests;

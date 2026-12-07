@@ -1,22 +1,6 @@
 use crate::int_map::IntMap;
-use crate::molecule::bond::{BondOrder, BondTarget};
 
 /// A faster alternative to HashSet<(usize,usize)> using a flat array with bit packing
-pub fn decrease_bond(bond: &mut BondTarget) {
-    match bond.bond_order {
-        BondOrder::Single => panic!("Cannot decrease bond beyond single bond"),
-        BondOrder::Up => panic!("Cannot decrease single bond"),
-        BondOrder::Down => panic!("Cannot decrease single bond"),
-        BondOrder::Double => bond.bond_order = BondOrder::Single,
-        BondOrder::Triple => bond.bond_order = BondOrder::Double,
-        BondOrder::Quadruple => bond.bond_order = BondOrder::Triple,
-        BondOrder::Aromatic => bond.bond_order = BondOrder::Single,
-        BondOrder::Coordinate | BondOrder::CoordinateIn => {
-            panic!("Cannot decrease bond beyond coordinate bond")
-        }
-    }
-}
-
 pub fn order_tuple(index1: usize, index2: usize) -> (usize, usize) {
     if index1 < index2 {
         (index1, index2)
@@ -24,17 +8,6 @@ pub fn order_tuple(index1: usize, index2: usize) -> (usize, usize) {
         (index2, index1)
     }
 }
-pub fn update_degrees(
-    degrees: &mut [i8],
-    atom_index: usize,
-    neighbor_index: usize,
-    decrease: bool,
-) {
-    let factor = if decrease { -1 } else { 1 };
-    degrees[atom_index] += factor;
-    degrees[neighbor_index] += factor;
-}
-
 pub fn reconstruct_path(mut current_node: usize, parents: &[Option<usize>]) -> Vec<usize> {
     let mut path = Vec::new();
 

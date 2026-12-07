@@ -4,6 +4,7 @@ mod fingerprints;
 use oxidane::molecule::descriptors::MolecularDescriptors;
 mod graph_edit;
 mod inspection;
+mod three_d;
 
 use oxidane::atom::Atom;
 use oxidane::graph_algorithms::mol_canonization::{
@@ -1387,6 +1388,92 @@ impl PyMolecule {
         let bytes = fingerprints::maccs(&self.inner);
         pyo3::types::PyBytes::new(py, &bytes).into_any().unbind()
     }
+    /// Atom-pair fingerprint, pairs of heavy atoms up to ``max_distance`` bonds
+    /// apart, folded onto ``n_bits`` bits and packed as in
+    /// :meth:`morgan_fingerprint`.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("CCO").atom_pair_fingerprint(n_bits=1024))
+    /// 128
+    #[pyo3(signature = (*, max_distance=30, n_bits=2048))]
+    fn atom_pair_fingerprint(&self, py: Python<'_>, max_distance: usize, n_bits: usize) -> PyResult<Py<PyAny>> {
+        let bytes = three_d::atom_pairs(&self.inner, max_distance, n_bits)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+    /// Topological-torsion fingerprint, paths of four heavy atoms, folded and
+    /// packed as in :meth:`morgan_fingerprint`.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("CCCCO").topological_torsion_fingerprint(n_bits=512))
+    /// 64
+    #[pyo3(signature = (*, n_bits=2048))]
+    fn topological_torsion_fingerprint(&self, py: Python<'_>, n_bits: usize) -> PyResult<Py<PyAny>> {
+        let bytes = three_d::torsions(&self.inner, n_bits)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
+    }
+    /// MHFP, the minhashed circular substructures of ``radius`` bonds, as
+    /// ``permutations`` integers. The fraction of positions two such lists
+    /// share estimates the Jaccard similarity of the molecules' shingles.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> a = ox.Molecule("CCO").mhfp_fingerprint(permutations=128)
+    /// >>> len(a), a == ox.Molecule("OCC").mhfp_fingerprint(permutations=128)
+    /// (128, True)
+    #[pyo3(signature = (*, radius=3, permutations=2048))]
+    fn mhfp_fingerprint(&self, radius: usize, permutations: usize) -> PyResult<Vec<u32>> {
+        three_d::mhfp(&self.inner, radius, permutations)
+    }
+    /// MAP4, the minhashed atom-pair shingles, as ``permutations`` integers;
+    /// compared as :meth:`mhfp_fingerprint`.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("c1ccccc1O").map4_fingerprint(permutations=256))
+    /// 256
+    #[pyo3(signature = (*, radius=2, max_distance=30, permutations=1024))]
+    fn map4_fingerprint(&self, radius: usize, max_distance: usize, permutations: usize) -> PyResult<Vec<u32>> {
+        three_d::map4(&self.inner, radius, max_distance, permutations)
+    }
+    /// The Bemis-Murcko scaffold: the rings and the linkers between them,
+    /// exocyclic double bonds kept. Empty for a molecule without rings.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").murcko_scaffold().to_canonical_smiles()
+    /// 'c1ccccc1'
+    fn murcko_scaffold(&self) -> PyMolecule {
+        PyMolecule { inner: self.inner.murcko_scaffold() }
+    }
+    /// The generic framework: the scaffold with every atom carbon and every
+    /// bond single.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("c1ccncc1CC1CCOC1").murcko_framework().to_canonical_smiles()
+    /// 'C(C1CCCCC1)C2CCCC2'
+    fn murcko_framework(&self) -> PyMolecule {
+        PyMolecule { inner: self.inner.murcko_framework() }
+    }
+    /// The canonical SMILES of the scaffold, ``""`` without rings; molecules
+    /// with one key share a scaffold.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("Cc1ccccc1").scaffold_key() == ox.Molecule("c1ccccc1O").scaffold_key()
+    /// True
+    fn scaffold_key(&self) -> String {
+        self.inner.scaffold_key()
+    }
+    /// One conformer by distance-geometry embedding, minimized with MMFF94
+    /// (UFF where MMFF94 cannot type an atom), with explicit hydrogens.
+    /// ``seed`` fixes the random start; ``fast=True`` trades quality for speed.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> conformer = ox.Molecule("CCO").embed(seed=7)
+    /// >>> conformer.num_atoms(), len(conformer.coordinates())
+    /// (9, 9)
+    #[pyo3(signature = (*, seed=None, fast=false))]
+    fn embed(&self, py: Python<'_>, seed: Option<u64>, fast: bool) -> PyResult<PyMolecule3D> {
+        let graph = self.inner.clone();
+        let inner = py.detach(move || three_d::embed(&graph, seed, fast))?;
+        Ok(PyMolecule3D { inner })
+    }
     /// The drug-likeness descriptors of :func:`descriptors` as one dict.
     ///
     /// >>> import oxidane as ox
@@ -1685,6 +1772,148 @@ impl PyMolecule3D {
     }
     fn _repr_svg_(&self, py: Python<'_>) -> PyResult<String> {
         self.to_svg(py, 400, 300)
+    }
+    /// Read every frame of an XYZ file, bonds from the distances. Bond
+    /// orders, charges and unpaired electrons are then assigned with
+    /// :meth:`perceive_bond_orders`; ``charge`` is the total charge of each
+    /// frame. Returns a list of ``(comment, Molecule3D)``.
+    ///
+    /// >>> import oxidane as ox, os, tempfile
+    /// >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
+    /// >>> _ = open(path, "w").write("3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
+    /// >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.Molecule3D.read_xyz(path)]
+    /// [('carbon dioxide', 'O=C=O')]
+    #[staticmethod]
+    fn read_xyz(path: &str) -> PyResult<Vec<(String, PyMolecule3D)>> {
+        Ok(three_d::read_xyz(path)?
+            .into_iter()
+            .map(|(comment, mut inner)| {
+                inner.identify_bond_types();
+                (comment, PyMolecule3D { inner })
+            })
+            .collect())
+    }
+    /// Assign bond orders, formal charges and unpaired electrons to the bonds
+    /// the atoms have, keeping the total charge, by an exact search over
+    /// Lewis structures. Changes nothing if no structure fits. Returns ``None``.
+    ///
+    /// >>> import oxidane as ox, os, tempfile
+    /// >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
+    /// >>> _ = open(path, "w").write("3\n\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
+    /// >>> co2 = ox.MolParser().parse_file(path)[0]
+    /// >>> co2.perceive_bond_orders()
+    /// >>> co2.to_canonical_smiles()
+    /// 'O=C=O'
+    fn perceive_bond_orders(&mut self) {
+        self.inner.identify_bond_types();
+    }
+    /// The number of atoms, hydrogens included.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("O").embed(seed=1).num_atoms()
+    /// 3
+    fn num_atoms(&self) -> usize {
+        self.inner.atomic_numbers.len()
+    }
+    /// The coordinates in Ångström, one ``(x, y, z)`` per atom.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("O").embed(seed=1).coordinates())
+    /// 3
+    fn coordinates(&self) -> Vec<(f64, f64, f64)> {
+        three_d::coordinates(&self.inner)
+    }
+    /// The force field :meth:`energy` and :meth:`minimize` use: ``"MMFF94"``,
+    /// or ``"UFF"`` where MMFF94 cannot type an atom.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("CCO").embed(seed=1).force_field()
+    /// 'MMFF94'
+    fn force_field(&self) -> PyResult<&'static str> {
+        three_d::force_field_name(&self.inner)
+    }
+    /// The force-field energy at the current coordinates, in kcal/mol.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> conformer = ox.Molecule("CCO").embed(seed=1)
+    /// >>> conformer.energy() < 10
+    /// True
+    fn energy(&self) -> PyResult<f64> {
+        three_d::energy(&self.inner)
+    }
+    /// Minimize the coordinates in place with the :meth:`force_field` for at
+    /// most ``max_iterations`` L-BFGS steps; returns the final energy in
+    /// kcal/mol.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> conformer = ox.Molecule("CCO").embed(seed=1, fast=True)
+    /// >>> before = conformer.energy()
+    /// >>> conformer.minimize() <= before
+    /// True
+    #[pyo3(signature = (max_iterations=1000))]
+    fn minimize(&mut self, py: Python<'_>, max_iterations: usize) -> PyResult<f64> {
+        let mut inner = self.inner.clone();
+        let energy = py.detach(|| three_d::minimize(&mut inner, max_iterations))?;
+        self.inner = inner;
+        Ok(energy)
+    }
+    /// The molecule as one XYZ frame, the first line of ``comment`` on the
+    /// second line.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> ox.Molecule("O").embed(seed=1).to_xyz("water").splitlines()[:2]
+    /// ['3', 'water']
+    #[pyo3(signature = (comment=""))]
+    fn to_xyz(&self, comment: &str) -> String {
+        self.inner.to_xyz(comment)
+    }
+    /// The molecule as an MDL V2000 MOL block, ``name`` on its first line.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> block = ox.Molecule("CCO").embed(seed=1).to_molblock("ethanol")
+    /// >>> block.splitlines()[0], ox.Molecule.from_molblock(block).to_canonical_smiles()
+    /// ('ethanol', 'OCC')
+    #[pyo3(signature = (name=""))]
+    fn to_molblock(&self, name: &str) -> PyResult<String> {
+        three_d::to_molblock(&self.inner, name)
+    }
+    /// One SDF record: the MOL block, the ``data`` items as data fields, and
+    /// the ``$$$$`` terminator.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> record = ox.Molecule("CCO").embed(seed=1).to_sdf("ethanol", {"source": "oxidane"})
+    /// >>> "<source>" in record, record.endswith("$$$$\n")
+    /// (True, True)
+    #[pyo3(signature = (name="", data=None))]
+    fn to_sdf(&self, name: &str, data: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<String> {
+        three_d::to_sdf(&self.inner, name, data)
+    }
+    /// Ultrafast shape recognition: 12 moments of the atoms' distances to four
+    /// reference points.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("CCO").embed(seed=1).usr())
+    /// 12
+    fn usr(&self) -> Vec<f64> {
+        self.inner.usr()
+    }
+    /// USRCAT: :meth:`usr` repeated for all atoms and four pharmacophore
+    /// subsets, 60 numbers.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> len(ox.Molecule("CCO").embed(seed=1).usrcat())
+    /// 60
+    fn usrcat(&self) -> Vec<f64> {
+        self.inner.usrcat()
+    }
+    /// Principal moments of the mass distribution and the descriptors derived
+    /// from them, as a dict.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> sorted(ox.Molecule("CCO").embed(seed=1).shape_descriptors())[:3]
+    /// ['asphericity', 'eccentricity', 'first_moment']
+    fn shape_descriptors(&self, py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
+        three_d::shape(py, &self.inner)
     }
     fn __repr__(&self) -> String {
         format!("Molecule3D({:?})", self.to_smiles())

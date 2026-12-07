@@ -795,6 +795,12 @@ fn with_hub_charges_written_back<M: Molecule + Clone + ToSMILES>(
     let mut changed = false;
     for (centre, chalcogen) in pairs {
         let charge = copy.get_atom_charge(centre) + 1;
+        // A hub cation of charge one at most: the valence table now gives
+        // `[P+2]` the valences of silicon, and a second onium written back
+        // made one that the next normalization read differently.
+        if charge > 1 {
+            continue;
+        }
         let (Some(bonds), Some(used)) = (copy.get_atom_bonds(centre), used_valence(&copy, centre))
         else {
             continue;
@@ -2726,6 +2732,38 @@ pub fn normalize_with<M: Molecule + Clone + ToSMILES>(
 
 /// [`try_normalize`], reusing a caller's canonicalization buffers.
 pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
+    canonizer: &mut Canonizer,
+    molecule: &M,
+    rules: &TautomerRules,
+) -> Result<M, NormalizationError> {
+    // The model has no rules for dative bonds: a molecule with one is left
+    // as it was given.
+    let dative = (0..molecule.atomic_numbers().len()).any(|atom| {
+        molecule
+            .get_atom_bonds(atom)
+            .is_some_and(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
+    });
+    if dative {
+        return Ok(canonizer.canonize(molecule));
+    }
+    let normalized = place_and_settle(canonizer, molecule, rules)?;
+    // The answer must be a structure the SMILES reader keeps as it is. The
+    // reader folds charge-separated bonds at hypervalent centres (`P=[NH+]C`
+    // is read as `[P+]NC`, an aromatic `[s+]` beside a `[c-]` as `S=C` once
+    // the ring is localized), and where the solver chose such a form the
+    // string it wrote read back as another tautomer, with another key. Such a
+    // molecule is left as it was given, which every writing of it reads to.
+    let written = normalized.to_smiles();
+    let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
+        read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written
+    });
+    if !stable {
+        return Ok(canonizer.canonize(molecule));
+    }
+    Ok(normalized)
+}
+
+fn place_and_settle<M: Molecule + Clone + ToSMILES>(
     canonizer: &mut Canonizer,
     molecule: &M,
     rules: &TautomerRules,

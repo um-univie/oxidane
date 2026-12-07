@@ -1536,6 +1536,40 @@ pub(crate) trait CoreInternals: MoleculeCore {
             }
         };
 
+        fn only_this_multiple_bond<M: CoreInternals + ?Sized>(
+            molecule: &M,
+            atom: usize,
+            partner: usize,
+        ) -> bool {
+            molecule.atom_bonds()[atom].iter().all(|bond| {
+                bond.target() == partner
+                    || (bond.bond_order() == BondOrder::Single
+                        && molecule.get_atom_charge(bond.target()) == 0)
+            })
+        }
+        // Whether the bond between `a` and `b` closes a ring: `b` is still
+        // reached from `a` with the bond taken out.
+        fn bond_on_a_ring<M: CoreInternals + ?Sized>(molecule: &M, a: usize, b: usize) -> bool {
+            let mut seen = vec![false; molecule.len()];
+            let mut stack = vec![a];
+            seen[a] = true;
+            while let Some(atom) = stack.pop() {
+                for bond in molecule.atom_bonds()[atom].iter() {
+                    let next = bond.target();
+                    if atom == a && next == b {
+                        continue;
+                    }
+                    if next == b {
+                        return true;
+                    }
+                    if !seen[next] {
+                        seen[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            false
+        }
         loop {
             let mut changed = false;
 
@@ -1552,6 +1586,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .filter(|&end| {
                         self.get_atom_charge(end) < 0
                             && fold_rank(self.get_atomic_number(end)) != u8::MAX
+                            // An anionic N, O, S or Se inside the molecule is a
+                            // tautomer site: the tautomer model moves its charge
+                            // with the hub's, and folding it here made the
+                            // normalized tautomer of an iminophosphorane read
+                            // back as another structure.
+                            && (!matches!(self.get_atomic_number(end), 7 | 8 | 16 | 34)
+                                || self.atom_bonds()[end].len() == 1)
                             && plain(self, end)
                             && at_a_valence(
                                 self,
@@ -1636,17 +1677,27 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 {
                     continue;
                 }
+                // The centre must end at a valence its element has as a cation,
+                // as phosphorus does in `C[P+](C)(C)NC`: a terminal `[N+]=S`
+                // would leave a one-bonded `[S+]`. And the bond must lie on no
+                // ring: in a phosphinine `P=[NH+]` is a Kekulé bond of the
+                // aromatic ring, and moving the charge broke the ring's
+                // conjugation in one Kekulé structure and not in the other.
                 let partner = self.atom_bonds()[cation].iter().map(|bond| (bond.target(), bond.bond_order())).find(
                     |&(centre, order)| {
                         order == BondOrder::Double
                             && hypervalent(self.get_atomic_number(centre))
                             && self.get_atom_charge(centre) == 0
                             && plain(self, centre)
-                            && closed_shell(
-                                self.get_atomic_number(centre),
-                                1,
-                                self.actual_valency(centre) - 1,
-                            )
+                            && at_a_valence(self, centre, 1, self.actual_valency(centre) - 1)
+                            && !bond_on_a_ring(self, cation, centre)
+                            // Only the one double bond between two otherwise
+                            // singly bonded atoms: where either holds another
+                            // multiple bond, as in a sulfonimidate
+                            // `S(=[O+]C)=[N-]` or a phosphazide, the tautomer
+                            // model moves the charges and writes this form.
+                            && only_this_multiple_bond(self, centre, cation)
+                            && only_this_multiple_bond(self, cation, centre)
                     },
                 );
                 if let Some((centre, _)) = partner {

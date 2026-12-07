@@ -844,3 +844,43 @@ fn natural_isotope_labels_are_dropped_and_others_kept() {
         parent_smiles("CCO", &keep).unwrap()
     );
 }
+
+/// PubChem records the merge of the semipolar fold with the tautomer model
+/// broke: each canonical form, normalized tautomer and parent reads back as
+/// itself.
+#[test]
+fn fold_and_tautomer_agree_on_pubchem_records() {
+    use crate::graph_algorithms::mol_canonization::canonize_mol;
+    use crate::molecule::tautomer::{TautomerRules, normalized_smiles};
+    let canonical_of =
+        |smiles: &str| canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    let rules = TautomerRules::new();
+    for smiles in [
+        // A terminal [N+]=S keeps its charge: S+ has no valence of one.
+        "CC1CN([N+](=S)SC1)C",
+        "[NH2+]=S",
+        // A ring P=[NH+] is a Kekulé bond of the aromatic ring.
+        "C1=CC=P[NH+]=C1",
+        "C1=CC=P[O+]=C1",
+        // Iminophosphoranes and phosphazenes, whose charges the tautomer
+        // model moves.
+        "C[NH2+]P(=NP(=NC)(Cl)Cl)(Cl)Cl",
+        "CCCNP(=[N+]=P(N)(N)NCCC)(N)N",
+        "CC(C)(C)COS(#N)(C1=CC=CC=C1)C2=CC=CC=C2",
+        // Mesoionic thienopyrrole.
+        "C[C-]1C2=C[N+](=CC2=C(S1)C)CC3=CC=CC=C3",
+        // No [P+2] from writing hub charges back.
+        "O[P+](=O)O[P+](=O)O[P+](=O)O",
+        // A dative bond to a metal.
+        "C1=CC=C(C=C1)[Se](=[Se][Na])C2=CC=CC=C2",
+        // An aromatic [p+] whose balancing proton leaves a quinoid P=O.
+        "CC(C)[C@@H]1C(=C(C(=O)N1CCC(C)(C)C)C2=NC3=C(C=C(C=C3)NS(=O)(=O)C)[P+](=O)N2)O",
+    ] {
+        let written = canonical_of(smiles);
+        assert_eq!(canonical_of(&written), written, "{smiles}");
+        let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+        assert_eq!(normalized_smiles(&normal, &rules).unwrap(), normal, "{smiles}");
+        let once = parent(smiles);
+        assert_eq!(parent(&once), once, "{smiles}");
+    }
+}

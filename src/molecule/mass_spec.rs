@@ -665,7 +665,29 @@ fn neutralized_once(
     if result.formal_charge().abs() > start.formal_charge().abs() {
         return (start, moved);
     }
-    (result, moved)
+    // In the form the readers give it. A balancing proton taken off the `O`
+    // of an aromatic `[p+]O` leaves `[p+][O-]`, which reads back as a quinoid
+    // `P=O`, and the canonical tautomer of that is another structure: the
+    // next pass has to see what a reader of this parent will see.
+    (as_read(canonizer, result), moved)
+}
+
+/// `molecule` written as SMILES and read back, canonized; itself if the
+/// string does not read back as one molecule.
+fn as_read(canonizer: &mut Canonizer, molecule: MolecularGraph) -> MolecularGraph {
+    let written = molecule.to_smiles();
+    let Ok(read) = MolecularGraph::from_smiles(&written) else {
+        return molecule;
+    };
+    if read.len() != 1 || canonizer.canonize(&read[0]).to_smiles() == written {
+        return molecule;
+    }
+    // Read differently: read again with the atom classes written, so the
+    // atoms keep the classes that track them through the parent.
+    match MolecularGraph::from_smiles(&molecule.to_smiles_with_atom_classes()) {
+        Ok(read) if read.len() == 1 => canonizer.canonize(&read[0]),
+        _ => molecule,
+    }
 }
 
 /// Puts a proton on every anion no acid in water leaves behind; see

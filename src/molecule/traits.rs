@@ -6,3 +6,4 @@ pub use crate::molecule::descriptors::MolecularDescriptors;
 pub use crate::molecule::embed::{Embed3D, EmbedConfig, EmbedError};
 pub use crate::molecule::experimental::MoleculeExperimental;
 pub use crate::molecule::graph::MoleculeGraph;
+pub use crate::molecule::methods::{MoleculeFingerprints, MoleculeIdentity, MoleculeTopology};

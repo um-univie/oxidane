@@ -15,6 +15,7 @@ pub mod forcefield;
 pub mod graph;
 pub mod lewis;
 pub mod mass_spec;
+pub mod methods;
 pub mod matching;
 pub mod minimize;
 pub mod molecular_graph;

@@ -15,6 +15,7 @@ mod aimnet2_tests;
 mod nn_tests;
 mod mcsplit_tests;
 mod mass_spec_tests;
+mod methods_tests;
 mod publication_regression_tests;
 mod reaction_tests;
 mod rxn_tests;

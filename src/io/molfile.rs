@@ -648,3 +648,150 @@ where
         mol_file.push_property(line);
     }
 }
+
+/// Why a molecule could not be written as a V2000 MOL block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MolWriteError {
+    /// V2000 counts atoms and bonds in three columns; this crate reads no
+    /// V3000, so a larger molecule is refused rather than written in a
+    /// format it could not read back.
+    TooManyAtoms(usize),
+    TooManyBonds(usize),
+}
+
+impl std::fmt::Display for MolWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MolWriteError::TooManyAtoms(n) => write!(f, "{n} atoms, but a V2000 MOL block holds at most 999"),
+            MolWriteError::TooManyBonds(n) => write!(f, "{n} bonds, but a V2000 MOL block holds at most 999"),
+        }
+    }
+}
+
+impl std::error::Error for MolWriteError {}
+
+/// The radical code the `M  RAD` line uses for a count of unpaired
+/// electrons: the inverse of [`radical_electrons_from_code`], reading two
+/// as a triplet.
+fn radical_code_from_electrons(electrons: u8) -> Option<u8> {
+    match electrons {
+        1 => Some(2),
+        2 => Some(3),
+        _ => None,
+    }
+}
+
+impl crate::molecule::Molecule3D {
+    /// The molecule as a V2000 MOL block, which is what an SDF entry holds.
+    ///
+    /// Aromatic bonds are written in Kekulé form, since that is what the
+    /// format wants and what this crate's reader expects; a ring that has no
+    /// Kekulé structure keeps its bonds as they are and is written with the
+    /// aromatic bond code 4. Charges, radicals and isotopes go in `M  CHG`,
+    /// `M  RAD` and `M  ISO` lines, and the atom block's own columns stay
+    /// zero. Wedge bonds are not written: stereochemistry is in the
+    /// coordinates.
+    ///
+    /// # Errors
+    ///
+    /// [`MolWriteError`] past 999 atoms or bonds, the V2000 limit.
+    pub fn to_molfile(&self, name: &str) -> Result<String, MolWriteError> {
+        use crate::molecule::base::MoleculeCore;
+        use crate::molecule::experimental::MoleculeExperimental;
+
+        let atoms = self.len();
+        if atoms > 999 {
+            return Err(MolWriteError::TooManyAtoms(atoms));
+        }
+        let mut kekule = self.clone();
+        let _ = kekule.kekulize();
+
+        let mut bonds: Vec<(usize, usize, u8)> = Vec::new();
+        for (first, targets) in kekule.atom_bonds().iter().enumerate() {
+            for target in targets {
+                let second = target.target();
+                if first < second {
+                    let code = match target.bond_order() {
+                        BondOrder::Double => 2,
+                        BondOrder::Triple => 3,
+                        BondOrder::Aromatic => 4,
+                        _ => 1,
+                    };
+                    bonds.push((first, second, code));
+                }
+            }
+        }
+        if bonds.len() > 999 {
+            return Err(MolWriteError::TooManyBonds(bonds.len()));
+        }
+
+        let mut text = String::new();
+        text.push_str(name.lines().next().unwrap_or(""));
+        text.push('\n');
+        text.push_str("  oxidane\n\n");
+        text.push_str(&format!("{atoms:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n", bonds.len()));
+        for (index, number) in self.atomic_numbers().iter().enumerate() {
+            let position = self.positions[index];
+            let symbol = number.atomic_symbol().unwrap_or("R");
+            text.push_str(&format!(
+                "{:>10.4}{:>10.4}{:>10.4} {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n",
+                position.x, position.y, position.z
+            ));
+        }
+        for (first, second, code) in &bonds {
+            text.push_str(&format!("{:>3}{:>3}{code:>3}  0\n", first + 1, second + 1));
+        }
+
+        let charged: Vec<(usize, i8)> = self
+            .charges()
+            .iter()
+            .enumerate()
+            .filter(|(_, charge)| **charge != 0)
+            .map(|(index, &charge)| (index, charge))
+            .collect();
+        let radicals: Vec<(usize, u8)> = self
+            .radical_states()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &electrons)| radical_code_from_electrons(electrons).map(|code| (index, code)))
+            .collect();
+        let isotopes: Vec<(usize, u16)> = self
+            .isotopes()
+            .map(|isotopes| {
+                isotopes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, mass)| **mass != 0)
+                    .map(|(index, &mass)| (index, mass))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Eight entries per line, as the format allows.
+        for (kind, entries) in [
+            ("CHG", charged.iter().map(|&(i, v)| (i, v as i64)).collect::<Vec<_>>()),
+            ("RAD", radicals.iter().map(|&(i, v)| (i, v as i64)).collect()),
+            ("ISO", isotopes.iter().map(|&(i, v)| (i, v as i64)).collect()),
+        ] {
+            for chunk in entries.chunks(8) {
+                text.push_str(&format!("M  {kind}{:>3}", chunk.len()));
+                for (index, value) in chunk {
+                    text.push_str(&format!("{:>4}{value:>4}", index + 1));
+                }
+                text.push('\n');
+            }
+        }
+        text.push_str("M  END\n");
+        Ok(text)
+    }
+
+    /// The molecule as one SDF entry: the MOL block, `data` as
+    /// `>  <key>` fields, and the `$$$$` terminator.
+    pub fn to_sdf(&self, name: &str, data: &[(&str, &str)]) -> Result<String, MolWriteError> {
+        let mut text = self.to_molfile(name)?;
+        for (key, value) in data {
+            text.push_str(&format!(">  <{key}>\n{value}\n\n"));
+        }
+        text.push_str("$$$$\n");
+        Ok(text)
+    }
+}

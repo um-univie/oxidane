@@ -122,15 +122,33 @@ impl Molecule3D {
     /// let molecules = Molecule3D::from_xyz("tests/ethane.xyz").unwrap();
     /// assert_eq!(molecules[0].atomic_numbers.len(), 8);
     /// ```
+    /// Reads every frame of an XYZ file, perceiving bonds from the
+    /// coordinates. See [`Molecule3D::from_xyz_frames`] for the comment
+    /// lines.
     pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<Molecule3D>, XYZParserError> {
+        Ok(Self::from_xyz_frames(filepath)?
+            .into_iter()
+            .map(|(_, molecule)| molecule)
+            .collect())
+    }
+
+    /// Reads every frame of an XYZ file as `(comment, molecule)`.
+    ///
+    /// A frame is an atom count, a comment line and that many atom lines;
+    /// frames follow one another, which is how a trajectory, a conformer set
+    /// or an interpolated path is written. Where a count should stand and
+    /// none does, the rest is read the lenient way: every line that parses as
+    /// an atom is one, and a blank line separates molecules, as files with a
+    /// damaged first line need.
+    pub fn from_xyz_frames<P: AsRef<Path>>(
+        filepath: P,
+    ) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
         let file = File::open(filepath).map_err(|_| XYZParserError::IOError)?;
         let lines: Vec<String> = io::BufReader::new(file)
             .lines()
             .collect::<Result<_, _>>()
             .map_err(|_| XYZParserError::IOError)?;
 
-        // Frames, each an atom count, a comment and that many atoms: a
-        // trajectory or a conformer set is one file of them.
         let mut molecules = Vec::new();
         let mut at = 0;
         while at < lines.len() {
@@ -146,25 +164,23 @@ impl Molecule3D {
                     "a frame of {count} atoms with fewer lines after it"
                 )));
             };
+            let comment = lines[at + 1].lines().next().unwrap_or("").to_string();
             let atoms = frame
                 .iter()
                 .map(|line| Atom::from_xyz_line(line))
                 .collect::<Result<Vec<_>, _>>()?;
-            molecules.push(Molecule3D::from_atoms(&atoms));
+            molecules.push((comment, Molecule3D::from_atoms(&atoms)));
             at += 2 + count;
         }
         if at >= lines.len() {
             return Ok(molecules);
         }
 
-        // Not a count where one should be: read the rest the lenient way,
-        // atoms wherever a line reads as one and a blank line between
-        // molecules, as files with a damaged first line need.
         let mut atoms = Vec::new();
         let rest = if molecules.is_empty() { 2 } else { at };
         for line in lines.iter().skip(rest) {
-            if line.is_empty() && !atoms.is_empty() {
-                molecules.push(Molecule3D::from_atoms(&atoms));
+            if line.trim().is_empty() && !atoms.is_empty() {
+                molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
                 atoms = Vec::new();
                 continue;
             }
@@ -174,9 +190,23 @@ impl Molecule3D {
             atoms.push(atom)
         }
         if !atoms.is_empty() {
-            molecules.push(Molecule3D::from_atoms(&atoms));
+            molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
         }
         Ok(molecules)
+    }
+
+    /// The molecule as one XYZ frame: count, `comment`, then one line per
+    /// atom with the symbol and coordinates in Ångström.
+    pub fn to_xyz(&self, comment: &str) -> String {
+        let mut text = format!("{}\n{}\n", self.len(), comment.lines().next().unwrap_or(""));
+        for (number, position) in self.atomic_numbers.iter().zip(&self.positions) {
+            let symbol = number.atomic_symbol().unwrap_or("X");
+            text.push_str(&format!(
+                "{symbol:<2} {:>14.8} {:>14.8} {:>14.8}\n",
+                position.x, position.y, position.z
+            ));
+        }
+        text
     }
 
     pub fn update_atom_charge(&mut self, atom_index: usize, charge: i8) {

@@ -1760,10 +1760,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
         let mut changes: Vec<(usize, usize)> = Vec::new();
         for atom in 0..self.len() {
             let atomic_number = self.get_atomic_number(atom);
+            // An atom written aromatic is decided by kekulization, also when
+            // its ring bonds carry `/` marks rather than aromatic orders: a
+            // chlorin tin complex whose `n` sat between two marks lost its
+            // covalent N-Sn bond and its Kekulé structure (PubChem CID
+            // 169322127).
             if !matches!(atomic_number, 7 | 8 | 9 | 15 | 16 | 17 | 33 | 34 | 35 | 53)
-                || self.atom_bonds()[atom]
-                    .iter()
-                    .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+                || self.has_an_unsettled_bond(atom)
             {
                 continue;
             }

@@ -264,3 +264,14 @@ fn a_bracket_donor_gains_no_hydrogen_from_a_dative_bond() {
         assert_eq!(canonical(&mol.to_smiles()), canonical(smiles), "{smiles}");
     }
 }
+
+/// An aromatic nitrogen whose ring bonds carry `/` marks is still aromatic:
+/// its bond to tin stays covalent and the canonical SMILES reads back.
+/// PubChem CID 169322127.
+#[test]
+fn a_marked_aromatic_donor_keeps_its_metal_bond() {
+    let smiles = "CC1=C2CC3C(=C(C(=N3)/C=C\\4/C(=C(/C/5=C/C6=N/C(=C\\C(=C1CCC(=O)OC)N2[Sn](N45)(F)F)/C(=C6CCC(=O)OC)C)CCC(=O)OC)C)C)CCC(=O)OC";
+    let written = canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    let reread = MolecularGraph::from_smiles_single(&written).expect("reads back");
+    assert_eq!(canonize_mol(&reread).to_smiles(), written);
+}

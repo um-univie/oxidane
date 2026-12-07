@@ -6,10 +6,11 @@ rust-version = "1.88"
 license = "MIT AND Apache-2.0"
 description = "Cheminformatics in pure Rust: SMILES, SMARTS, SDF, stereochemistry, canonical SMILES and tautomer keys, substructure and maximum common subgraph search, reactions, fingerprints, descriptors, 3D embedding and the MMFF94 and UFF force fields"
 documentation = "https://docs.rs/oxidane"
+homepage = "https://github.com/um-univie/oxidane"
 repository = "https://github.com/um-univie/oxidane"
 readme = "README.md"
 keywords = ["chemistry", "cheminformatics", "smiles", "molecule", "smarts"]
-categories = ["science", "parser-implementations", "data-structures"]
+categories = ["science", "parser-implementations", "data-structures", "algorithms", "simulation"]
 # The permutation corpus is a benchmark input, not something a dependent needs
 # to download. Everything else under tests/ is read by doctests and stays.
 # CI configuration, cluster scripts and the Python oracle scripts that

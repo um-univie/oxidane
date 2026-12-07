@@ -77,5 +77,8 @@ fn a_sulfoxide_with_its_charges_reversed_folds_too() {
 /// anion. ChemRecon stores such records from RDKit both ways.
 #[test]
 fn a_protonated_phosphonate_is_the_acid() {
-    same(&[("CP(=[OH+])(O)[O-]", "CP(=O)(O)O")]);
+    same(&[
+        ("CP(=[OH+])(O)[O-]", "CP(=O)(O)O"),
+        ("Cc1ccc(S(=[OH+])(=O)[O-])cc1", "Cc1ccc(S(=O)(=O)O)cc1"),
+    ]);
 }

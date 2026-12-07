@@ -1541,9 +1541,16 @@ pub(crate) trait CoreInternals: MoleculeCore {
             atom: usize,
             partner: usize,
         ) -> bool {
-            molecule.atom_bonds()[atom]
-                .iter()
-                .all(|bond| bond.target() == partner || bond.bond_order() == BondOrder::Single)
+            // A double bond to a terminal neutral oxygen is the centre's own,
+            // as in a sulfonic acid `S(=[OH+])(=O)[O-]`.
+            molecule.atom_bonds()[atom].iter().all(|bond| {
+                bond.target() == partner
+                    || bond.bond_order() == BondOrder::Single
+                    || (bond.bond_order() == BondOrder::Double
+                        && molecule.get_atomic_number(bond.target()) == 8
+                        && molecule.get_atom_charge(bond.target()) == 0
+                        && molecule.atom_bonds()[bond.target()].len() == 1)
+            })
         }
         // Whether the bond between `a` and `b` closes a ring: `b` is still
         // reached from `a` with the bond taken out.

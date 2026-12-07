@@ -131,7 +131,7 @@ pub struct ParentOptions {
     /// `[39K+]` is potassium, `[12CH4]` methane. Labels on any other isotope
     /// stay, so a tracer, an internal standard or a radiotracer keeps its own
     /// parent; see
-    /// [`MoleculeCore::remove_natural_isotope_labels`](crate::molecule::base::MoleculeCore::remove_natural_isotope_labels).
+    /// [`MoleculeCore::remove_natural_isotope_labels`].
     /// Off, every label is kept as read. Removing all of them is a separate
     /// step, for a database that wants a tracer to share its parent with the
     /// unlabelled compound.

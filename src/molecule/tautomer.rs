@@ -320,6 +320,30 @@ impl TautomerRules {
 }
 
 
+/// The connected component of every atom, numbered by its lowest atom.
+fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
+    let atom_count = molecule.atomic_numbers().len();
+    let mut component = vec![usize::MAX; atom_count];
+    let mut stack = Vec::new();
+    for start in 0..atom_count {
+        if component[start] != usize::MAX {
+            continue;
+        }
+        component[start] = start;
+        stack.push(start);
+        while let Some(atom) = stack.pop() {
+            for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+                let next = bond.target();
+                if next < atom_count && component[next] == usize::MAX {
+                    component[next] = start;
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    component
+}
+
 fn is_halogen(atomic_number: u8) -> bool {
     matches!(atomic_number, 9 | 17 | 35 | 53)
 }
@@ -1160,14 +1184,31 @@ fn perceive_for<M: Molecule + ?Sized>(
                 .get_atom_bonds(atom)
                 .is_some_and(|bonds| bonds.iter().any(|bond| is_hub(molecule, bond.target())))
         };
-        // A lone site stays a group even when it is its component's only one.
-        // It has no proton to trade, but the key erases the bond orders of its
-        // conjugated system all the same, and a structure that kept them was
-        // not one per key: 2-hydroxyaluminabenzene written with its `Al=C` on
-        // either side keyed alike and normalized to its two writings.
+        // A lone site is a group when its molecule has another group to trade
+        // a proton with, or when its conjugated system holds an aromatic atom.
+        // The second has no proton to trade, but the key erases the bond orders
+        // of an aromatic system all the same, and a structure that kept them
+        // was not one per key: 2-hydroxyaluminabenzene written with its `Al=C`
+        // on either side keyed alike and normalized to its two writings. In an
+        // open chain the bond orders are the only ones the system has, and an
+        // enone keeps the geometry of its C=C.
+        let component = sigma_components(molecule);
+        let mut groups_in: FxHashMap<usize, usize> = FxHashMap::default();
+        for &class in &classes {
+            *groups_in.entry(component[class]).or_default() += 1;
+        }
+        let mut aromatic_system: FxHashMap<usize, bool> = FxHashMap::default();
+        for atom in 0..atom_count {
+            if capable[atom] && molecule.is_atom_aromatic(atom) {
+                aromatic_system.insert(union_find.find(atom), true);
+            }
+        }
         classes.retain(|class| {
             let endpoints = &endpoints_of[class];
-            endpoints.len() >= 2 || !held_by_a_centre(endpoints[0])
+            endpoints.len() >= 2
+                || (!held_by_a_centre(endpoints[0])
+                    && (groups_in[&component[*class]] >= 2
+                        || aromatic_system.get(class).copied().unwrap_or(false)))
         });
     }
     classes.sort_unstable();

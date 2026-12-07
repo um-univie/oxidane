@@ -1325,7 +1325,15 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 let partner_charge = self.get_atom_charge(partner);
                 self.set_atom_charge(partner, partner_charge - 1);
             }
-            while self.get_atom_charge(centre) < 0 {
+            // Only while the centre ends at a valence its element has: `[P-]=O`
+            // is a closed-shell anion, and moving its charge to the oxygen
+            // left a one-bonded phosphorus.
+            let lowered_is_whole = |molecule: &Self| {
+                let bonded = molecule.actual_valency(centre) - 1;
+                saturating_valency(element, molecule.get_atom_charge(centre) + 1, bonded)
+                    == Some(bonded)
+            };
+            while self.get_atom_charge(centre) < 0 && lowered_is_whole(self) {
                 let Some(bonds) = self.get_atom_bonds(centre) else {
                     break;
                 };

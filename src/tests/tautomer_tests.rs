@@ -2065,3 +2065,15 @@ fn normalization_is_one_structure_per_key() {
         );
     }
 }
+
+/// A lone carbonyl in an open conjugated chain has no proton to trade and its
+/// bond orders are the only ones the system has, so the enone keeps the
+/// geometry of its C=C. ChemRecon: 2-alkylidene cycloalkanones lost it.
+#[test]
+fn an_enone_keeps_its_geometry() {
+    let rules = TautomerRules::new();
+    let e = normalized_smiles("CCC/C=C1/CCCCC1=O", &rules).expect("normalizes");
+    let z = normalized_smiles("CCC/C=C1\\CCCCC1=O", &rules).expect("normalizes");
+    assert_ne!(e, z);
+    assert!(e.contains('/') || e.contains('\\'), "{e}");
+}

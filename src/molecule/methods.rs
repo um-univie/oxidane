@@ -64,7 +64,7 @@ pub trait MoleculeFingerprints: MoleculeCore {
 
 impl<M: MoleculeCore + ?Sized> MoleculeFingerprints for M {}
 
-/// Topology and charges, as methods.
+/// Rings, distances and ion mass, as methods.
 pub trait MoleculeTopology: MoleculeCore {
     /// The smallest set of smallest rings, as atom indices:
     /// [`smallest_rings`].
@@ -76,12 +76,6 @@ pub trait MoleculeTopology: MoleculeCore {
     /// [`topological_distances`].
     fn topological_distances(&self) -> DistanceMatrix {
         topological_distances(self)
-    }
-
-    /// Gasteiger-Marsili partial charges:
-    /// [`crate::molecule::charges::gasteiger_charges`].
-    fn gasteiger_charges(&self) -> Vec<f64> {
-        crate::molecule::charges::gasteiger_charges(self)
     }
 
     /// The monoisotopic mass less the electrons the formal charge removes:

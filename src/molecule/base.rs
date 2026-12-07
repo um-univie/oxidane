@@ -987,10 +987,6 @@ pub trait MoleculeCore {
 
 /// The helpers behind [`MoleculeCore`], kept out of the public API.
 pub(crate) trait CoreInternals: MoleculeCore {
-    fn can_increase_bond(atom_index: usize, neighbor_index: usize, degrees: &[i8]) -> bool {
-        degrees[atom_index] < 0 && degrees[neighbor_index] < 0
-    }
-
     /// Whether `atom_index` is one of an aromatic ring's atoms.
     ///
     /// `is_atom_aromatic` asks whether it still has an aromatic bond, and that

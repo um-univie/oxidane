@@ -10,6 +10,8 @@ mod matching_tests;
 mod mces_tests;
 mod ml_tests;
 #[cfg(feature = "ml")]
+mod aimnet2_tests;
+#[cfg(feature = "ml")]
 mod nn_tests;
 mod mcsplit_tests;
 mod mass_spec_tests;
@@ -26,6 +28,7 @@ mod resonance_spelling_tests;
 mod meaningless_stereo_tests;
 mod split_tests;
 mod tautomer_tests;
+mod lewis_tests;
 
 mod bond_capacity_tests;
 mod hostile_input_tests;

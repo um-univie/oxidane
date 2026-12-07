@@ -73,6 +73,14 @@ strip = true
 codegen-units = 1
 
 [[example]]
+name = "aimnet2_xyz"
+required-features = ["ml"]
+
+[[example]]
+name = "aimnet2_timed"
+required-features = ["ml"]
+
+[[example]]
 name = "train_mpnn"
 required-features = ["ml"]
 

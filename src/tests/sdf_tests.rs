@@ -652,3 +652,94 @@ fn the_bridgehead_reading_closes_the_anhydro_bridge() {
     assert!((in_page - levoglucosan).abs() < 30.0, "{in_page} vs {levoglucosan}");
     assert!(behind > in_page + 80.0, "{behind} vs {in_page}");
 }
+
+/// What `to_molfile` writes, `from_sdf` reads back as the same molecule:
+/// atoms in order, Kekulé bonds that re-aromatise, and charges, radicals and
+/// isotopes through their `M` lines.
+#[test]
+fn written_mol_blocks_read_back() {
+    use crate::molecule::embed::{Embed3D, EmbedConfig};
+    use crate::prelude::MolecularGraph;
+
+    for smiles in ["c1ccncc1", "[NH4+]", "[13CH4]", "[CH3]", "CC(=O)[O-]", "O=C1C=CC(=O)C=C1"] {
+        let graph = MolecularGraph::from_smiles_single(smiles).expect("should parse");
+        let embedded = graph.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
+        let text = embedded.to_sdf(smiles, &[("origin", "test")]).expect("should write");
+        assert!(text.ends_with("$$$$\n"), "{smiles}: no terminator");
+        let entries = parse_sdf_file(Cursor::new(text.clone())).expect("should parse what was written");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].data_fields.get("origin").map(String::as_str), Some("test"));
+        let read = Molecule3D::from_sdf_entries(entries).expect("should build").remove(0);
+        assert_eq!(read.atomic_numbers(), embedded.atomic_numbers(), "{smiles}: atoms");
+        assert_eq!(read.charges(), embedded.charges(), "{smiles}: charges");
+        assert_eq!(read.radical_states(), embedded.radical_states(), "{smiles}: radicals");
+        assert_eq!(read.isotopes(), embedded.isotopes(), "{smiles}: isotopes");
+        assert_eq!(read.to_smiles(), embedded.to_smiles(), "{smiles}: constitution\n{text}");
+        for (ours, theirs) in read.positions.iter().zip(&embedded.positions) {
+            assert!((ours.x - theirs.x).abs() < 1e-4 && (ours.y - theirs.y).abs() < 1e-4 && (ours.z - theirs.z).abs() < 1e-4);
+        }
+    }
+}
+
+/// XYZ frames written one after another read back as separate molecules
+/// with their comments; a thousand-atom molecule is refused by the MOL
+/// writer rather than written in a form the reader could not take.
+#[test]
+fn xyz_frames_round_trip_and_large_mol_blocks_are_refused() {
+    use crate::molecule::embed::{Embed3D, EmbedConfig};
+    use crate::prelude::MolecularGraph;
+
+    let water = MolecularGraph::from_smiles_single("O").expect("should parse");
+    let frame = water.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
+    let mut shifted = frame.clone();
+    for position in &mut shifted.positions {
+        position.x += 10.0;
+    }
+    let text = format!("{}{}", frame.to_xyz("first"), shifted.to_xyz("second line\nnot this one"));
+    let path = std::env::temp_dir().join(format!("oxidane-xyz-frames-{}.xyz", std::process::id()));
+    std::fs::write(&path, text).expect("should write");
+    let frames = Molecule3D::from_xyz_frames(&path).expect("should read");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].0, "first");
+    assert_eq!(frames[1].0, "second line");
+    assert_eq!(frames[1].1.atomic_numbers(), frame.atomic_numbers());
+    assert!((frames[1].1.positions[0].x - shifted.positions[0].x).abs() < 1e-6);
+    assert_eq!(frames[1].1.to_smiles(), "O");
+
+    let atoms = 1000;
+    let big = Molecule3D {
+        atomic_numbers: vec![6; atoms],
+        charges: vec![0; atoms],
+        positions: vec![crate::vector::Vector3D::default(); atoms],
+        radical_states: vec![0; atoms],
+        atom_bonds: vec![Default::default(); atoms],
+        ..Default::default()
+    };
+    assert!(matches!(big.to_molfile("too big"), Err(crate::io::MolWriteError::TooManyAtoms(1000))));
+}
+
+/// Bond orders read from coordinates alone give back the molecule the
+/// coordinates came from.
+#[test]
+fn bond_orders_are_perceived_from_geometry() {
+    use crate::molecule::aromaticity::default_aromaticity_model;
+    use crate::molecule::embed::{Embed3D, EmbedConfig};
+    use crate::molecule::traits::MoleculeAromaticity;
+    use crate::prelude::MolecularGraph;
+
+    for smiles in ["C=C", "C#C", "C=CC=O", "C=C=C", "c1ccccc1", "N#CC#N", "C#CC=C", "c1ccncc1C(=O)N", "O=C=O"] {
+        let graph = MolecularGraph::from_smiles_single(smiles).expect("should parse");
+        let embedded = graph.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
+        let mut expected = embedded.clone();
+        let _ = expected.aromatize(default_aromaticity_model(), None, false);
+        let text = embedded.to_xyz(smiles);
+        let path = std::env::temp_dir().join(format!("oxidane-orders-{}-{}.xyz", std::process::id(), smiles.len()));
+        std::fs::write(&path, text).expect("should write");
+        let mut read = Molecule3D::from_xyz(&path).expect("should read").remove(0);
+        std::fs::remove_file(&path).ok();
+        read.identify_bond_types();
+        let _ = read.aromatize(default_aromaticity_model(), None, false);
+        assert_eq!(read.to_smiles(), expected.to_smiles(), "{smiles}");
+    }
+}

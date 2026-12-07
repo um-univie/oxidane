@@ -71,3 +71,11 @@ fn a_sulfoxide_keeps_its_configuration() {
 fn a_sulfoxide_with_its_charges_reversed_folds_too() {
     same(&[("C[S-](C)#[O+]", "CS(C)=O")]);
 }
+
+/// A phosphonic acid drawn with a protonated P=O beside a phosphonate oxygen
+/// is the neutral acid: the cation moves to phosphorus and folds with the
+/// anion. ChemRecon stores such records from RDKit both ways.
+#[test]
+fn a_protonated_phosphonate_is_the_acid() {
+    same(&[("CP(=[OH+])(O)[O-]", "CP(=O)(O)O")]);
+}

@@ -1541,11 +1541,9 @@ pub(crate) trait CoreInternals: MoleculeCore {
             atom: usize,
             partner: usize,
         ) -> bool {
-            molecule.atom_bonds()[atom].iter().all(|bond| {
-                bond.target() == partner
-                    || (bond.bond_order() == BondOrder::Single
-                        && molecule.get_atom_charge(bond.target()) == 0)
-            })
+            molecule.atom_bonds()[atom]
+                .iter()
+                .all(|bond| bond.target() == partner || bond.bond_order() == BondOrder::Single)
         }
         // Whether the bond between `a` and `b` closes a ring: `b` is still
         // reached from `a` with the bond taken out.

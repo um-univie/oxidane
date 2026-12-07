@@ -441,6 +441,80 @@ fn stereogenic_double_bonds(
     bonds
 }
 
+/// Re-expresses square-planar, trigonal-bipyramidal and octahedral numbers,
+/// read against the neighbour order as written, against the order the
+/// writer would emit them in, which is the order canonicalization assumes.
+/// The two coincide for most strings, and where they did not (a centre with
+/// a hydrogen and a ring closure, `[C@H]2(...)...[C]23`) the canonical form
+/// changed on rereading.
+pub(crate) fn normalize_higher_order_references(
+    mol: &mut MolecularGraph,
+    write_orders: &crate::io::IntMap<usize, crate::io::SmilesWriteOrder>,
+) {
+    use crate::io::SmilesInternals;
+    use crate::molecule::chirality::{remap_oh_number, remap_sp_number, remap_tb_number};
+    let Some(classes) = mol.chiral_classes() else {
+        return;
+    };
+    if !classes
+        .iter()
+        .any(|c| matches!(c, ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)))
+    {
+        return;
+    }
+    let classes = classes.to_vec();
+    let predicted = mol.smiles_emission_orders();
+    let mut updates: Vec<(usize, ChiralClass)> = Vec::new();
+    for (center, &class) in classes.iter().enumerate() {
+        if !matches!(class, ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)) {
+            continue;
+        }
+        let Some(order) = write_orders.get(&center) else {
+            continue;
+        };
+        let (has_from, heavy) = (order.has_from, &order.neighbors);
+        let mut hydrogens: Vec<usize> = mol.atom_bonds()[center]
+            .iter()
+            .map(|bond| bond.target())
+            .filter(|&target| mol.atomic_numbers()[target] == 1 && !heavy.contains(&target))
+            .collect();
+        hydrogens.sort_unstable();
+        let mut written: Vec<usize> = Vec::new();
+        if has_from {
+            if let Some((&first, rest)) = heavy.split_first() {
+                written.push(first);
+                written.extend(&hydrogens);
+                written.extend(rest);
+            }
+        } else {
+            written.extend(&hydrogens);
+            written.extend(heavy);
+        }
+        let emitted = &predicted[center];
+        let mut a = written.clone();
+        let mut b = emitted.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        if a != b || written == *emitted {
+            continue;
+        }
+        let remapped = match class {
+            ChiralClass::TB(n) => remap_tb_number(n, &written, emitted).map(ChiralClass::TB),
+            ChiralClass::SP(n) => remap_sp_number(n, &written, emitted).map(ChiralClass::SP),
+            ChiralClass::OH(n) => remap_oh_number(n, &written, emitted).map(ChiralClass::OH),
+            _ => None,
+        };
+        if let Some(remapped) = remapped {
+            updates.push((center, remapped));
+        }
+    }
+    if let Some(classes) = mol.chiral_classes_mut() {
+        for (center, class) in updates {
+            classes[center] = class;
+        }
+    }
+}
+
 /// Converts freshly parsed tetrahedral tags into the canonical index-sorted
 /// reference used throughout the crate.
 ///
@@ -511,6 +585,14 @@ pub(crate) fn normalize_tetrahedral_references(
             mol,
             center,
             order.ring_closures,
+        ) {
+            3 - raw
+        } else {
+            raw
+        };
+        let raw = if crate::molecule::chirality::lone_pair_written_inverts(
+            written.len(),
+            has_from,
         ) {
             3 - raw
         } else {

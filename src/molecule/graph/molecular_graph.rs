@@ -467,10 +467,8 @@ pub trait MoleculeGraph: MoleculeCore {
         // Everything but hydrogen is a vertex, the `*` wildcard (atomic
         // number zero) included: `get_all_heavy_atom_bonds` gives it bonds,
         // and a bond to an atom with no vertex is an index past the matrix.
-        let number_of_heavy_atoms = self
-            .atomic_numbers()
-            .iter()
-            .filter(|&&atomic_number| atomic_number != 1)
+        let number_of_heavy_atoms = (0..self.len())
+            .filter(|&atom| self.is_skeleton_atom(atom))
             .count();
 
         if number_of_heavy_atoms == 0 {
@@ -489,7 +487,7 @@ pub trait MoleculeGraph: MoleculeCore {
             BondOrder::Up | BondOrder::Down => BondOrder::Single,
             other => other,
         };
-        let mut bonds = self.get_all_heavy_atom_bonds();
+        let mut bonds = self.get_all_skeleton_bonds();
         bonds.sort_by(|a, b| ignore_direction(b.bond_order).cmp(&ignore_direction(a.bond_order)));
         let mut number_of_non_single_bonds = 0;
         for bond in &bonds {

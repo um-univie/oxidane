@@ -600,10 +600,14 @@ impl Molecule3D {
             };
 
             let _ = molecule.dative_bonds_to_metals();
+            // The same semipolar rules the SMILES reader applies, so a sulfoxide
+            // drawn charge-separated in a MOL block reads as the one drawn with
+            // S=O, and as either SMILES.
+            molecule.normalize_semipolar_bonds_by_period();
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }
-            molecule.fold_charge_separated_bonds();
+            molecule.normalize_semipolar_bonds();
             if options.stereochemistry {
                 assign_stereochemistry(&mut molecule, &wedges);
             }
@@ -624,6 +628,21 @@ impl Molecule3D {
 
 #[cfg(test)]
 mod tests {
+    /// A sulfoxide drawn charge-separated in a MOL block reads as the one
+    /// drawn with `S=O`, and as the SMILES.
+    #[test]
+    fn a_semipolar_bond_reads_as_in_smiles() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let block = "\n  oxidane\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.5000    0.0000    0.0000 S   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500    1.3000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500   -1.3000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\n  2  4  1  0\nM  CHG  2   2   1   4  -1\nM  END\n$$$$\n";
+        let entries = parse_sdf_file(std::io::Cursor::new(block)).expect("parses");
+        let molecules = Molecule3D::from_sdf_entries(entries).expect("reads");
+        let from_sdf = canonize_mol(&molecules[0]).to_smiles();
+        let from_smiles =
+            canonize_mol(&MolecularGraph::from_smiles_single("CS(C)=O").unwrap()).to_smiles();
+        assert_eq!(from_sdf, from_smiles);
+    }
+
     use super::*;
     use std::io::Cursor;
 

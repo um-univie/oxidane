@@ -16,7 +16,8 @@
 //! * normalizing it again changes nothing,
 //! * it shares a tautomer key with what it came from,
 //! * ordinary canonical SMILES preserves formula, reparses and is idempotent,
-//! * one CID-seeded atom permutation preserves ordinary canonical SMILES,
+//! * one CID-seeded atom permutation, written out and read back, preserves
+//!   ordinary canonical SMILES,
 //!   normalized tautomer SMILES and tautomer keys for every component,
 //! * the canonical SMILES, read back, has the key its input had,
 //! * a record of several components, keyed as one molecule the way the default
@@ -50,7 +51,7 @@
 //! Failures are written to stderr with their CID so they can be looked up.
 
 use oxidane::graph_algorithms::mol_canonization::{
-    canonicalize_and_sort_smiles, canonize_mol, canonize_mol_perceived, reorder_molecule,
+    canonicalize_and_sort_smiles, canonize_mol_perceived, reorder_molecule,
 };
 use oxidane::molecular_formula::MolecularFormula;
 use oxidane::molecule::mass_spec::{ParentOptions, parent_components, parent_smiles};
@@ -60,6 +61,7 @@ use oxidane::molecule::tautomer::{
 use oxidane::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use rayon::prelude::*;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -121,6 +123,9 @@ struct Counts {
     canonical_reparse: AtomicU64,
     canonical_idempotence: AtomicU64,
     canonical_permutation: AtomicU64,
+    canonical_kekule: AtomicU64,
+    canonical_hydrogens: AtomicU64,
+    canonical_semipolar: AtomicU64,
     tautomer_permutation: AtomicU64,
     key_permutation: AtomicU64,
     /// The canonical SMILES, read back, keyed differently from its input.
@@ -156,6 +161,9 @@ impl Counts {
             (&self.canonical_reparse, &other.canonical_reparse),
             (&self.canonical_idempotence, &other.canonical_idempotence),
             (&self.canonical_permutation, &other.canonical_permutation),
+            (&self.canonical_kekule, &other.canonical_kekule),
+            (&self.canonical_hydrogens, &other.canonical_hydrogens),
+            (&self.canonical_semipolar, &other.canonical_semipolar),
             (&self.tautomer_permutation, &other.tautomer_permutation),
             (&self.key_permutation, &other.key_permutation),
             (&self.key_canonical, &other.key_canonical),
@@ -193,6 +201,9 @@ impl Counts {
             &self.canonical_reparse,
             &self.canonical_idempotence,
             &self.canonical_permutation,
+            &self.canonical_kekule,
+            &self.canonical_hydrogens,
+            &self.canonical_semipolar,
             &self.tautomer_permutation,
             &self.key_permutation,
             &self.key_canonical,
@@ -260,6 +271,18 @@ impl Counts {
         println!(
             "  canonical_permutation : {}",
             self.canonical_permutation.load(Ordering::Relaxed)
+        );
+        println!(
+            "  canonical_kekule : {}",
+            self.canonical_kekule.load(Ordering::Relaxed)
+        );
+        println!(
+            "  canonical_hydrogens : {}",
+            self.canonical_hydrogens.load(Ordering::Relaxed)
+        );
+        println!(
+            "  canonical_semipolar : {}",
+            self.canonical_semipolar.load(Ordering::Relaxed)
         );
         println!(
             "  tautomer_permutation : {}",
@@ -380,12 +403,51 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
                 eprintln!("canonical_reparse\t{cid}\t{smiles}\t{canonical_smiles}");
             }
         }
-        let permuted_canonical = canonize_mol(&permuted).to_smiles();
+        // The permuted molecule is written out and read back, so aromaticity,
+        // hydrogens and stereo are perceived again from a different writing,
+        // not only labelled again: reordering the parsed graph tests the
+        // labelling alone.
+        let permuted_canonical = match MolecularGraph::from_smiles_single(&permuted.to_smiles()) {
+            Ok(reread) => canonize_mol_perceived(&reread).to_smiles(),
+            Err(_) => String::from("<written permutation did not read back>"),
+        };
         if permuted_canonical != canonical_smiles {
             counts.canonical_permutation.fetch_add(1, Ordering::Relaxed);
             eprintln!(
                 "canonical_permutation\t{cid}\t{smiles}\t{canonical_smiles}\t{permuted_canonical}"
             );
+        }
+        // The other notational freedoms, each applied to the permuted
+        // molecule: Kekule bonds for an aromatic system, every hydrogen count
+        // written in brackets, and semipolar bonds written charge-separated.
+        // Each writing must canonicalize to the same string.
+        let writings = [
+            (
+                &counts.canonical_kekule,
+                "canonical_kekule",
+                kekule_writing(&permuted),
+            ),
+            (
+                &counts.canonical_hydrogens,
+                "canonical_hydrogens",
+                bracket_writing(&permuted.to_smiles()),
+            ),
+            (
+                &counts.canonical_semipolar,
+                "canonical_semipolar",
+                semipolar_writing(&permuted),
+            ),
+        ];
+        for (counter, label, writing) in writings {
+            let Some(writing) = writing else { continue };
+            let found = match MolecularGraph::from_smiles_single(&writing) {
+                Ok(reread) => canonize_mol_perceived(&reread).to_smiles(),
+                Err(_) => String::from("<writing did not read back>"),
+            };
+            if found != canonical_smiles {
+                counter.fetch_add(1, Ordering::Relaxed);
+                eprintln!("{label}\t{cid}\t{smiles}\t{writing}\t{canonical_smiles}\t{found}");
+            }
         }
         if !options.tautomers {
             continue;
@@ -568,6 +630,159 @@ fn check_parent(
 /// component's does: a relabelling of all its atoms, which also shuffles the
 /// components among themselves; its components' canonical SMILES, read back;
 /// and normalization, which works one component at a time.
+/// The molecule with its aromatic bonds localized, written as stored; `None`
+/// when it has no aromatic bond or no Kekule structure.
+fn kekule_writing(molecule: &MolecularGraph) -> Option<String> {
+    let aromatic = (0..molecule.len()).any(|atom| {
+        molecule.atom_bonds()[atom]
+            .iter()
+            .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+    });
+    if !aromatic {
+        return None;
+    }
+    let mut kekule = molecule.clone();
+    kekule.localize_aromatic_bonds().ok()?;
+    Some(kekule.write_smiles_as_stored())
+}
+
+/// `smiles` with every organic-subset atom written in brackets with its
+/// hydrogen count, `C` as `[CH3]` and `c` as `[cH]`. The counts come from
+/// reading the string, whose atoms are numbered in the order they are written.
+fn bracket_writing(smiles: &str) -> Option<String> {
+    let molecule = MolecularGraph::from_smiles_single(smiles).ok()?;
+    let hydrogens = |atom: usize| {
+        molecule.atom_bonds()[atom]
+            .iter()
+            .filter(|bond| {
+                let h = bond.target();
+                molecule.atomic_numbers()[h] == 1 && molecule.get_isotope(h).is_none()
+            })
+            .count()
+    };
+    let bytes = smiles.as_bytes();
+    let mut out = String::with_capacity(smiles.len() * 2);
+    let (mut at, mut atom) = (0usize, 0usize);
+    while at < bytes.len() {
+        let symbol = match bytes[at] {
+            b'[' => {
+                let end = at + smiles[at..].find(']')?;
+                // A bracket hydrogen is an atom of the string too, but the
+                // reader may fold it; such writings are left alone.
+                if smiles[at..=end].starts_with("[H") {
+                    return None;
+                }
+                out.push_str(&smiles[at..=end]);
+                at = end + 1;
+                atom += 1;
+                continue;
+            }
+            b'C' if bytes.get(at + 1) == Some(&b'l') => "Cl",
+            b'B' if bytes.get(at + 1) == Some(&b'r') => "Br",
+            b'B' | b'C' | b'N' | b'O' | b'P' | b'S' | b'F' | b'I' | b'b' | b'c' | b'n' | b'o'
+            | b'p' | b's' => &smiles[at..at + 1],
+            b'*' => {
+                out.push('*');
+                at += 1;
+                atom += 1;
+                continue;
+            }
+            b'%' => {
+                out.push_str(smiles.get(at..at + 3)?);
+                at += 3;
+                continue;
+            }
+            other => {
+                out.push(other as char);
+                at += 1;
+                continue;
+            }
+        };
+        if molecule.atomic_numbers().get(atom).copied()? == 1 {
+            return None;
+        }
+        match hydrogens(atom) {
+            0 => write!(out, "[{symbol}]").ok()?,
+            1 => write!(out, "[{symbol}H]").ok()?,
+            n => write!(out, "[{symbol}H{n}]").ok()?,
+        }
+        at += symbol.len();
+        atom += 1;
+    }
+    Some(out)
+}
+
+/// The molecule with every terminal oxygen double-bonded to a heavier
+/// p-block atom written charge-separated, `[S+2]([O-])[O-]` for `S(=O)=O`;
+/// `None` when it has no such bond.
+fn semipolar_writing(molecule: &MolecularGraph) -> Option<String> {
+    let mut separated = molecule.clone();
+    let mut changed = false;
+    for oxygen in 0..molecule.len() {
+        if molecule.atomic_numbers()[oxygen] != 8 || molecule.charges()[oxygen] != 0 {
+            continue;
+        }
+        let heavy: Vec<_> = molecule.atom_bonds()[oxygen]
+            .iter()
+            .filter(|bond| molecule.atomic_numbers()[bond.target()] != 1)
+            .collect();
+        let [bond] = heavy.as_slice() else { continue };
+        let centre = bond.target();
+        if bond.bond_order() != BondOrder::Double
+            || !matches!(
+                molecule.atomic_numbers()[centre],
+                15 | 16 | 17 | 33 | 34 | 35 | 52 | 53
+            )
+            || outside_semipolar_rule(molecule, centre)
+        {
+            continue;
+        }
+        for (from, to) in [(oxygen, centre), (centre, oxygen)] {
+            for b in separated.atom_bonds_mut()[from].iter_mut() {
+                if b.target() == to {
+                    *b = oxidane::molecule::bond::BondTarget::new(to, BondOrder::Single);
+                }
+            }
+        }
+        separated.charges_mut()[oxygen] -= 1;
+        separated.charges_mut()[centre] += 1;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    // A charge-separated centre short of its valence reads as a radical
+    // under bracket-atom semantics, `[O-][S+2][O-]` being a diradical; that
+    // is a different molecule, not another writing of this one.
+    let writing = separated.to_smiles();
+    let radicals = |m: &MolecularGraph| m.radical_states().iter().map(|&r| r as u32).sum::<u32>();
+    let reread = MolecularGraph::from_smiles_single(&writing).ok()?;
+    (radicals(&reread) == radicals(molecule)).then_some(writing)
+}
+
+/// Centres the reader's semipolar rule leaves as written: those with a
+/// double bond of stated geometry to a non-terminal atom.
+fn outside_semipolar_rule(molecule: &MolecularGraph, centre: usize) -> bool {
+    use oxidane::molecule::chirality::ChiralClass;
+    let geometric = |x: usize| {
+        matches!(
+            molecule.get_chiral_class(x),
+            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+        )
+    };
+    let inward = |b: &oxidane::molecule::bond::BondTarget| {
+        matches!(b.bond_order(), BondOrder::Double | BondOrder::Triple)
+            && molecule.atom_bonds()[b.target()].len() > 1
+    };
+    let ylide = matches!(molecule.atomic_numbers()[centre], 15 | 33 | 51)
+        && molecule.atom_bonds()[centre].iter().any(inward);
+    ylide
+        || (geometric(centre)
+            && molecule.atom_bonds()[centre]
+                .iter()
+                .any(|b| inward(b) && geometric(b.target())))
+}
+
 fn check_record(
     cid: &str,
     smiles: &str,
@@ -795,6 +1010,9 @@ fn main() {
         &counts.canonical_reparse,
         &counts.canonical_idempotence,
         &counts.canonical_permutation,
+        &counts.canonical_kekule,
+        &counts.canonical_hydrogens,
+        &counts.canonical_semipolar,
         &counts.tautomer_permutation,
         &counts.key_permutation,
         &counts.key_canonical,

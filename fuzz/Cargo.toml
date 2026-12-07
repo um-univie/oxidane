@@ -1,0 +1,57 @@
+[package]
+name = "oxidane-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.oxidane]
+path = ".."
+
+[[bin]]
+name = "smiles"
+path = "fuzz_targets/smiles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "molfile"
+path = "fuzz_targets/molfile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inchi"
+path = "fuzz_targets/inchi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xyz"
+path = "fuzz_targets/xyz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gml"
+path = "fuzz_targets/gml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smarts"
+path = "fuzz_targets/smarts.rs"
+test = false
+doc = false
+bench = false
+

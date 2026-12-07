@@ -413,6 +413,14 @@ impl CxSMARTSParser {
                 "empty SMARTS pattern".to_string(),
             ));
         }
+        // SMARTS is ASCII. The parser steps through the string a byte at a
+        // time and slices it at those positions, so a multi-byte character
+        // put a slice inside it and panicked.
+        if let Some(c) = smarts_pattern.chars().find(|c| !c.is_ascii()) {
+            return Err(CxSMARTSError::InvalidSyntax(format!(
+                "non-ASCII character {c:?} in SMARTS pattern"
+            )));
+        }
         self.input = smarts_pattern.to_string();
         self.position = 0;
         self.atoms.clear();

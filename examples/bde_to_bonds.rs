@@ -103,7 +103,7 @@ fn bond_order_rank(order: BondOrder) -> u8 {
         BondOrder::Triple => 2,
         BondOrder::Aromatic => 3,
         BondOrder::Quadruple => 4,
-        BondOrder::Coordinate => 5,
+        BondOrder::Coordinate | BondOrder::CoordinateIn => 5,
         BondOrder::Up => 6,
         BondOrder::Down => 7,
     }

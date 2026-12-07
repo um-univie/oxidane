@@ -169,3 +169,224 @@ fn subgraph_refuses_atoms_out_of_range_or_named_twice() {
     ));
     assert!(molecule.subgraph(&[1, 0]).is_ok());
 }
+
+/// Inputs found by coverage-guided fuzzing (`fuzz/`), minimized. Each read to
+/// a molecule no SMILES could spell back, panicked, or ran for half a minute.
+mod fuzzing_finds {
+    use super::*;
+
+    fn stable(smiles: &str) {
+        let once = canonicalize_and_sort_smiles(smiles, true).expect("parses");
+        let twice = canonicalize_and_sort_smiles(&once, true).expect("reparses");
+        assert_eq!(once, twice, "{smiles}");
+    }
+
+    #[test]
+    fn a_bare_symbol_outside_the_organic_subset_is_refused() {
+        for smiles in ["CH", "CHC", "NH", "YK", "C[Si]CH"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+        for smiles in ["Cl", "BrCCl", "c1ccccc1", "*C", "[H]", "C[Si](C)C"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_ok(), "{smiles}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_without_an_element_is_refused() {
+        for smiles in ["[&H]", "[?@@H]", "C[-H]", "[0:H]", "CH[Cl][2|H]"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+    }
+
+    #[test]
+    fn an_aromatic_atom_left_between_valences_is_refused() {
+        assert!(MolecularGraph::from_smiles(r"C([N]pppp1(C(P(C)C)))/C=C\C=1").is_err());
+    }
+
+    #[test]
+    fn bracket_aromatic_radicals_are_recounted_after_localizing() {
+        stable("C1pp[b]*[b]1");
+        stable("[c]1ccccc1");
+    }
+
+    #[test]
+    fn both_ends_of_a_marked_ring_closure_agree() {
+        stable(r"[H]\C/[b-]1:[C]=C:C/1=S");
+        stable(r"C[C@H]\\C/[b-]1:[13C]=C:C/1=CSC");
+    }
+
+    #[test]
+    fn a_degenerate_octahedron_gets_no_class() {
+        let file = std::fs::read("tests/fuzz/degenerate_octahedron.sdf").unwrap();
+        if let Ok(entries) = parse_sdf_file(Cursor::new(file))
+            && let Ok(molecules) = Molecule3D::from_sdf_entries(entries)
+        {
+            for molecule in molecules {
+                let _ = molecule.to_smiles();
+            }
+        }
+    }
+
+    #[test]
+    fn a_formula_without_connections_is_refused_at_once() {
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            MolecularGraph::from_inchi("InChI=1S/C3000"),
+            Err(InChIError::Inconsistent(_))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(MolecularGraph::from_inchi("InChI=1S/CH4/h1H4").is_ok());
+    }
+
+    #[test]
+    fn a_direction_mark_cannot_share_a_ring_closure_with_a_multiple_bond() {
+        assert!(MolecularGraph::from_smiles("CC$1CCC/1=C/C").is_err());
+        stable(r"C1**1#C/1=C/******11**1");
+        stable(r"C/C=C1/CCC$1C");
+    }
+
+    #[test]
+    fn chlorine_and_bromine_letters_must_be_adjacent() {
+        for smiles in ["C$l", "CC$l", "C=l", "B/r"] {
+            assert!(MolecularGraph::from_smiles(smiles).is_err(), "{smiles}");
+        }
+        stable("ClCBr");
+    }
+
+    #[test]
+    fn an_over_valent_atom_written_aromatic_reads_back() {
+        stable("C$C1=CC=CC=C1");
+        assert!(MolecularGraph::from_smiles("C1:IC=I1").is_err());
+    }
+
+    #[test]
+    fn a_hydrogen_stereocentre_does_not_panic() {
+        stable("[S](C(C)[H@](C)C)[S](C(C))[H@](C)C");
+    }
+
+    #[test]
+    fn bridging_hydrogens_are_vertices() {
+        stable("C1N([H](C2=CC=CC=C21)[C]34CC4N3(O)C5C(C5))");
+        stable("B1[H]B[H]1");
+    }
+
+    #[test]
+    fn higher_order_stereo_with_two_ring_closures_is_written_as_read() {
+        for smiles in [
+            "C[P@]12(F)CC1CC2O",
+            "C[Br@H]12CC1CC2O",
+            "C[Co@OH5]12(F)(Cl)CC1CC2O",
+            "F[Pt@SP1]12CC1CC2",
+        ] {
+            stable(smiles);
+        }
+    }
+
+    #[test]
+    fn an_unpaired_cis_trans_class_does_not_colour_the_labelling() {
+        stable("C3(CC3)N4[C]5[C]6[C@H]([C]54)=[C@H]6");
+    }
+
+    #[test]
+    fn semipolar_writings_of_one_compound_agree() {
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for group in [
+            &["CC[S-](=O)=O", "CCS(=O)[O-]", "CC[S+]([O-])[O-]"][..],
+            &["CS(=[18O])(=[18O])[O-]", "CS(=[18O])(=O)[18O-]"][..],
+            &["Cc1ccc(cc1)S(=O)(=O)[N-]", "Cc1ccc(cc1)[S+2]([N-])([O-])[O-]"][..],
+            &["C[C@H]1CCC[S@@+]1[O-]", "C[C@H]1CCC[S@@+]1[O-]"][..],
+        ] {
+            let first = canon(group[0]);
+            for other in &group[1..] {
+                assert_eq!(canon(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
+    fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for group in [
+            &["O=S1c2ccccc2-c2ccccc12", "[O-][s+]1c2ccccc2c2ccccc12", "[O-][S+]1c2ccccc2-c2ccccc12"][..],
+            &["O=s1cccc1", "[O-][s+]1cccc1", "O=S1C=CC=C1", "[O+]#[S-]1C=CC=C1"][..],
+            &["CS(C)(=O)=NC", "C[S+](C)([O-])=NC"][..],
+            &["O=n1ccccc1", "[O-][n+]1ccccc1"][..],
+        ] {
+            let first = canon(group[0]);
+            for other in &group[1..] {
+                assert_eq!(canon(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
+    fn a_lone_pair_centre_is_not_written_first() {
+        let once = canonicalize_and_sort_smiles("CC1=CC=C(C=C1)[S@@](=O)C", true).unwrap();
+        assert!(!once.starts_with("[S"), "{once}");
+    }
+
+    #[test]
+    fn an_over_valent_atom_is_not_aromatic() {
+        stable(r"C(C1C(C1)C21(C[te]1)OC2(C23(CC3))C4(CC4)C5(C(C2NC3=C(C3))[CH]4=CC=C(C=C45C)))");
+        stable("c1ccc2c(c1)ccc1ccccc12");
+    }
+
+    #[test]
+    fn a_selenophosphonate_centre_survives_renumbering() {
+        use crate::graph_algorithms::mol_canonization::{canonize_mol, reorder_molecule};
+        let smiles = "C1=CC=C(C=C1)[P@](=[Se])(F)[Se-]";
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        let canonical = canonize_mol(&molecule).to_smiles();
+        let n = molecule.len();
+        for shift in 1..n {
+            let order: Vec<usize> = (0..n).map(|i| (i + shift) % n).collect();
+            let mut permuted = molecule.clone();
+            reorder_molecule(&mut permuted, &order);
+            let again = MolecularGraph::from_smiles_single(&permuted.to_smiles()).unwrap();
+            assert_eq!(canonize_mol(&again).to_smiles(), canonical, "shift {shift}");
+        }
+    }
+
+    #[test]
+    fn aromaticity_is_independent_of_atom_order() {
+        use crate::graph_algorithms::mol_canonization::reorder_molecule;
+        use crate::molecule::aromaticity::default_aromaticity_model;
+        // A four- and a nine-membered ring whose 4n + 2 envelope only an
+        // exhaustive cycle search finds; the seed-based search missed it in
+        // 7 of 200 numberings.
+        let smiles = "*1=C(C(=C(C(C1)C1CC1)C1=CC=CC=C0)C1=CC=CC=C1)C1=CC=CC=C0";
+        let base = MolecularGraph::from_smiles_single_raw(smiles).unwrap();
+        let count = |m: &MolecularGraph| {
+            (0..m.len())
+                .flat_map(|a| {
+                    m.atom_bonds()[a]
+                        .iter()
+                        .filter(move |b| b.bond_order() == BondOrder::Aromatic && a < b.target())
+                })
+                .count()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let n = base.len();
+        for shift in 0..n {
+            for reverse in [false, true] {
+                let mut order: Vec<usize> = (0..n).map(|i| (i * 7 + shift) % n).collect();
+                if reverse {
+                    order.reverse();
+                }
+                let mut m = base.clone();
+                reorder_molecule(&mut m, &order);
+                let _ = m.aromatize(default_aromaticity_model(), None, false);
+                seen.insert(count(&m));
+            }
+        }
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        stable(smiles);
+    }
+
+    #[test]
+    fn a_non_ascii_smarts_is_refused() {
+        assert!(crate::io::parse_cxsmarts("[$(C[H:J2.C\u{B938}I)]").is_err());
+    }
+}

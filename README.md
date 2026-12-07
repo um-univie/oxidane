@@ -27,7 +27,7 @@ simple and wheels portable. Its name is the IUPAC name for water.
 
 ```toml
 [dependencies]
-oxidane = "0.4"
+oxidane = "0.5"
 ```
 
 Neural-network support is gated behind the optional `ml` feature and is only
@@ -113,7 +113,10 @@ assert_eq!(
 
 - **File formats:** SMILES, SDF/MOL (V2000), XYZ, GML and DOT, with SVG
   output for depictions. Wedge bonds in 2D molfiles are interpreted as
-  stereocentres.
+  stereocentres. Conformers are written as XYZ frames, molfiles or SDF.
+- **Lewis structures from geometry:** bond orders, formal charges and unpaired
+  electrons for XYZ input by an exact search over Lewis structures, also
+  frame by frame along a trajectory.
 - **Perception:** aromaticity, implicit hydrogens, ring systems and every
   stereo class defined by the SMILES specification. CIP labels (R/S, E/Z) are
   assigned by a port of RDKit's CIPLabeler.
@@ -138,6 +141,10 @@ assert_eq!(
 - **Machine learning:** atom and bond featurisation, scaffold splits and
   batching for graph neural networks, plus an optional encoder built on
   `candle`.
+- **Neural-network potential:** behind the `ml` feature, the published
+  AIMNet2 and AIMNet2-NSE models give energies, forces and partial charges,
+  for ions and radicals too. The weights are not in the repository;
+  `scripts/export_aimnet2.py` converts the published checkpoints once.
 
 Molecules can be rendered as SVG:
 

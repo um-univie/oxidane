@@ -50,7 +50,13 @@ pub fn pi_demand<M: MoleculeCore + ?Sized>(molecule: &M, atom: usize) -> Option<
     let atomic_number = *molecule.atomic_numbers().get(atom)?;
     let charge = molecule.charges().get(atom).copied().unwrap_or(0);
     let valence = effective_valency(atomic_number, charge)?;
-    let sigma = molecule.get_atom_bonds(atom)?.len() as i8;
+    // A dative bond is the donor's lone pair, not one of its σ bonds: the
+    // nitrogen of `[n]->[Ag+]` is still a pyridine's.
+    let sigma = molecule
+        .get_atom_bonds(atom)?
+        .iter()
+        .filter(|bond| bond.bond_order() != BondOrder::Coordinate)
+        .count() as i8;
 
     // Unpaired electrons are *not* subtracted here. The recorded
     // radical count is itself derived from the input's bond orders -- an
@@ -95,7 +101,10 @@ pub fn is_pi_capable<M: MoleculeCore + ?Sized>(molecule: &M, atom: usize, demand
     let Some(bonds) = molecule.get_atom_bonds(atom) else {
         return false;
     };
-    let sigma = bonds.len();
+    let sigma = bonds
+        .iter()
+        .filter(|bond| bond.bond_order() != BondOrder::Coordinate)
+        .count();
     let charge = molecule.charges().get(atom).copied().unwrap_or(0);
 
     match atomic_number {

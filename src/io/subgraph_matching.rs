@@ -942,8 +942,13 @@ impl<'a> SMARTSMatcher<'a> {
             BondExpression::Quadruple => {
                 self.get_bond_order(atom1, atom2) == Some(BondOrder::Quadruple)
             }
+            // `atom1` stands for the query bond's first atom, and the bond
+            // order is read from it.
             BondExpression::Coordinate => {
                 self.get_bond_order(atom1, atom2) == Some(BondOrder::Coordinate)
+            }
+            BondExpression::CoordinateIn => {
+                self.get_bond_order(atom1, atom2) == Some(BondOrder::CoordinateIn)
             }
 
             BondExpression::Single => {

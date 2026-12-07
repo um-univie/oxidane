@@ -15,8 +15,8 @@
 //! 2. **Spellings no tautomer reaches.** `N=N#N`, an azide drawn with a
 //!    five-valent nitrogen, becomes `N=[N+]=[N-]`, and `[C-][N+]#N` becomes the
 //!    diazo compound `C=[N+]=[N-]`.
-//! 3. **The canonical tautomer.** Every component is replaced by its canonical
-//!    tautomer, as `canonical_tautomer` writes it, which keeps each component's
+//! 3. **The canonical tautomer.** Unless [`ParentOptions::tautomer`] is off,
+//!    every component is replaced by its canonical tautomer, as `canonical_tautomer` writes it, which keeps each component's
 //!    formula and charge: `[S+][O-]` as `S=O` (a phosphorus ylide's oxide stays
 //!    separated), 2-hydroxypyridine as 2-pyridone, a pyridone drawn as its
 //!    betaine as the pyridone. Everything below starts from that structure, so
@@ -96,7 +96,7 @@ use crate::molecule::tautomer::{TautomerRules, perceive, try_normalize_with};
 use crate::prelude::*;
 
 /// Which of the steps [`parent_smiles`] takes. All are on by default; the
-/// canonical tautomer and the spelling repairs are always made.
+/// spelling repairs are always made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParentOptions {
@@ -106,8 +106,36 @@ pub struct ParentOptions {
     /// Add and remove protons until the net charge is as close to zero as the
     /// fixed charges allow.
     pub neutralize: bool,
-    /// Drop counterions, solvents and repeated components.
+    /// Drop counterions, solvents and repeated components. Off, the record
+    /// keeps them, and with [`ParentOptions::neutralize`] its charges are
+    /// balanced across all of its components, so a salt stays a salt: the
+    /// charge of a metal cation or a quaternary nitrogen is balanced by the
+    /// strongest acid in the record.
     pub strip_salts: bool,
+    /// Write each component as its canonical tautomer, and let protons move
+    /// through it while charges are removed. Without it the parent keeps the
+    /// tautomer the record was drawn as, so two tautomers of one compound
+    /// have different parents, and a charge that only a proton moving through
+    /// the tautomeric system would remove stays. The guarantees in the module
+    /// documentation then hold for each tautomer separately. For a database
+    /// that standardizes charges and tautomers as separate steps.
+    pub tautomer: bool,
+    /// Standardize a record without carbon too. Off by default: a spectral
+    /// library has no organic compound for such a record to be the parent
+    /// of, so it comes back after the metals and spellings only. A structure
+    /// database standardizes `[OH3+]` to water and a phosphate anion to
+    /// phosphoric acid like any other record. A transition-metal ion written
+    /// as its own component still marks a complex, which is left as written.
+    pub inorganic: bool,
+    /// Remove isotope labels that name the element's most abundant isotope:
+    /// `[39K+]` is potassium, `[12CH4]` methane. Labels on any other isotope
+    /// stay, so a tracer, an internal standard or a radiotracer keeps its own
+    /// parent; see
+    /// [`MoleculeCore::remove_natural_isotope_labels`].
+    /// Off, every label is kept as read. Removing all of them is a separate
+    /// step, for a database that wants a tracer to share its parent with the
+    /// unlabelled compound.
+    pub natural_isotopes: bool,
 }
 
 impl Default for ParentOptions {
@@ -116,6 +144,9 @@ impl Default for ParentOptions {
             disconnect_metals: true,
             neutralize: true,
             strip_salts: true,
+            tautomer: true,
+            inorganic: false,
+            natural_isotopes: true,
         }
     }
 }
@@ -179,7 +210,7 @@ fn parents_with(
                 // not decide what is left once it is: a sodium selenide's
                 // `[Se]=[Se][Na]` and its canonical tautomer `[Se][Se][Na]`
                 // broke into different anions.
-                let mut component = if has_ionic_metal_bond(&component) {
+                let mut component = if options.tautomer && has_ionic_metal_bond(&component) {
                     canonical_tautomer(canonizer, &component)
                 } else {
                     component
@@ -198,6 +229,9 @@ fn parents_with(
     };
     for component in &mut components {
         repair_spellings(component);
+        if options.natural_isotopes {
+            component.remove_natural_isotope_labels();
+        }
     }
     // A transition-metal ion written as its own component is the centre of a
     // complex written ionically -- heme as a porphyrin dianion and `[Fe+2]` --
@@ -206,7 +240,7 @@ fn parents_with(
     // is written back as it came.
     let complex = components.iter().any(is_metal_ion);
     let organic = components.iter().any(has_carbon);
-    let tautomerized = !complex && organic;
+    let tautomerized = !complex && (organic || options.inorganic);
     let parents: Vec<MolecularGraph> = if !tautomerized {
         components
     } else {
@@ -214,14 +248,16 @@ fn parents_with(
             .iter()
             .map(|component| {
                 if options.neutralize {
-                    neutralized(canonizer, component)
+                    neutralized(canonizer, component, options.tautomer)
                 } else {
-                    canonical_tautomer(canonizer, component)
+                    settled(canonizer, component, options.tautomer)
                 }
             })
             .collect();
         if options.strip_salts {
-            strip_salts(canonizer, parents)
+            strip_salts(canonizer, parents, options.tautomer)
+        } else if options.neutralize {
+            balance_the_record(parents)
         } else {
             parents
         }
@@ -238,9 +274,7 @@ fn parents_with(
     let mut parents: Vec<MolecularGraph> = parents
         .iter()
         .map(|component| {
-            let again = MolecularGraph::from_smiles_single(&component.to_smiles())
-                .map(|again| canonizer.canonize(&again))
-                .unwrap_or_else(|_| canonizer.canonize(component));
+            let again = read_back(canonizer, component);
             if geometries(&again) <= geometries(component) {
                 return again;
             }
@@ -257,19 +291,68 @@ fn parents_with(
             }
             // Which tautomer is canonical can depend on the geometries a
             // structure carries, so one that has given them up is asked again.
-            let plain = if tautomerized {
+            let plain = if tautomerized && options.tautomer {
                 canonical_tautomer(canonizer, &plain)
             } else {
                 plain
             };
-            let again = MolecularGraph::from_smiles_single(&plain.to_smiles())
-                .map(|again| canonizer.canonize(&again))
-                .unwrap_or_else(|_| canonizer.canonize(&plain));
+            let again = read_back(canonizer, &plain);
             again
         })
         .collect();
     parents.sort_by_cached_key(|component| component.to_smiles());
     parents
+}
+
+/// A component written as SMILES, read back and canonized, so that it is
+/// what its SMILES says. Atom classes are carried across by the order the
+/// writer put the atoms in, which is the order the reader numbers them.
+fn read_back(canonizer: &mut Canonizer, component: &MolecularGraph) -> MolecularGraph {
+    let Ok(mut again) = MolecularGraph::from_smiles_single(&component.to_smiles()) else {
+        return canonizer.canonize(component);
+    };
+    if let Some(classes) = component.atom_classes()
+        && classes.iter().any(|&class| class > 0)
+    {
+        let mut carried = vec![0; again.atomic_numbers().len()];
+        for (slot, atom) in carried.iter_mut().zip(component.smiles_atom_order()) {
+            *slot = classes.get(atom).copied().unwrap_or(0);
+        }
+        *again.atom_classes_mut() = Some(carried);
+    }
+    canonizer.canonize(&again)
+}
+
+/// The largest component, as RDKit's `LargestFragmentChooser` picks it: the
+/// most atoms, hydrogens counted, then the greatest molecular weight, then
+/// the first canonical SMILES. `None` for no components.
+///
+/// ```
+/// use oxidane::molecule::mass_spec::largest_component;
+/// use oxidane::prelude::*;
+/// let parts = MolecularGraph::from_smiles("CC(=O)[O-].[Na+].O").unwrap();
+/// let largest = largest_component(parts).unwrap();
+/// assert_eq!(largest.to_smiles(), "CC(=O)[O-]");
+/// ```
+pub fn largest_component(components: Vec<MolecularGraph>) -> Option<MolecularGraph> {
+    use crate::molecule::descriptors::MolecularDescriptors;
+    with_canonizer(|canonizer| {
+        components
+            .into_iter()
+            .map(|component| {
+                let key = canonizer.canonize(&component).to_smiles();
+                (component, key)
+            })
+            .min_by(|(left, left_key), (right, right_key)| {
+                right
+                    .atomic_numbers()
+                    .len()
+                    .cmp(&left.atomic_numbers().len())
+                    .then_with(|| right.molecular_weight().total_cmp(&left.molecular_weight()))
+                    .then_with(|| left_key.cmp(right_key))
+            })
+            .map(|(component, _)| component)
+    })
 }
 
 /// The atoms carrying a double bond's geometry.
@@ -337,6 +420,7 @@ fn has_ionic_metal_bond(molecule: &MolecularGraph) -> bool {
 /// electron. Returns whether anything was broken.
 fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
     let mut broken = Vec::new();
+    let mut donated = Vec::new();
     for metal in 0..molecule.atomic_numbers().len() {
         if !is_ionic_metal(molecule.atomic_numbers()[metal]) {
             continue;
@@ -347,6 +431,11 @@ fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
                 && takes_metal_electron(molecule.atomic_numbers()[partner])
             {
                 broken.push((metal, partner));
+            } else if bond.bond_order() == BondOrder::CoordinateIn {
+                // A dative bond is the ligand's lone pair, and the ligand
+                // takes it back: no charge moves, as RDKit's
+                // `MetalDisconnector` has it.
+                donated.push((metal, partner));
             }
         }
     }
@@ -356,7 +445,11 @@ fn disconnect_metals(molecule: &mut MolecularGraph) -> bool {
         *molecule.get_atom_charge_mut(partner) -= 1;
         clear_tetrahedral(molecule, partner);
     }
-    !broken.is_empty()
+    for &(metal, partner) in &donated {
+        remove_bond(molecule, metal, partner);
+        clear_tetrahedral(molecule, partner);
+    }
+    !broken.is_empty() || !donated.is_empty()
 }
 
 // ---------------------------------------------------------------- spellings
@@ -461,6 +554,16 @@ fn canonical_tautomer(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> M
         .unwrap_or_else(|_| canonizer.canonize(molecule))
 }
 
+/// The canonical tautomer, or the structure as drawn in canonical order when
+/// [`ParentOptions::tautomer`] is off.
+fn settled(canonizer: &mut Canonizer, molecule: &MolecularGraph, tautomer: bool) -> MolecularGraph {
+    if tautomer {
+        canonical_tautomer(canonizer, molecule)
+    } else {
+        canonizer.canonize(molecule)
+    }
+}
+
 /// How many times [`neutralized_once`] is applied in search of a structure
 /// it leaves alone. Two is usual: one to neutralize, one to confirm.
 const ROUNDS: usize = 8;
@@ -475,8 +578,12 @@ const ROUNDS: usize = 8;
 /// and the structure it settles on is the answer. Should it cycle instead, the
 /// member of the cycle with the least canonical SMILES stands for it, which
 /// the cycle reaches from any of its members.
-fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> MolecularGraph {
-    let (mut current, mut moved) = neutralized_once(canonizer, molecule);
+fn neutralized(
+    canonizer: &mut Canonizer,
+    molecule: &MolecularGraph,
+    tautomer: bool,
+) -> MolecularGraph {
+    let (mut current, mut moved) = neutralized_once(canonizer, molecule, tautomer);
     let mut seen: Vec<(String, MolecularGraph)> = Vec::new();
     while moved && seen.len() < ROUNDS {
         let written = current.to_smiles();
@@ -488,7 +595,7 @@ fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> Molecula
                 .expect("a cycle has a member");
         }
         seen.push((written, current.clone()));
-        (current, moved) = neutralized_once(canonizer, &current);
+        (current, moved) = neutralized_once(canonizer, &current, tautomer);
     }
     current
 }
@@ -513,8 +620,9 @@ fn neutralized(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> Molecula
 fn neutralized_once(
     canonizer: &mut Canonizer,
     molecule: &MolecularGraph,
+    tautomer: bool,
 ) -> (MolecularGraph, bool) {
-    let mut start = canonical_tautomer(canonizer, molecule);
+    let mut start = settled(canonizer, molecule, tautomer);
     if charged_atoms(&start) == 0 {
         return (start, false);
     }
@@ -524,14 +632,17 @@ fn neutralized_once(
     // weighed: choline drawn as `C[N+](C)(C)CC[O-]` is choline.
     if protonate_non_acid_anions(&mut start) {
         moved = true;
-        start = canonical_tautomer(canonizer, &start);
+        start = settled(canonizer, &start, tautomer);
     }
     let mut form = start.clone();
     // Every round removes a charge, so there are at most as many as charges.
     for _ in 0..=charged_atoms(&form) {
-        if remove_removable_charges(&mut form) {
-            form = canonical_tautomer(canonizer, &form);
-        } else if let Some(released) = released_through_the_pool(canonizer, &form) {
+        if remove_removable_charges(canonizer, &mut form) {
+            form = settled(canonizer, &form, tautomer);
+        } else if let Some(released) = tautomer
+            .then(|| released_through_the_pool(canonizer, &form))
+            .flatten()
+        {
             form = released;
         } else {
             break;
@@ -542,7 +653,7 @@ fn neutralized_once(
     let result = if balance_fixed_charges(&mut balanced) {
         moved = true;
         let balanced = canonizer.canonize(&balanced);
-        let rewritten = canonical_tautomer(canonizer, &balanced);
+        let rewritten = settled(canonizer, &balanced, tautomer);
         if charge_score(&rewritten) < charge_score(&balanced) {
             rewritten
         } else {
@@ -554,7 +665,29 @@ fn neutralized_once(
     if result.formal_charge().abs() > start.formal_charge().abs() {
         return (start, moved);
     }
-    (result, moved)
+    // In the form the readers give it. A balancing proton taken off the `O`
+    // of an aromatic `[p+]O` leaves `[p+][O-]`, which reads back as a quinoid
+    // `P=O`, and the canonical tautomer of that is another structure: the
+    // next pass has to see what a reader of this parent will see.
+    (as_read(canonizer, result), moved)
+}
+
+/// `molecule` written as SMILES and read back, canonized; itself if the
+/// string does not read back as one molecule.
+fn as_read(canonizer: &mut Canonizer, molecule: MolecularGraph) -> MolecularGraph {
+    let written = molecule.to_smiles();
+    let Ok(read) = MolecularGraph::from_smiles(&written) else {
+        return molecule;
+    };
+    if read.len() != 1 || canonizer.canonize(&read[0]).to_smiles() == written {
+        return molecule;
+    }
+    // Read differently: read again with the atom classes written, so the
+    // atoms keep the classes that track them through the parent.
+    match MolecularGraph::from_smiles(&molecule.to_smiles_with_atom_classes()) {
+        Ok(read) if read.len() == 1 => canonizer.canonize(&read[0]),
+        _ => molecule,
+    }
 }
 
 /// Puts a proton on every anion no acid in water leaves behind; see
@@ -654,6 +787,34 @@ fn released_through_the_pool(
     })
 }
 
+/// The aromatic bonds between atoms with no double bond out of their ring
+/// system: a benzene ring's six, and none of an o-quinoid ring's bonds to the
+/// atoms that hold the exocyclic double bonds. Each bond counted once.
+fn benzenoid_bonds(molecule: &MolecularGraph) -> usize {
+    let exocyclic = |atom: usize| {
+        molecule
+            .get_atom_bonds(atom)
+            .unwrap_or_default()
+            .iter()
+            .any(|bond| bond.bond_order() == BondOrder::Double)
+    };
+    (0..molecule.atomic_numbers().len())
+        .filter(|&atom| !exocyclic(atom))
+        .flat_map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .filter(move |bond| {
+                    bond.bond_order() == BondOrder::Aromatic && bond.target() > atom
+                })
+                .map(|bond| bond.target())
+                .collect::<Vec<_>>()
+        })
+        .filter(|&other| !exocyclic(other))
+        .count()
+}
+
 fn aromatic_bonds(molecule: &MolecularGraph) -> usize {
     molecule
         .atom_bonds()
@@ -685,12 +846,24 @@ fn gives_proton_as_cation(atomic_number: u8) -> bool {
     matches!(atomic_number, 7 | 8 | 15 | 16 | 33 | 34 | 52)
 }
 
-/// Whether a singly charged anion takes a proton: one on N, O, S, Se or Te, or
-/// a bare halide. A carbanion's or a borate's charge stays.
+/// Whether a singly charged anion takes a proton: one on N, O, S, Se or Te, a
+/// bare halide, or a carbanion. A borate's charge stays: it holds no lone pair
+/// a proton could take.
+///
+/// A carbanion is the conjugate base of a carbon acid, and its parent is that
+/// acid, however weak: cyclopentadienide is cyclopentadiene, an enolate of
+/// acetylacetone is acetylacetone, cyanide is hydrogen cyanide. Two kinds
+/// keep their charge. One is written as half of a charge pair, carbon
+/// monoxide `[C-]#[O+]` or an isonitrile, and [`charge_pairs`] keeps it. The
+/// other is bonded to a metal, a σ-bonded alkyl or a ring that is a ligand:
+/// its electrons are the bond.
 fn takes_proton_as_anion(molecule: &MolecularGraph, atom: usize) -> bool {
     let element = molecule.atomic_numbers()[atom];
     matches!(element, 7 | 8 | 16 | 34 | 52)
         || (matches!(element, 9 | 17 | 35 | 53) && heavy_degree(molecule, atom) == 0)
+        || (element == 6
+            && !heavy_neighbours(molecule, atom)
+                .any(|other| crate::molecule::base::is_metal(molecule.atomic_numbers()[other])))
 }
 
 /// The charges that are how a group is written rather than ions: each
@@ -728,7 +901,7 @@ fn charge_pairs(molecule: &MolecularGraph) -> FxHashSet<usize> {
 /// which become the charge pair they are a protonated form of -- and puts one
 /// on every anion that takes one, leaving charge pairs alone. Returns whether
 /// anything changed.
-fn remove_removable_charges(molecule: &mut MolecularGraph) -> bool {
+fn remove_removable_charges(canonizer: &mut Canonizer, molecule: &mut MolecularGraph) -> bool {
     let paired = charge_pairs(molecule);
     let mut lose: Vec<usize> = Vec::new();
     let mut gain: Vec<usize> = Vec::new();
@@ -760,8 +933,79 @@ fn remove_removable_charges(molecule: &mut MolecularGraph) -> bool {
     if lose.is_empty() && gain.is_empty() {
         return false;
     }
+    // An aromatic carbanion is protonated on its own, one per round: where its
+    // proton goes is the molecule's choice, not the record's.
+    if let Some(position) = gain
+        .iter()
+        .position(|&atom| molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom))
+    {
+        let anion = gain.remove(position);
+        if let Some(protonated) = protonated_aromatic_carbanion(canonizer, molecule, anion) {
+            *molecule = protonated;
+            return true;
+        }
+        gain.retain(|&atom| !(molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom)));
+        if lose.is_empty() && gain.is_empty() {
+            return false;
+        }
+    }
     move_protons(molecule, &lose, &gain);
     true
+}
+
+/// An aromatic carbanion with a proton on the carbon that leaves the most
+/// aromatic bonds whose atoms hold no exocyclic double bond, ties broken by the
+/// least canonical SMILES.
+///
+/// Cyclopentadienide's charge is spread over its ring, and a record writes it
+/// on whichever carbon it likes. The proton goes on one carbon, which becomes
+/// sp3, and the ring a diene, so the carbon the record chose would otherwise
+/// pick the isomer. It is the molecule that chooses: every carbon of the π
+/// system that carries a hydrogen is tried. Indenide and fluorenide take the
+/// proton on the five-membered ring, which leaves the benzene rings whole.
+/// Isoindene's six-membered ring is perceived aromatic too, but two of its
+/// atoms hold their double bonds outside it: it is o-quinoid, some 20
+/// kcal/mol above indene, and its bonds to those atoms do not count.
+/// Between dienes that differ only in where the substituent sits, 1- and
+/// 2-substituted cyclopentadiene, there is no compound to prefer, since the two
+/// equilibrate by [1,5]-hydrogen shifts at room temperature; the least
+/// canonical SMILES stands for them. `None` if no carbon gives a structure
+/// with a Kekulé form.
+fn protonated_aromatic_carbanion(
+    canonizer: &mut Canonizer,
+    molecule: &MolecularGraph,
+    anion: usize,
+) -> Option<MolecularGraph> {
+    // The π system: aromatic atoms reached from the anion over aromatic bonds.
+    let mut system = vec![anion];
+    let mut next = 0;
+    while next < system.len() {
+        let atom = system[next];
+        next += 1;
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            if bond.bond_order() == BondOrder::Aromatic && !system.contains(&bond.target()) {
+                system.push(bond.target());
+            }
+        }
+    }
+    system
+        .into_iter()
+        .filter(|&site| {
+            molecule.atomic_numbers()[site] == 6
+                && (site == anion
+                    || (molecule.get_atom_charge(site) == 0 && !hydrogens_on(molecule, site).is_empty()))
+        })
+        .filter_map(|site| {
+            let mut candidate = molecule.clone();
+            *candidate.get_atom_charge_mut(anion) += 1;
+            *candidate.get_atom_charge_mut(site) -= 1;
+            candidate.localize_aromatic_bonds().ok()?;
+            move_protons(&mut candidate, &[], &[site]);
+            let candidate = canonizer.canonize(&candidate);
+            Some((usize::MAX - benzenoid_bonds(&candidate), candidate.to_smiles(), candidate))
+        })
+        .min_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)))
+        .map(|(_, _, candidate)| candidate)
 }
 
 /// Balances the charges no proton removes: a fixed cation by the strongest
@@ -797,6 +1041,88 @@ fn balance_fixed_charges(molecule: &mut MolecularGraph) -> bool {
         move_protons(molecule, &[], &chosen);
     }
     true
+}
+
+/// A record kept whole, counterions and all, balanced as a whole.
+///
+/// Each component is neutralized on its own, which is right for a parent
+/// that stands alone and wrong for a salt that keeps its counterions: the
+/// calcium aspartate `[Ca+2].[NH3+]C(CC(=O)[O-])C(=O)[O-]` (twice) came out
+/// as two neutral aspartic acids beside a bare `[Ca+2]`, a record with a net
+/// charge of +2 that no vial holds. The charges no proton removes -- a metal
+/// cation, a quaternary nitrogen, a sulfonium -- are balanced by the
+/// strongest acids or bases anywhere in the record, by the order
+/// [`balance_fixed_charges`] uses within a component, a hydrohalic acid
+/// ahead of all of them: the sulfonium iodide keeps its iodide. The protons
+/// go round the components in turn, so two identical aspartates give one
+/// proton each rather than one giving both. Ties go to the component whose
+/// SMILES sorts first, then the lower atom index, both properties of the
+/// record. The net charge only ever comes closer to zero.
+fn balance_the_record(mut parents: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
+    let net: i32 = parents
+        .iter()
+        .map(|component| component.formal_charge() as i32)
+        .sum();
+    if net == 0 {
+        return parents;
+    }
+    let keys: Vec<String> = parents.iter().map(|component| component.to_smiles()).collect();
+    let mut sites: Vec<(u8, usize, usize)> = Vec::new();
+    for (index, component) in parents.iter().enumerate() {
+        for atom in 0..component.atomic_numbers().len() {
+            let rank = if net > 0 {
+                record_acid_rank(component, atom)
+            } else {
+                base_rank(component, atom)
+            };
+            if let Some(rank) = rank {
+                sites.push((rank, index, atom));
+            }
+        }
+    }
+    let mut taken = vec![0usize; parents.len()];
+    let mut chosen: Vec<Vec<usize>> = vec![Vec::new(); parents.len()];
+    for _ in 0..net.unsigned_abs() {
+        let Some(best) = (0..sites.len()).min_by(|&left, &right| {
+            let key = |site: usize| {
+                let (rank, index, atom) = sites[site];
+                (rank, taken[index], &keys[index], atom)
+            };
+            key(left).cmp(&key(right))
+        }) else {
+            break;
+        };
+        let (_, index, atom) = sites.swap_remove(best);
+        taken[index] += 1;
+        chosen[index].push(atom);
+    }
+    for (component, atoms) in parents.iter_mut().zip(chosen) {
+        if atoms.is_empty() {
+            continue;
+        }
+        if net > 0 {
+            move_protons(component, &atoms, &[]);
+        } else {
+            move_protons(component, &[], &atoms);
+        }
+    }
+    parents
+}
+
+/// [`acid_rank`] for a whole record, one step down to make room at the top
+/// for the hydrohalic acids, which are stronger than any of its acids:
+/// `HCl`, `HBr` and `HI` give their protons before a sulfonic acid does.
+/// Hydrogen fluoride is about as weak as a carboxylic acid and ranks with
+/// them.
+fn record_acid_rank(molecule: &MolecularGraph, atom: usize) -> Option<u8> {
+    let halide = matches!(molecule.atomic_numbers()[atom], 9 | 17 | 35 | 53)
+        && molecule.get_atom_charge(atom) == 0
+        && heavy_degree(molecule, atom) == 0
+        && hydrogens_on(molecule, atom).len() == 1;
+    if halide {
+        return Some(if molecule.atomic_numbers()[atom] == 9 { 3 } else { 0 });
+    }
+    acid_rank(molecule, atom).map(|rank| rank + 1)
 }
 
 /// How strong an acid the OH at `atom` is, lower first: a sulfonic, sulfuric
@@ -999,7 +1325,7 @@ fn counterion_keys() -> &'static FxHashSet<String> {
             .map(|smiles| {
                 let molecule = MolecularGraph::from_smiles_single(smiles)
                     .expect("every counterion in the table parses");
-                let parent = neutralized(&mut canonizer, &molecule);
+                let parent = neutralized(&mut canonizer, &molecule, true);
                 lookup_key(&mut canonizer, &parent)
             })
             .collect()
@@ -1020,7 +1346,11 @@ fn lookup_key(canonizer: &mut Canonizer, molecule: &MolecularGraph) -> String {
 
 /// Writes repeated components once and drops counterions; see the module
 /// documentation for the rules.
-fn strip_salts(canonizer: &mut Canonizer, components: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
+fn strip_salts(
+    canonizer: &mut Canonizer,
+    components: Vec<MolecularGraph>,
+    tautomer: bool,
+) -> Vec<MolecularGraph> {
     let mut seen = FxHashSet::default();
     let components: Vec<MolecularGraph> = components
         .into_iter()
@@ -1032,7 +1362,15 @@ fn strip_salts(canonizer: &mut Canonizer, components: Vec<MolecularGraph>) -> Ve
     let table = counterion_keys();
     let (counterions, kept): (Vec<MolecularGraph>, Vec<MolecularGraph>) =
         components.into_iter().partition(|component| {
-            !has_carbon(component) || table.contains(&lookup_key(canonizer, component))
+            // The table holds canonical tautomers, so a component kept as
+            // drawn is looked up as its tautomer.
+            !has_carbon(component)
+                || if tautomer {
+                    table.contains(&lookup_key(canonizer, component))
+                } else {
+                    let looked_up = canonical_tautomer(canonizer, component);
+                    table.contains(&lookup_key(canonizer, &looked_up))
+                }
         });
     if !kept.is_empty() {
         return kept;

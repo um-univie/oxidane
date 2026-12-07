@@ -52,9 +52,27 @@ pub struct AtomInvariant {
     /// electron came out on was then decided by the input's atom order rather
     /// than by the molecule.
     radical_state: u8,
+    /// How many dative bonds the atom accepts. The canonization graph labels
+    /// a dative bond the same whichever end it is read from, so the arrow's
+    /// direction is told by its ends: `[NH3]->[BH3]` and `[NH3]<-[BH3]` are
+    /// different molecules. Zero, and so no change to any ordering, on a
+    /// molecule without dative bonds.
+    dative_bonds_accepted: u8,
+    /// The atom's class, as in `[CH3:1]`, where the caller asks for classes to
+    /// count; zero otherwise. Classes are no part of the molecule, so the
+    /// ordinary canonical form ignores them. An atom-mapped writing still
+    /// needs them to decide between atoms the graph alone cannot tell apart,
+    /// the two methyls of `[CH3:1]C([CH3:2])O`. Last, so a zero here leaves
+    /// every ordering the other fields make unchanged.
+    atom_class: u32,
 }
 
 impl AtomInvariant {
+    /// Records the atom's class for a pass that is to tell classes apart.
+    pub(crate) fn set_atom_class(&mut self, class: u32) {
+        self.atom_class = class;
+    }
+
     /// Records the orbit-relative tag of a stereocentre for a further pass.
     pub(crate) fn set_stereo_parity(&mut self, parity: u8) {
         self.stereo_parity = parity;
@@ -83,6 +101,8 @@ impl AtomInvariant {
             heavy_atom_bond_count,
             hydrogen_isotopes,
             radical_state,
+            dative_bonds_accepted: 0,
+            atom_class: 0,
         }
     }
 }
@@ -447,10 +467,8 @@ pub trait MoleculeGraph: MoleculeCore {
         // Everything but hydrogen is a vertex, the `*` wildcard (atomic
         // number zero) included: `get_all_heavy_atom_bonds` gives it bonds,
         // and a bond to an atom with no vertex is an index past the matrix.
-        let number_of_heavy_atoms = self
-            .atomic_numbers()
-            .iter()
-            .filter(|&&atomic_number| atomic_number != 1)
+        let number_of_heavy_atoms = (0..self.len())
+            .filter(|&atom| self.is_skeleton_atom(atom))
             .count();
 
         if number_of_heavy_atoms == 0 {
@@ -469,7 +487,7 @@ pub trait MoleculeGraph: MoleculeCore {
             BondOrder::Up | BondOrder::Down => BondOrder::Single,
             other => other,
         };
-        let mut bonds = self.get_all_heavy_atom_bonds();
+        let mut bonds = self.get_all_skeleton_bonds();
         bonds.sort_by(|a, b| ignore_direction(b.bond_order).cmp(&ignore_direction(a.bond_order)));
         let mut number_of_non_single_bonds = 0;
         for bond in &bonds {
@@ -675,7 +693,7 @@ pub trait MoleculeGraph: MoleculeCore {
         }
         hydrogen_isotopes.sort_unstable_by(|first, second| second.cmp(first));
 
-        AtomInvariant::new(
+        let mut invariant = AtomInvariant::new(
             atomic_number,
             charge,
             is_aromatic,
@@ -685,7 +703,12 @@ pub trait MoleculeGraph: MoleculeCore {
             heavy_atom_bond_count as u8,
             hydrogen_isotopes,
             radical_state,
-        )
+        );
+        invariant.dative_bonds_accepted = bonds
+            .iter()
+            .filter(|bond| bond.bond_order() == BondOrder::CoordinateIn)
+            .count() as u8;
+        invariant
     }
 }
 

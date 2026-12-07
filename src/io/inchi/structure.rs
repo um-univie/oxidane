@@ -119,11 +119,40 @@ fn is_conventionally_charged(atomic_number: u8) -> bool {
 /// or with more σ bonds and hydrogens than one -- since a π bond is all the
 /// higher valences would otherwise buy: `[B]Cl`, with its unpaired electrons,
 /// came back as `B#Cl`.
-fn valences(atomic_number: u8, data: &Element, charge: i32, hypervalent: bool) -> &'static [u8] {
+/// How far an atom's σ structure lets it past its lowest valence: not at all,
+/// beside a chalcogen (the oxygens of a chlorate), or with more σ bonds and
+/// hydrogens than one (the centre of triiodide).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hypervalence {
+    None,
+    BesideChalcogen,
+    ManySigma,
+}
+
+fn valences(
+    atomic_number: u8,
+    data: &Element,
+    charge: i32,
+    hypervalence: Hypervalence,
+) -> &'static [u8] {
+    let hypervalent = hypervalence != Hypervalence::None;
     match (atomic_number, charge) {
         (7, 0) => &[3],
         (17 | 35 | 53, 0) if !hypervalent => &[1],
-        _ => data.valences_at(charge),
+        _ => match data.valences_at(charge) {
+            // InChI's table stops at ±2 and leaves some anions out altogether,
+            // the iodide of triiodide among them.
+            // An ion past its octet holds the extra pairs in three-centre σ
+            // bonds, so it needs the σ bonds: hypochlorite is `[O-]Cl`, not
+            // `[Cl-]=O`.
+            [] => super::elements::isoelectronic_valences(
+                atomic_number,
+                charge,
+                hypervalence == Hypervalence::ManySigma,
+            )
+            .unwrap_or(&[]),
+            listed => listed,
+        },
     }
 }
 
@@ -137,7 +166,7 @@ fn charge_shift(
     atomic_number: u8,
     data: &Element,
     sign: i32,
-    beside_chalcogen: bool,
+    beside_chalcogen: Hypervalence,
 ) -> Option<i32> {
     let neutral = *valences(atomic_number, data, 0, beside_chalcogen)
         .iter()
@@ -151,7 +180,7 @@ fn charge_shift(
 /// Whether the element's anion has a valence one below a neutral one, which is
 /// what a negative charge spending one of the atom's units needs. Sulfur's
 /// anion raises its highest valence but still lowers each of the others.
-fn lowers(atomic_number: u8, data: &Element, hypervalent: bool) -> bool {
+fn lowers(atomic_number: u8, data: &Element, hypervalent: Hypervalence) -> bool {
     let neutral = valences(atomic_number, data, 0, hypervalent);
     valences(atomic_number, data, -1, hypervalent)
         .iter()
@@ -179,12 +208,28 @@ pub(super) fn build(inchi: &InChI) -> Result<Vec<MolecularGraph>, InChIError> {
             }
         })
         .collect();
+    // An InChI component is connected, so n atoms need at least n - 1 bonds.
+    // A formula with no connection layer, `InChI=1S/C3000`, was handed to the
+    // solver regardless, which searched for half a minute before finding no
+    // structure.
+    for (index, component) in inchi.components.iter().enumerate() {
+        let atoms = component.elements.len();
+        if atoms > 1 && component.bonds.len() + 1 < atoms {
+            return Err(InChIError::Inconsistent(format!(
+                "component {} has {atoms} atoms but {} bonds, too few to connect them",
+                index + 1,
+                component.bonds.len()
+            )));
+        }
+    }
     let removals = take_protons_before_solving(&mut prepared, inchi.protons);
 
     let mut solved = Vec::with_capacity(prepared.len());
     for (index, component) in prepared.iter().enumerate() {
         solved.push(solve(component).ok_or(InChIError::NoStructure(index + 1))?);
     }
+
+    give_mineral_acid_protons_to_quinoid_bases(&mut prepared, &mut solved);
 
     let mut bare_protons = 0;
     if removals > 0 {
@@ -198,17 +243,24 @@ pub(super) fn build(inchi: &InChI) -> Result<Vec<MolecularGraph>, InChIError> {
     for (component, solved) in prepared.iter().zip(&solved) {
         molecules.push(assemble(component, solved, &mut exchangeable)?);
     }
-    if exchangeable.iter().any(|&count| count > 0) {
-        return Err(InChIError::Inconsistent(
-            "more exchangeable isotopic hydrogens than exchangeable hydrogens".into(),
-        ));
-    }
+    // A bare proton is as exchangeable as a hydrogen gets: what the
+    // components leave of the isotopic `/h` is its. `InChI=1S/p+1/i/hD` is a
+    // deuteron.
     for _ in 0..bare_protons {
         let mut proton = MolecularGraph::default();
         let mut atom = Atom::new(1);
         atom.charge = 1;
         proton.add_atom(atom);
+        if let Some(slot) = exchangeable.iter().position(|&count| count > 0) {
+            exchangeable[slot] -= 1;
+            *proton.isotopes_mut() = Some(vec![slot as u16 + 1]);
+        }
         molecules.push(proton);
+    }
+    if exchangeable.iter().any(|&count| count > 0) {
+        return Err(InChIError::Inconsistent(
+            "more exchangeable isotopic hydrogens than exchangeable hydrogens".into(),
+        ));
     }
     Ok(molecules)
 }
@@ -266,6 +318,195 @@ fn take_protons_before_solving(prepared: &mut [Prepared], protons: i32) -> u32 {
             return left;
         }
     }
+}
+
+/// Undoes InChI's salt normalization where the neutral reading is a quinoid
+/// base.
+///
+/// InChI writes a salt as its neutral acid and base: a proflavine-type
+/// acridinium perchlorate becomes `HClO4` and the dye less a proton. It keeps
+/// the dye's mobile group as the cation had it, across both amino nitrogens,
+/// which the neutral base -- an exocyclic ring imine, its ring system quinoid
+/// -- does not have, so that reading's own InChI is another one. Chemically the
+/// question does not arise: a base whose protonation makes its ring system
+/// aromatic again has a pKa above 10, and a carbon-free mineral acid gives up
+/// its proton to it. So where a record holds both, the proton goes back on the
+/// imine and the component is solved again as the cation; the acid becomes
+/// its anion. An amine beside `HCl` is left alone: its salt and its neutral
+/// pair have one InChI, and the neutral pair is how records write it.
+fn give_mineral_acid_protons_to_quinoid_bases(prepared: &mut [Prepared], solved: &mut [Solved]) {
+    loop {
+        let Some(base) = (0..prepared.len())
+            .find(|&index| ring_imine(&prepared[index], &solved[index]).is_some())
+        else {
+            return;
+        };
+        let Some((acid, site)) = (0..prepared.len()).find_map(|index| {
+            mineral_acid_proton(&prepared[index], &solved[index]).map(|site| (index, site))
+        }) else {
+            return;
+        };
+        let imine = ring_imine(&prepared[base], &solved[base]).unwrap_or(0);
+        let Some(group) = prepared[base]
+            .groups
+            .iter()
+            .position(|group| group.atoms.contains(&imine))
+        else {
+            return;
+        };
+        let (saved_base, saved_acid) = (snapshot(&prepared[base]), snapshot(&prepared[acid]));
+        prepared[base].groups[group].hydrogens += 1;
+        prepared[base].charge += 1;
+        match site {
+            AcidSite::Halide(atom) => {
+                prepared[acid].hydrogens[atom] -= 1;
+                prepared[acid].fixed_charges[atom] = Some(-1);
+            }
+            AcidSite::Group(index) => {
+                prepared[acid].groups[index].hydrogens -= 1;
+                prepared[acid].groups[index].negative_charges += 1;
+            }
+        }
+        prepared[acid].charge -= 1;
+        let cation = solve(&prepared[base]);
+        let anion = solve(&prepared[acid]);
+        match (cation, anion) {
+            (Some(cation), Some(anion)) if ring_imine(&prepared[base], &cation).is_none() => {
+                solved[base] = cation;
+                solved[acid] = anion;
+            }
+            _ => {
+                restore(&mut prepared[base], saved_base);
+                restore(&mut prepared[acid], saved_acid);
+                return;
+            }
+        }
+    }
+}
+
+type Snapshot = (Vec<u32>, Vec<MobileGroup>, i32, Vec<Option<i32>>);
+
+fn snapshot(prepared: &Prepared) -> Snapshot {
+    (
+        prepared.hydrogens.clone(),
+        prepared.groups.clone(),
+        prepared.charge,
+        prepared.fixed_charges.clone(),
+    )
+}
+
+fn restore(prepared: &mut Prepared, (hydrogens, groups, charge, fixed): Snapshot) {
+    prepared.hydrogens = hydrogens;
+    prepared.groups = groups;
+    prepared.charge = charge;
+    prepared.fixed_charges = fixed;
+}
+
+/// Where a mineral acid's proton is.
+enum AcidSite {
+    /// A hydrogen halide's halogen.
+    Halide(usize),
+    /// The mobile group of an oxoacid -- perchloric, sulfuric, nitric.
+    Group(usize),
+}
+
+/// The proton a neutral, carbon-free acid component has to give, if it has
+/// one: a hydrogen halide's, or one of an oxoacid's mobile group.
+fn mineral_acid_proton(prepared: &Prepared, solved: &Solved) -> Option<AcidSite> {
+    let elements = &prepared.component.elements;
+    if elements.contains(&6) || solved.charges.iter().any(|&charge| charge != 0) {
+        return None;
+    }
+    if elements.len() == 1 && is_halogen(elements[0]) && prepared.hydrogens[0] == 1 {
+        return Some(AcidSite::Halide(0));
+    }
+    prepared
+        .groups
+        .iter()
+        .position(|group| {
+            group.hydrogens > 0 && group.atoms.iter().all(|&atom| is_chalcogen(elements[atom]))
+        })
+        .map(AcidSite::Group)
+}
+
+/// A nitrogen of a mobile group held by a double bond to a ring atom and to
+/// nothing else, in a neutral component with no charge: the imine of a
+/// quinoid base. A group that puts a mobile hydrogen on a ring atom has its
+/// amine a tautomer away -- a 2-iminothiazoline is a 2-aminothiazole -- and is
+/// no quinoid base: the ring nitrogen of a proflavine dye holds its alkyl, not
+/// a hydrogen.
+fn ring_imine(prepared: &Prepared, solved: &Solved) -> Option<usize> {
+    if prepared.charge != 0 || solved.charges.iter().any(|&charge| charge != 0) {
+        return None;
+    }
+    let component = prepared.component;
+    let elements = &component.elements;
+    prepared
+        .groups
+        .iter()
+        .filter(|group| {
+            !group.atoms.iter().any(|&atom| {
+                solved.hydrogens[atom] > prepared.hydrogens[atom] && in_ring(prepared, atom)
+            })
+        })
+        .flat_map(|group| group.atoms.iter().copied())
+        .find(|&atom| {
+            elements[atom] == 7
+                && prepared.neighbours[atom].len() == 1
+                && component
+                    .bonds
+                    .iter()
+                    .zip(&solved.orders)
+                    .any(|(&(a, b), &order)| {
+                        order == 2
+                            && (a == atom || b == atom)
+                            && in_ring(prepared, if a == atom { b } else { a })
+                    })
+        })
+}
+
+/// Whether the bond between `a` and `b` lies on a ring: `b` can be reached
+/// from `a` without it.
+fn bond_in_ring(prepared: &Prepared, a: usize, b: usize) -> bool {
+    let mut seen = vec![false; prepared.neighbours.len()];
+    seen[a] = true;
+    let mut stack = vec![a];
+    while let Some(next) = stack.pop() {
+        for &further in &prepared.neighbours[next] {
+            if next == a && further == b {
+                continue;
+            }
+            if further == b {
+                return true;
+            }
+            if !seen[further] {
+                seen[further] = true;
+                stack.push(further);
+            }
+        }
+    }
+    false
+}
+
+/// Whether `atom` lies on a ring: two of its neighbours are joined by a path
+/// that avoids it.
+fn in_ring(prepared: &Prepared, atom: usize) -> bool {
+    let neighbours = &prepared.neighbours[atom];
+    neighbours.iter().enumerate().any(|(index, &start)| {
+        let mut seen = vec![false; prepared.neighbours.len()];
+        seen[atom] = true;
+        seen[start] = true;
+        let mut stack = vec![start];
+        while let Some(next) = stack.pop() {
+            for &further in &prepared.neighbours[next] {
+                if !seen[further] {
+                    seen[further] = true;
+                    stack.push(further);
+                }
+            }
+        }
+        neighbours[index + 1..].iter().any(|&other| seen[other])
+    })
 }
 
 /// Whether InChI would put a proton back on `atom`, a chalcogen, were it an
@@ -451,9 +692,10 @@ fn solve(prepared: &Prepared) -> Option<Solved> {
         solved.charges[0] = prepared.charge;
         if let Some(data) = element(atomic_number).filter(|data| !data.metal) {
             let held = solved.hydrogens[0];
-            if let Some(&valence) = valences(atomic_number, data, prepared.charge, false)
-                .iter()
-                .find(|&&valence| u32::from(valence) >= held)
+            if let Some(&valence) =
+                valences(atomic_number, data, prepared.charge, Hypervalence::None)
+                    .iter()
+                    .find(|&&valence| u32::from(valence) >= held)
             {
                 solved.radicals[0] = u32::from(valence) - held;
             }
@@ -529,12 +771,18 @@ fn solve_with(
             group_of[atom] = Some(index);
         }
     }
-    let beside_chalcogen: Vec<bool> = (0..atoms)
+    let beside_chalcogen: Vec<Hypervalence> = (0..atoms)
         .map(|atom| {
-            neighbours[atom].len() + prepared.hydrogens[atom] as usize > 1
-                || neighbours[atom]
-                    .iter()
-                    .any(|&next| is_chalcogen(elements[next]))
+            if neighbours[atom].len() + prepared.hydrogens[atom] as usize > 1 {
+                Hypervalence::ManySigma
+            } else if neighbours[atom]
+                .iter()
+                .any(|&next| is_chalcogen(elements[next]))
+            {
+                Hypervalence::BesideChalcogen
+            } else {
+                Hypervalence::None
+            }
         })
         .collect();
 
@@ -637,7 +885,7 @@ fn solve_with(
         .collect();
 
     // Rungs and charge gadgets, atom by atom.
-    let mut rung_edges: Vec<usize> = Vec::new();
+    let mut rung_edges: Vec<(usize, usize)> = Vec::new(); // (edge, atom)
     let mut unclaimed = [0i64; 2]; // positive, negative
     // Each charge an atom may take, by the edge that declines it.
     let mut declines: Vec<(usize, usize, i32, i32)> = Vec::new(); // (edge, atom, sign, shift)
@@ -669,7 +917,7 @@ fn solve_with(
             let first = add_vertex(&mut required, 1);
             let second = add_vertex(&mut required, 1);
             for vertex in [first, second] {
-                rung_edges.push(edges.len());
+                rung_edges.push((edges.len(), atom));
                 edges.push((atom, vertex));
                 roles.push(Role::Other);
             }
@@ -804,6 +1052,62 @@ fn solve_with(
     }
     // As few charge separations as the structure allows.
     priority.extend(unused_separations.iter().map(|&edge| (edge, true)));
+    // A hypervalent centre's valence is settled before any charge is placed.
+    // One bonded to a terminal oxygen holds a π bond to it, the reading
+    // with the fewest formal charges: the sulfur of a sulfonic acid stays at
+    // six, and the charge a phthalocyanine needs goes to its ring nitrogens,
+    // not onto a sulfonyl oxygen bought by dropping the sulfur to four. One
+    // with no terminal chalcogen stays at its lowest valence: a ring sulfur
+    // given two double bonds to move a charge off a carbon is the less
+    // plausible structure by far.
+    let hypervalent_centre = |atom: usize| {
+        data[atom].is_some() && matches!(elements[atom], 15 | 16 | 17 | 33 | 34 | 35 | 52 | 53)
+    };
+    let terminal_chalcogen =
+        |atom: usize| is_chalcogen(elements[atom]) && neighbours[atom].len() == 1;
+    // A radical's electron is left where the fewest-radicals search puts it,
+    // which is where the SMILES reader, folding only closed shells, keeps it:
+    // chlorine trioxide stays `[O]Cl(=O)=O` from either.
+    // An anion that raises a phosphorus, sulfur, arsenic or selenium centre
+    // past its neutral valence is an ate complex a phosphate or sulfonate
+    // never needs: `[P-](=O)(=O)` is the phosphodiester's `P(=O)[O-]` with
+    // its charge moved onto the centre. It is refused before the π bonds are
+    // asked for, so they cannot buy it.
+    priority.extend(
+        declines
+            .iter()
+            .filter(|&&(_, atom, sign, shift)| {
+                sign < 0 && shift > 0 && matches!(elements[atom], 15 | 16 | 33 | 34 | 52)
+            })
+            .map(|&(edge, ..)| (edge, true)),
+    );
+    // Only to oxygen, and only on a centre whose terminal chalcogens are all
+    // oxygens: a thiophosphate or a thiosulfate keeps its charges where the
+    // charge ranking puts them, which is where the SMILES reader leaves them.
+    let terminal_oxygen = |atom: usize| elements[atom] == 8 && neighbours[atom].len() == 1;
+    let oxo_centre = |atom: usize| {
+        hypervalent_centre(atom)
+            && neighbours[atom]
+                .iter()
+                .all(|&next| !terminal_chalcogen(next) || elements[next] == 8)
+    };
+    for &(edge, index) in pi_edges.iter().filter(|_| radicals == 0) {
+        let (a, b) = bonds[index];
+        if (oxo_centre(a) && terminal_oxygen(b)) || (oxo_centre(b) && terminal_oxygen(a)) {
+            priority.push((edge, true));
+        }
+    }
+    let holds_oxo = |atom: usize| {
+        neighbours[atom]
+            .iter()
+            .any(|&next| terminal_chalcogen(next))
+    };
+    priority.extend(
+        rung_edges
+            .iter()
+            .filter(|&&(_, atom)| hypervalent_centre(atom) && !holds_oxo(atom))
+            .map(|&(edge, _)| (edge, true)),
+    );
     // Then the sites, turned down from least to most plausible, so that what
     // is left when the count runs out is the most plausible.
     // An onium whose σ bonds already exceed its neutral valence by one -- a
@@ -822,7 +1126,10 @@ fn solve_with(
     };
     let plus_rank = |atom: usize| -> u8 {
         let atomic_number = elements[atom];
-        if is_protic(atomic_number) && prepared.hydrogens[atom] > 0 {
+        // Fluorine, the most electronegative element, holds a positive charge
+        // only where nothing else can: ClF4+ is `F[Cl+](F)(F)F`, not a
+        // fluoronium double-bonded to a neutral chlorine.
+        if atomic_number == 9 || (is_protic(atomic_number) && prepared.hydrogens[atom] > 0) {
             0
         } else if group_of[atom].is_some() {
             1
@@ -912,14 +1219,38 @@ fn solve_with(
     });
     priority.extend(group_negatives.iter().map(|&(edge, _)| (edge, false)));
     // The lowest valence that will do.
-    priority.extend(rung_edges.iter().map(|&edge| (edge, true)));
+    priority.extend(rung_edges.iter().map(|&(edge, _)| (edge, true)));
     // A mobile hydrogen on nitrogen before oxygen -- the amide, not the
-    // imidic acid, and a sulfamide's `NH2`, not `S(=N)O` -- and among atoms of
-    // one element, each its first before any its second.
-    hydrogen_edges.sort_by_key(|&(round, _, atom)| (elements[atom] != 7, round, atom));
+    // imidic acid, and a sulfamide's `NH2`, not `S(=N)O`. Among nitrogens, one
+    // outside a ring is filled before any ring nitrogen takes one: the amino
+    // group of adenine, cytosine, guanine or a 2-aminothiazole, whose ring is
+    // aromatic, not the imino tautomer that hands a hydrogen to the ring and
+    // leaves `=NH` outside it. A ring nitrogen holds one only when the group
+    // has one to spare, as guanine's N1 does. Otherwise each atom takes its
+    // first hydrogen before any takes its second.
+    let ring_atom: Vec<bool> = (0..atoms)
+        .map(|atom| group_of[atom].is_some() && in_ring(prepared, atom))
+        .collect();
+    hydrogen_edges.sort_by_key(|&(round, _, atom)| {
+        let nitrogen = elements[atom] == 7;
+        (!nitrogen, nitrogen && ring_atom[atom], round, atom)
+    });
     priority.extend(hydrogen_edges.iter().map(|&(_, edge, _)| (edge, true)));
 
     let selection = instance.select(&priority);
+    // A chain double bond the string gives a geometry is a statement of the
+    // identifier, not a preference: a reading that makes it single -- two
+    // carbocations side by side to spare a radical elsewhere -- is not one of
+    // this InChI. More radicals or separations are tried before it is given up.
+    // A ring bond's geometry is not: InChI gives one to bonds of a conjugated
+    // macrocycle that alternate, two of them at a porphyrin's meso carbon.
+    let stereo_single = pi_edges.iter().any(|&(edge, index)| {
+        let (a, b) = bonds[index];
+        stereo_bonds.contains(&bonds[index]) && !selection[edge] && !bond_in_ring(prepared, a, b)
+    });
+    if stereo_single {
+        return infeasible;
+    }
     solved.charges = vec![0; atoms];
     for (atom, charge) in prepared.fixed_charges.iter().enumerate() {
         if let Some(charge) = charge {

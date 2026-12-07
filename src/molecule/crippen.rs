@@ -116,6 +116,7 @@ impl Neighbour {
                 | BondOrder::Up
                 | BondOrder::Down
                 | BondOrder::Coordinate
+                | BondOrder::CoordinateIn
                 | BondOrder::Aromatic
         )
     }
@@ -124,7 +125,11 @@ impl Neighbour {
     fn single(&self) -> bool {
         matches!(
             self.order,
-            BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate
+            BondOrder::Single
+                | BondOrder::Up
+                | BondOrder::Down
+                | BondOrder::Coordinate
+                | BondOrder::CoordinateIn
         )
     }
 

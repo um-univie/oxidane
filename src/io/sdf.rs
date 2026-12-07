@@ -2,7 +2,7 @@ use crate::io::{MOLFile, MOLParseError, parse_mol_file};
 use crate::molecule::aromaticity::{
     AromaticityModel, MoleculeAromaticity, default_aromaticity_model,
 };
-use crate::molecule::base::MoleculeCore;
+use crate::molecule::base::{CoreInternals, MoleculeCore};
 use crate::molecule::bond::BondSet;
 use crate::molecule::bond::Bonds;
 use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
@@ -89,11 +89,47 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
     // whose torsion across the double bond is -179.7 degrees, which is as trans
     // as a geometry gets, and still marks the bond 3. Reading the coordinates
     // there reports a configuration the file went out of its way to withhold.
-    let undefined: BondSet = wedges
+    let mut undefined: BondSet = wedges
         .iter()
         .filter(|&&(_, _, stereo)| stereo == 3 || stereo == 4)
         .map(|&(a, b, _)| (a.min(b), a.max(b)))
         .collect();
+    // A wavy single bond beside a double bond is the other way of saying it:
+    // the substituent may be on either side, so the double bond has no
+    // geometry either. MetaCyc's cinnamate draws its carboxyl that way, and
+    // the trans placement of the coordinates was read as E. The bond is read
+    // from its first atom, as wedges are. From an atom that could be a
+    // stereocentre it says that centre is unknown instead, so a double bond at
+    // its far end is left to the drawing.
+    let double_bonds_at = |atom: usize| -> Vec<(usize, usize)> {
+        molecule.atom_bonds()[atom]
+            .iter()
+            .filter(|bond| bond.bond_order() == BondOrder::Double)
+            .map(|bond| (atom.min(bond.target()), atom.max(bond.target())))
+            .collect()
+    };
+    let could_be_a_centre = |atom: usize| {
+        let bonds = &molecule.atom_bonds()[atom];
+        bonds.len() >= 3
+            && bonds
+                .iter()
+                .all(|bond| matches!(bond.bond_order(), BondOrder::Single))
+            && bonds
+                .iter()
+                .filter(|bond| molecule.get_atomic_number(bond.target()) == 1)
+                .count()
+                <= 1
+    };
+    for &(start, end, stereo) in wedges {
+        if stereo != 4 {
+            continue;
+        }
+        let mut ends = double_bonds_at(start);
+        if !could_be_a_centre(start) {
+            ends.extend(double_bonds_at(end));
+        }
+        undefined.extend(ends);
+    }
 
     let is_flat = molecule
         .positions
@@ -250,10 +286,11 @@ fn wedge_chirality(
         .iter()
         .filter(|v| v.length() > 1e-9)
         .fold(Vector3D::default(), |total, &v| total + v);
-    for slot in vectors.iter_mut() {
-        if slot.length() <= 1e-9 {
-            *slot = -sum;
-        }
+    let implicit: Vec<usize> = (0..vectors.len())
+        .filter(|&slot| vectors[slot].length() <= 1e-9)
+        .collect();
+    for &slot in &implicit {
+        vectors[slot] = -sum;
     }
 
     // The volume of the tetrahedron the four neighbours actually span, rather
@@ -265,8 +302,26 @@ fn wedge_chirality(
     // Every stereocentre whose wedge happened to point at its highest-indexed
     // neighbour was silently dropped — 84 of 1501 in the corpus, all of them
     // ring fusions where the wedge lands on a ring bond.
-    let signed_volume = (vectors[1] - vectors[0])
-        .dot(&(vectors[2] - vectors[0]).cross(&(vectors[3] - vectors[0])));
+    let volume = |vectors: &[Vector3D]| {
+        (vectors[1] - vectors[0]).dot(&(vectors[2] - vectors[0]).cross(&(vectors[3] - vectors[0])))
+    };
+    let mut signed_volume = volume(&vectors);
+    // Two drawn neighbours exactly opposite each other, as the ring bonds of
+    // a bridgehead often are, put the sum of the three on their line, and a
+    // hydrogen opposite it lands in the plane the other three span. The
+    // hydrogen then goes where the drawing leaves room for it, in the page
+    // and in the open sector between the drawn bonds, which is where IUPAC's
+    // graphical conventions put an implied hydrogen (Pure Appl. Chem. 2006,
+    // 78, 1897). The anhydro-sugar bridgehead of a MetaCyc peptidoglycan
+    // fragment lost its wedge here. This reading closes the 1,6-anhydro
+    // bridge as levoglucosan does; putting the hydrogen behind the wedge
+    // instead gives a trans-bridged bicycle some 130 kcal/mol higher in
+    // MMFF94.
+    if signed_volume.abs() < 1e-9 && implicit.len() == 1 {
+        let slot = implicit[0];
+        vectors[slot] = Vector3D::new(-sum.x, -sum.y, 0.0);
+        signed_volume = volume(&vectors);
+    }
     if signed_volume.abs() < 1e-9 {
         // Still flat: the file marked a bond but the geometry does not resolve,
         // so there is nothing to say.
@@ -286,6 +341,32 @@ fn wedge_chirality(
 pub enum SDFParseError {
     MOLParseError(MOLParseError),
     IoError(std::io::Error),
+}
+
+impl std::fmt::Display for SDFParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MOLParseError(error) => write!(f, "{error}"),
+            Self::IoError(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SDFParseError {}
+
+/// The atomic number of a MOL block's atom symbol. The query and
+/// R-group symbols reaction and pathway databases use for an unspecified
+/// part of a structure -- `*`, `A`, `Q`, `R`, `R#` and numbered `R1`, `R2`
+/// -- are read as the wildcard atom, which SMILES writes `*`.
+fn molfile_atomic_number(symbol: &str) -> Option<u8> {
+    if let Some(atomic_number) = symbol.atomic_number() {
+        return Some(atomic_number);
+    }
+    let numbered_r_group = symbol
+        .strip_prefix('R')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    (matches!(symbol, "*" | "A" | "Q" | "R" | "R#") || numbered_r_group)
+        .then_some(crate::atom::WILDCARD_ATOMIC_NUMBER)
 }
 
 pub fn parse_sdf_file<R: BufRead>(reader: R) -> Result<Vec<SDFEntry>, SDFParseError> {
@@ -415,7 +496,7 @@ impl Molecule3D {
             let mut isotopes = vec![0u16; number_of_atoms];
 
             for atom in &entry.mol_file.atoms {
-                atomic_numbers.push(atom.symbol.as_str().atomic_number().ok_or(
+                atomic_numbers.push(molfile_atomic_number(atom.symbol.as_str()).ok_or(
                     SDFParseError::MOLParseError(MOLParseError::InvalidAtom(
                         atom.symbol.to_string(),
                     )),
@@ -469,7 +550,11 @@ impl Molecule3D {
                     Some(0) | None => {}
                     Some(stereo) => wedges.push((bond.atom1, bond.atom2, stereo)),
                 }
-                for (from, to) in [(bond.atom1, bond.atom2), (bond.atom2, bond.atom1)] {
+                let orders = [bond.bond_order, bond.bond_order.reversed()];
+                for ((from, to), order) in [(bond.atom1, bond.atom2), (bond.atom2, bond.atom1)]
+                    .into_iter()
+                    .zip(orders)
+                {
                     let held = bonds
                         .get_mut(from)
                         .ok_or(SDFParseError::MOLParseError(MOLParseError::InvalidBond))?;
@@ -478,7 +563,7 @@ impl Molecule3D {
                             from,
                         )));
                     }
-                    held.push(BondTarget::new(to, bond.bond_order));
+                    held.push(BondTarget::new(to, order));
                 }
             }
             let mut molecule = Molecule3D {
@@ -496,12 +581,33 @@ impl Molecule3D {
                 // mass number, and a `Some` here would make every atom of every
                 // SDF claim to carry isotope information.
                 isotopes: isotopes.iter().any(|&i| i != 0).then_some(isotopes),
+                // The atom-atom mapping column of the atom block, which
+                // reaction databases fill with the atom map; zero is no map.
+                atom_classes: entry
+                    .mol_file
+                    .atoms
+                    .iter()
+                    .any(|atom| atom.atom_atom_mapping_number.is_some_and(|map| map > 0))
+                    .then(|| {
+                        entry
+                            .mol_file
+                            .atoms
+                            .iter()
+                            .map(|atom| atom.atom_atom_mapping_number.unwrap_or(0))
+                            .collect()
+                    }),
                 ..Default::default()
             };
 
+            let _ = molecule.dative_bonds_to_metals();
+            // The same semipolar rules the SMILES reader applies, so a sulfoxide
+            // drawn charge-separated in a MOL block reads as the one drawn with
+            // S=O, and as either SMILES.
+            molecule.normalize_semipolar_bonds_by_period();
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }
+            molecule.normalize_semipolar_bonds();
             if options.stereochemistry {
                 assign_stereochemistry(&mut molecule, &wedges);
             }
@@ -522,6 +628,21 @@ impl Molecule3D {
 
 #[cfg(test)]
 mod tests {
+    /// A sulfoxide drawn charge-separated in a MOL block reads as the one
+    /// drawn with `S=O`, and as the SMILES.
+    #[test]
+    fn a_semipolar_bond_reads_as_in_smiles() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let block = "\n  oxidane\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.5000    0.0000    0.0000 S   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500    1.3000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500   -1.3000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\n  2  4  1  0\nM  CHG  2   2   1   4  -1\nM  END\n$$$$\n";
+        let entries = parse_sdf_file(std::io::Cursor::new(block)).expect("parses");
+        let molecules = Molecule3D::from_sdf_entries(entries).expect("reads");
+        let from_sdf = canonize_mol(&molecules[0]).to_smiles();
+        let from_smiles =
+            canonize_mol(&MolecularGraph::from_smiles_single("CS(C)=O").unwrap()).to_smiles();
+        assert_eq!(from_sdf, from_smiles);
+    }
+
     use super::*;
     use std::io::Cursor;
 

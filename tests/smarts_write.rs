@@ -51,7 +51,8 @@ fn unsupported_graphs_return_errors() {
     let stereo = MolecularGraph::from_smiles_single("F/C=C/F").unwrap();
     assert!(stereo.to_smarts(false).is_ok());
     assert!(stereo.to_smarts(true).is_ok());
-    for order in [BondOrder::Coordinate, BondOrder::Quadruple] {
+    // A dative bond has a direction, so `C->C` maps onto itself one way only.
+    for (order, mappings) in [(BondOrder::Coordinate, 1), (BondOrder::Quadruple, 2)] {
         let mut graph = MolecularGraph::from_atoms(&[Atom::new(6), Atom::new(6)]);
         graph.add_bond(0, 1, order);
         let query = parse_cxsmarts(&graph.to_smarts(false).unwrap()).unwrap();
@@ -59,7 +60,7 @@ fn unsupported_graphs_return_errors() {
             SMARTSMatcher::new(&query, &graph)
                 .find_mappings(false, 10)
                 .len(),
-            2
+            mappings
         );
     }
 }
@@ -103,12 +104,20 @@ fn incomplete_stereo_frames_require_explicit_opt_out() {
 fn coordinate_arrows_and_quadruple_bonds_are_predicates_not_reactions() {
     let mut graph = MolecularGraph::from_atoms(&[Atom::new(7), Atom::new(29)]);
     graph.add_bond(0, 1, BondOrder::Coordinate);
-    for text in ["N->[Cu]", "N<-[Cu]", "N->1.[Cu]<-1", "N!-,!$[Cu]"] {
+    // The arrow is read from the atom before it, at a ring closure from the
+    // atom the digit is written on.
+    for text in [
+        "N->[Cu]",
+        "[Cu]<-N",
+        "N->1.[Cu]1",
+        "N1.[Cu]<-1",
+        "N!-,!$[Cu]",
+    ] {
         let query = parse_cxsmarts(text).unwrap();
         assert!(!query.is_reaction);
         assert!(SMARTSMatcher::new(&query, &graph).has_match(), "{text}");
     }
-    for text in ["N-[Cu]", "N$[Cu]"] {
+    for text in ["N-[Cu]", "N$[Cu]", "N<-[Cu]", "[Cu]->N", "N<-1.[Cu]1"] {
         let query = parse_cxsmarts(text).unwrap();
         assert!(!SMARTSMatcher::new(&query, &graph).has_match());
     }

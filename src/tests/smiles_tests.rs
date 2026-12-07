@@ -1064,7 +1064,7 @@ mod isotope_tests {
     /// the output tree and must not also be counted on the neighbour.
     #[test]
     fn labelled_hydrogens_are_written_as_atoms() {
-        for smiles in ["[2H]O[2H]", "O[2H]", "[2H]C([2H])([2H])[2H]"] {
+        for smiles in ["O([2H])[2H]", "O[2H]", "C([2H])([2H])([2H])[2H]"] {
             let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
             assert_eq!(mol.to_smiles(), smiles, "round-trip of {smiles}");
         }
@@ -1101,7 +1101,7 @@ mod isotope_tests {
 
         assert_ne!(canonical("[13CH3]CO"), canonical("C[13CH2]O"));
         assert_ne!(canonical("[13CH3]CO"), canonical("CCO"));
-        assert_ne!(canonical("[2H]O"), canonical("O"));
+        assert_ne!(canonical("O[2H]"), canonical("O"));
 
         assert_eq!(canonical("[13CH3]CO"), canonical("OC[13CH3]"));
         assert_eq!(canonical("C[13CH2]O"), canonical("O[13CH2]C"));
@@ -1258,7 +1258,7 @@ mod organic_subset_tests {
             "[NH4+]",
             "[CH3]",
             "[13CH3]C",
-            "[2H]O",
+            "O[2H]",
             "c1cc[nH]c1",
             "[Na+]",
             "[Fe]",
@@ -1819,4 +1819,17 @@ fn ring_closures_across_dots_give_one_molecule_per_component() {
         assert_eq!(reread.atomic_numbers().len(), part.atomic_numbers().len());
         assert_eq!(canonize_mol(&reread).to_smiles(), written);
     }
+}
+
+
+/// The semipolar rule moves a negative centre's charge to a terminal partner
+/// only where the centre ends at a valence its element has: `[P-]=O` keeps
+/// its charge, a sulfinate gives it to oxygen.
+#[test]
+fn a_negative_centre_keeps_a_charge_it_needs() {
+    use crate::graph_algorithms::mol_canonization::canonize_mol;
+    let canonical =
+        |smiles: &str| canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    assert_eq!(canonical("O=[P-]"), "[P-]=O");
+    assert_eq!(canonical("CC[S-](=O)=O"), canonical("CCS(=O)[O-]"));
 }

@@ -408,6 +408,12 @@ fn too_many_atoms() -> InChIError {
 /// `n*...` standing for `n` components, and components the layer says nothing
 /// about left empty.
 fn segments(content: &str, count: usize, layer: char) -> Result<Vec<&str>, InChIError> {
+    // An empty layer says nothing about any component. A bare proton's
+    // `InChI=1S/p+1/i/hD` has no components at all, and its `/i` only opens
+    // the isotopic section for the `/h` after it.
+    if content.is_empty() {
+        return Ok(vec![""; if count == usize::MAX { 0 } else { count }]);
+    }
     let mut expanded = Vec::with_capacity(count.min(1024));
     for segment in content.split(';') {
         let digits = segment.bytes().take_while(u8::is_ascii_digit).count();

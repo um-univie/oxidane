@@ -91,7 +91,7 @@ impl std::fmt::Display for SMILESParseError {
             Self::UnexpectedCharacter(character, smiles) => write!(
                 f,
                 "unexpected character {character:?} in {smiles:?}; SMILES consists of atoms, \
-                 bonds (- = # $ : / \\), branches in parentheses, ring labels and '.'"
+                 bonds (- = # $ : / \\ -> <-), branches in parentheses, ring labels and '.'"
             ),
             Self::TooManyBonds(atom) => write!(
                 f,
@@ -326,23 +326,67 @@ impl<'a> SMILESParser<'a> {
         let (mut molecules, write_orders) =
             SMILESParser::parse_fragments(smiles, options.ring_closure_after_branch)?;
         for (molecule, written) in molecules.iter_mut().zip(write_orders.iter()) {
-            molecule.charge_separate_hypervalent_nitrogen();
+            // A bracket atom's radicals were read off its bonds, and a bond
+            // that turns dative no longer counts there: `[S-]([Fe])[Fe]` is a
+            // thiolate lending one iron a pair, not a radical one bond over.
+            // Left as read, the radical's place was filled with a hydrogen.
+            for donor in molecule.dative_bonds_to_metals() {
+                let radicals = molecule.radical_states()[donor];
+                if radicals == 0 {
+                    continue;
+                }
+                let bonded = molecule.actual_valency(donor);
+                let needed = crate::molecule::base::saturating_valency(
+                    molecule.get_atomic_number(donor),
+                    molecule.get_atom_charge(donor),
+                    bonded,
+                )
+                .map_or(0, |valence| (valence - bonded).max(0) as u8);
+                molecule.radical_states_mut()[donor] = radicals.min(needed);
+            }
             molecule.add_hydrogens();
 
             Self::assign_proper_chirality(molecule)?;
+            // Stereo tags are read against the bonds as written. The
+            // compatibility inversion for a three-coordinate centre with one
+            // ring closure depends on whether its bonds are single, and
+            // `[S@@+]1[O-]` is written with single bonds: deciding it after
+            // the semipolar rule had made it `S=O` read the sulfoxide's
+            // mirror image, where RDKit, which writes such strings, means
+            // the other one.
             crate::molecule::cip::normalize_tetrahedral_references(molecule, written);
+            crate::molecule::cip::normalize_higher_order_references(molecule, written);
             crate::molecule::cip::normalize_allene_references(molecule, written);
             molecule.convert_directional_bonds_to_chiral();
+            // The semipolar rule runs twice. Before localization it settles
+            // nitrogen, whose N-oxide `O=n1ccccc1` has no Kekulé structure
+            // until the oxygen is charge-separated. After localization it
+            // settles the centres an aromatic ring left alone: their bonds are
+            // whole only then, and `[O-][s+]1cccc1` and `O=S1C=CC=C1` are one
+            // Kekulé structure there. The rule is idempotent.
+            molecule.normalize_semipolar_bonds();
 
+            let written_aromatic = written_aromatic_atoms(molecule);
             if let Some(model) = options.aromaticity {
                 // Reading is where a string that is not a molecule gets turned
                 // away. Perception is tolerant, so ask for the Kekulé
                 // structure here, where the answer can be refused; the call
                 // perception makes later finds the bonds already localized and
                 // returns at once.
-                molecule
-                    .localize_aromatic_bonds()
-                    .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                if let Err(failure) = molecule.localize_aromatic_bonds() {
+                    // An aromatic donor drawn bonded to a metal: see
+                    // `aromatic_dative_bonds_to_metals`.
+                    let mut dative = molecule.clone();
+                    if !(dative.aromatic_dative_bonds_to_metals()
+                        && dative.localize_aromatic_bonds().is_ok())
+                    {
+                        return Err(SMILESParseError::Kekulization(failure.to_string()));
+                    }
+                    *molecule = dative;
+                }
+                molecule.normalize_semipolar_bonds();
+                settle_localized_radicals(molecule, &written_aromatic);
+                check_localized_valences(molecule, &written_aromatic, smiles)?;
                 // Bonds are whole now, so an atom's count is exact; after
                 // perception an aromatic bond only counts as one and a half.
                 if options.check_valence {
@@ -359,9 +403,22 @@ impl<'a> SMILESParser<'a> {
             } else if options.check_valence {
                 // The bonds stay as written, so count them on a Kekulé copy.
                 let mut localized = molecule.clone();
-                localized
-                    .localize_aromatic_bonds()
-                    .map_err(|failure| SMILESParseError::Kekulization(failure.to_string()))?;
+                if let Err(failure) = localized.localize_aromatic_bonds() {
+                    let mut dative = molecule.clone();
+                    if !dative.aromatic_dative_bonds_to_metals() {
+                        return Err(SMILESParseError::Kekulization(failure.to_string()));
+                    }
+                    localized = dative.clone();
+                    localized
+                        .localize_aromatic_bonds()
+                        .map_err(|_| SMILESParseError::Kekulization(failure.to_string()))?;
+                    *molecule = dative;
+                }
+                settle_localized_radicals(&mut localized, &written_aromatic);
+                for &atom in &written_aromatic {
+                    molecule.radical_states_mut()[atom] = localized.radical_states()[atom];
+                }
+                check_localized_valences(&localized, &written_aromatic, smiles)?;
                 check_valences(&localized, smiles)?;
             }
         }
@@ -484,8 +541,14 @@ impl<'a> SMILESParser<'a> {
                         b'b' | b'c' | b'n' | b'o' | b's' | b'p' => {
                             parser.handle_atom(Some(byte))?
                         }
+                        // Only straight after the capital: `C$l` is a bond
+                        // with no atom after it, not chlorine with the
+                        // quadruple bond moved on to the next atom.
                         b'r' => {
-                            if parser.element_buffer == "B" {
+                            if parser.element_buffer == "B"
+                                && pointer >= 2
+                                && bytes[pointer - 2] == b'B'
+                            {
                                 parser.element_buffer.push('R')
                             } else {
                                 return Err(SMILESParseError::InvalidAromatic(format!(
@@ -495,8 +558,14 @@ impl<'a> SMILESParser<'a> {
                             }
                         }
 
+                        // Only straight after the capital: `C$l` is a bond
+                        // with no atom after it, not chlorine with the
+                        // quadruple bond moved on to the next atom.
                         b'l' => {
-                            if parser.element_buffer == "C" {
+                            if parser.element_buffer == "C"
+                                && pointer >= 2
+                                && bytes[pointer - 2] == b'C'
+                            {
                                 parser.element_buffer.push('L')
                             } else {
                                 return Err(SMILESParseError::InvalidAromatic(format!(
@@ -556,6 +625,17 @@ impl<'a> SMILESParser<'a> {
 
                 b'0'..=b'9' => {
                     parser.handle_number(byte)?;
+                }
+                // `->` and `<-`: a dative bond, the arrow pointing from the
+                // atom that gives the electron pair to the one that takes it.
+                // Read, like every bond symbol, from the atom before it.
+                b'-' if bytes.get(pointer) == Some(&b'>') => {
+                    pointer += 1;
+                    parser.last_bond_type = Some(BondOrder::Coordinate);
+                }
+                b'<' if bytes.get(pointer) == Some(&b'-') => {
+                    pointer += 1;
+                    parser.last_bond_type = Some(BondOrder::CoordinateIn);
                 }
                 b'-' => {
                     parser.last_bond_type = Some(BondOrder::Single);
@@ -919,7 +999,7 @@ impl<'a> SMILESParser<'a> {
             let atom1 = &mut self.atoms[bond.0];
             atom1.add_bond(BondTarget::new(bond.1, bond_order));
             let atom2 = &mut self.atoms[bond.1];
-            atom2.add_bond(BondTarget::new(bond.0, bond_order));
+            atom2.add_bond(BondTarget::new(bond.0, bond_order.reversed()));
         }
         Ok(())
     }
@@ -1076,6 +1156,25 @@ impl<'a> SMILESParser<'a> {
     /// isotope, chirality, and aromaticity flags.
     fn handle_atom(&mut self, byte: Option<u8>) -> Result<(), SMILESParseError> {
         if !self.element_buffer.is_empty() {
+            // Outside brackets only the organic subset may be written. Any
+            // other symbol read bare -- `CH`, `YK` -- was looked up as an
+            // element all the same, and a bare `H` became a hydrogen atom that
+            // could bond twice: `CHC` read as two carbons bridged by one
+            // hydrogen, which no writer can spell back. RDKit refuses these.
+            if !self.current_atom_is_complex
+                && !matches!(
+                    self.element_buffer.as_str(),
+                    "B" | "C" | "N" | "O" | "P" | "S" | "F" | "Cl" | "CL" | "Br" | "BR" | "I" | "*"
+                )
+                && !self
+                    .element_buffer
+                    .starts_with(|c: char| c.is_ascii_lowercase())
+            {
+                return Err(SMILESParseError::ElementNotFound(format!(
+                    "{} outside brackets",
+                    self.element_buffer
+                )));
+            }
             // The wildcard `*` is an atom with no element assigned; atomic
             // number 0 is the conventional stand-in (RDKit uses the same), and
             // is what makes it rank below every real element under CIP rule 1a.
@@ -1209,10 +1308,12 @@ impl<'a> SMILESParser<'a> {
         // the written order of its two atoms. Flipping it here is what lets a
         // closing mark mean what it says: without it `C1CCCC/C=C\\1` parsed as
         // trans when it is cis.
+        // A dative arrow turns round the same way: `->` at the closing digit
+        // makes the closing atom the donor.
         let closing_order = |order: Option<BondOrder>| match order {
             Some(BondOrder::Up) => Some(BondOrder::Down),
             Some(BondOrder::Down) => Some(BondOrder::Up),
-            other => other,
+            other => other.map(BondOrder::reversed),
         };
         match (entry.0, entry.1) {
             (None, _) => {
@@ -1228,12 +1329,29 @@ impl<'a> SMILESParser<'a> {
                     matches!(order, Some(BondOrder::Up | BondOrder::Down))
                 };
                 if let (Some(opening), Some(closing)) = (entry.2, self.last_bond_type)
-                    && opening != closing
+                    && Some(opening) != closing_order(Some(closing))
                     && !directional(entry.2)
                     && !directional(self.last_bond_type)
                 {
                     return Err(SMILESParseError::Syntax(format!(
                         "ring closure {ring} is written as {opening} at one end and {closing} at the other"
+                    )));
+                }
+                // A directional mark is a single bond, so it cannot share a
+                // ring closure with a double, triple or quadruple one written
+                // at the other end. Letting it through let the mark win, and
+                // `CC$1CCC/1=C/C` read with a single bond where it says `$`.
+                let multiple = |order: Option<BondOrder>| {
+                    matches!(
+                        order,
+                        Some(BondOrder::Double | BondOrder::Triple | BondOrder::Quadruple)
+                    )
+                };
+                if (directional(entry.2) && multiple(self.last_bond_type))
+                    || (multiple(entry.2) && directional(self.last_bond_type))
+                {
+                    return Err(SMILESParseError::Syntax(format!(
+                        "ring closure {ring} carries a direction mark and a multiple bond"
                     )));
                 }
                 // A closing end with no symbol of its own says nothing, and must
@@ -1328,6 +1446,15 @@ impl<'a> SMILESParser<'a> {
                 *position += 1;
                 self.element_buffer.push(bytes[*position] as char);
             }
+        }
+
+        // A bracket must name its element where one is due. A byte that is
+        // not a letter there -- `[&H]`, `[?@@H]`, `C[-H]` -- was stepped over,
+        // and the `H` after it read as the count of an atom with no element.
+        if self.element_buffer.is_empty() {
+            return Err(SMILESParseError::ElementNotFound(
+                (bytes[*position] as char).to_string(),
+            ));
         }
 
         // Lower case is for the elements the aromaticity model knows: the
@@ -1533,6 +1660,82 @@ pub fn check_valences(molecule: &MolecularGraph, smiles: &str) -> Result<(), SMI
     Ok(())
 }
 
+/// The atoms written with at least one aromatic bond.
+fn written_aromatic_atoms(molecule: &MolecularGraph) -> Vec<usize> {
+    (0..molecule.atomic_numbers().len())
+        .filter(|&atom| {
+            molecule.atom_bonds()[atom]
+                .iter()
+                .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+        })
+        .collect()
+}
+
+/// Recounts the unpaired electrons of bracket atoms written aromatic, now
+/// that their bonds are whole.
+///
+/// A bracket atom's unpaired electrons are counted when it is read, and for
+/// one written aromatic that count can only guess at the bonds the Kekulé
+/// structure will give it. `C1pp[b]*[b]1` gave both borons an unpaired
+/// electron; localizing then gave one of them a double bond, three bonds and
+/// the electron besides. Written `[B]`, that boron reads back with none, so
+/// the canonical form changed on rereading. Only atoms already carrying an
+/// electron are recounted: an atom written in brackets with none stays so.
+fn settle_localized_radicals(molecule: &mut MolecularGraph, written_aromatic: &[usize]) {
+    for &atom in written_aromatic {
+        if molecule.radical_states()[atom] == 0 {
+            continue;
+        }
+        let element = molecule.atomic_numbers()[atom];
+        let charge = molecule.charges()[atom];
+        let bonded = molecule.actual_valency(atom);
+        if let Some(full) = crate::molecule::base::saturating_valency(element, charge, bonded) {
+            molecule.radical_states_mut()[atom] = (full - bonded).max(0) as u8;
+        }
+    }
+}
+
+/// Refuses a Kekulé structure that leaves a neutral, closed-shell atom
+/// written aromatic between two valences of its element.
+///
+/// A lower-case atom takes its hydrogens before its bonds are localized, so
+/// localizing can leave it between valences: `pppp` in a ring gave one
+/// phosphorus four bonds, no hydrogen and no unpaired electron. No SMILES
+/// spells that atom. Written as `[P]` it reads back as a radical, and as `P`
+/// with a hydrogen, so the canonical form of the canonical form was not the
+/// canonical form. RDKit refuses such strings too.
+fn check_localized_valences(
+    molecule: &MolecularGraph,
+    written_aromatic: &[usize],
+    smiles: &str,
+) -> Result<(), SMILESParseError> {
+    for &atom in written_aromatic {
+        let element = molecule.atomic_numbers()[atom];
+        // Any element: an explicit `:` puts an aromatic bond on atoms outside
+        // the lower-case set too, and an iodine in `C1:IC=I1` was left with
+        // two bonds and no unpaired electron just as a phosphorus was.
+        if molecule.charges()[atom] != 0 || molecule.radical_states()[atom] != 0 {
+            continue;
+        }
+        let bonded = molecule.actual_valency(atom);
+        // Only an atom left *between* valences. One above its highest is
+        // what the reader accepts anywhere else unless asked to check
+        // valences, `CC(C)(C)(C)C` among them, and refusing it only when it
+        // happens to be written aromatic refused the crate's own output.
+        let Some(saturated) = crate::molecule::base::saturating_valency(element, 0, bonded) else {
+            continue;
+        };
+        if saturated != bonded {
+            let symbol = element.atomic_symbol().unwrap_or("?");
+            return Err(SMILESParseError::Kekulization(format!(
+                "atom {} ({symbol}) is left with {bonded} bonds, which is not a valence it has, in {smiles:?}",
+                atom + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The row of the periodic table `atomic_number` is in.
 fn period(atomic_number: u8) -> u8 {
     match atomic_number {
@@ -1609,7 +1812,18 @@ fn check_syntax(smiles: &str, ring_closure_after_branch: bool) -> Result<(), SMI
                 at += 1;
                 continue;
             }
-            b'-' | b'=' | b'#' | b'$' | b':' | b'/' | b'\\' => {
+            b'-' | b'=' | b'#' | b'$' | b':' | b'/' | b'\\' | b'<' => {
+                // The two characters of a dative bond are one bond symbol.
+                match (byte, bytes.get(at + 1)) {
+                    (b'-', Some(b'>')) | (b'<', Some(b'-')) => at += 1,
+                    (b'<', _) => {
+                        return Err(SMILESParseError::UnexpectedCharacter(
+                            '<',
+                            smiles.to_string(),
+                        ));
+                    }
+                    _ => {}
+                }
                 match previous {
                     Token::Bond => return fail("two bond symbols in a row", at),
                     Token::Start | Token::Dot => return fail("a bond with no atom before it", at),
@@ -1866,8 +2080,389 @@ fn settle_ring_labels(
     }
 }
 
-pub trait ToSMILES: Molecule {
+pub trait ToSMILES: Molecule + Clone {
+    /// The molecule as SMILES, in its current atom order.
+    ///
+    /// Lower case exists only for the elements the reader accepts in it (the
+    /// OpenSMILES set, silicon and tellurium). A molecule with an aromatic atom
+    /// of any other element -- an aluminabenzene, a germabenzene, perceived
+    /// aromatic as their lighter group members are -- is written in Kekule
+    /// form instead, localized in the current atom order, which for a
+    /// canonical molecule is the canonical order. Read back, it is perceived
+    /// aromatic again, so the canonical form of the canonical form is the
+    /// canonical form, and RDKit, which refuses `[al]`, can still read it.
     fn to_smiles(&self) -> String {
+        self.write_smiles(false)
+    }
+
+    /// Like [`ToSMILES::to_smiles`], with each atom's class written after a
+    /// colon, as in `[CH3:1]`. Reaction databases use these numbers for the
+    /// atom-to-atom map. An atom with a class is always written in brackets,
+    /// and a class of zero counts as none. A plain hydrogen that folds into
+    /// its neighbour's `H` count has no place for its class, which is lost.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// let mapped = MolecularGraph::from_smiles_single("[CH3:2][OH:1]").unwrap();
+    /// assert_eq!(mapped.to_smiles_with_atom_classes(), "[CH3:2][OH:1]");
+    /// assert_eq!(mapped.to_smiles(), "CO");
+    /// ```
+    fn to_smiles_with_atom_classes(&self) -> String {
+        self.write_smiles(true)
+    }
+
+    /// The molecule as SMILES with every bond order as stored, aromatic bonds
+    /// included, where [`ToSMILES::to_smiles`] may write a Kekulé form. For
+    /// tests that need a particular writing of one molecule.
+    #[doc(hidden)]
+    fn write_smiles_as_stored(&self) -> String {
+        SmilesInternals::write_smiles_as_stored(self, false)
+    }
+
+    /// The atoms in the order [`ToSMILES::to_smiles`] writes them, as indices
+    /// into this molecule. A hydrogen folded into its neighbour's `H` count is
+    /// not written and not listed. Reading the SMILES back gives these atoms
+    /// first, in this order, and then the hydrogens.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// let molecule = MolecularGraph::from_smiles_single("C(O)C").unwrap();
+    /// assert_eq!(molecule.to_smiles(), "C(O)C");
+    /// assert_eq!(molecule.smiles_atom_order(), vec![0, 1, 2]);
+    /// ```
+    fn smiles_atom_order(&self) -> Vec<usize>
+    where
+        Self: Clone + Sized,
+    {
+        // Each atom is labelled with its own index; the writer brackets every
+        // labelled atom and ends its bracket with the label, and labels do not
+        // change the path the writer takes.
+        let mut tagged = self.clone();
+        *tagged.atom_classes_mut() = Some((1..=self.atomic_numbers().len()).collect());
+        let written = tagged.to_smiles_with_atom_classes();
+        written
+            .split('[')
+            .skip(1)
+            .filter_map(|bracket| {
+                let inside = bracket.split(']').next()?;
+                let (_, label) = inside.rsplit_once(':')?;
+                label.parse::<usize>().ok().map(|label| label - 1)
+            })
+            .collect()
+    }
+
+    fn to_smiles_with_implicit_hydrogens(&self) -> String {
+        if self.atomic_numbers().is_empty() {
+            return String::new();
+        }
+        let mut smiles = String::new();
+        let components = self.get_components();
+
+        for component in components {
+            let rings = &mut Vec::new();
+            let mut visited = vec![false; self.atomic_numbers().len()];
+            // Track traversal order of atoms
+            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
+
+            let root_index = component
+                .iter()
+                .find(|&&x| self.atomic_numbers()[x] != 1)
+                .unwrap_or(&component[0]);
+
+            let tree = self.build_smiles_tree(
+                *root_index,
+                BondOrder::Single,
+                None,
+                &mut visited,
+                rings,
+                &mut traversal_order,
+            );
+            let root = tree.root();
+
+            // Sort rings based on when their first atom was encountered in traversal
+            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
+                IntMap::default();
+            let mut ring_number = 1;
+
+            // Process rings in order of first appearance in traversal, and an
+            // atom opening several of them in the order its partners are
+            // reached -- see the canonical writer above.
+            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
+            for (place, &atom_index) in traversal_order.iter().enumerate() {
+                if atom_index < position.len() {
+                    position[atom_index] = place;
+                }
+            }
+            for &atom_idx in &traversal_order {
+                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
+                    .iter()
+                    .filter(|(start, _, _)| *start == atom_idx)
+                    .collect();
+                opening
+                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
+                for (start, end, bond_order) in opening {
+                    ring_closures
+                        .entry(*start)
+                        .or_default()
+                        .push((*end, ring_number, *bond_order));
+                    // Each end reads the bond from itself, which turns a dative
+                    // arrow round at the far end.
+                    ring_closures.entry(*end).or_default().push((
+                        *start,
+                        ring_number,
+                        bond_order.reversed(),
+                    ));
+                    ring_number += 1;
+                }
+            }
+
+            // The digits an atom carries are written in ascending order, and
+            // they are the numbers the string will actually show -- see
+            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
+            // lists, so the neighbour ordering a tag is written against moves
+            // with the digits and the stereochemistry says what it always said.
+            settle_ring_labels(root, self.atomic_numbers().len(), &mut ring_closures);
+
+            if !smiles.is_empty() {
+                smiles.push('.');
+            }
+
+            let directional_marks = self.directional_bond_marks(root);
+            let allene_orders = self.allene_emission_orders(root, &ring_closures);
+            self.construct_smiles(
+                &mut smiles,
+                root,
+                &ring_closures,
+                &directional_marks,
+                &allene_orders,
+                false,
+            )
+        }
+        relabel_smiles_numbers(&smiles)
+    }
+}
+
+/// The helpers behind [`ToSMILES`], kept out of the public API.
+pub(crate) trait SmilesInternals: ToSMILES {
+    /// The SMILES writer, with atom classes written or not.
+    fn write_smiles(&self, atom_classes: bool) -> String {
+        let unwritable = (0..self.len()).any(|atom| {
+            !matches!(
+                self.atomic_numbers()[atom],
+                5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52
+            ) && self
+                .get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic))
+        });
+        if unwritable {
+            let mut kekule = self.clone();
+            if kekule.localize_aromatic_bonds().is_ok() {
+                return SmilesInternals::write_smiles_as_stored(&kekule, atom_classes);
+            }
+        }
+        SmilesInternals::write_smiles_as_stored(self, atom_classes)
+    }
+
+    /// The molecule as SMILES with every bond order as stored.
+    ///
+    /// A ring of conjugated stereogenic double bonds is the one place where the
+    /// directional marks alone cannot say everything. Each single bond of the
+    /// ring lies between two of the double bonds, so its one mark serves both,
+    /// and the geometries around the ring are then tied by a parity: only half
+    /// of them can be written. Writing one hydrogen at each end of one such
+    /// single bond as an atom, `[H]`, gives those two double bonds marks of
+    /// their own and unties the ring. This is done only where the parity is
+    /// actually violated, so every other molecule is written as before.
+    fn write_smiles_as_stored(&self, atom_classes: bool) -> String {
+        let explicit = self.cis_trans_cycle_hydrogens();
+        if explicit.is_empty() {
+            return self.write_smiles_tree_as_stored(atom_classes);
+        }
+        let mut marked = self.clone();
+        for (carbon, hydrogen) in explicit {
+            // A directional order on the bond keeps the hydrogen from being
+            // folded into its carbon, and tells the mark solver to use it.
+            for (from, to) in [(carbon, hydrogen), (hydrogen, carbon)] {
+                for bond in marked.atom_bonds_mut()[from].iter_mut() {
+                    if bond.target() == to {
+                        *bond = BondTarget::new(to, BondOrder::Up);
+                    }
+                }
+            }
+        }
+        marked.write_smiles_tree_as_stored(atom_classes)
+    }
+
+    /// The (carbon, hydrogen) pairs to write explicitly, so that every ring of
+    /// conjugated stereogenic double bonds can be spelled. Empty for almost
+    /// every molecule.
+    fn cis_trans_cycle_hydrogens(&self) -> Vec<(usize, usize)> {
+        let Some(classes) = self.chiral_classes() else {
+            return Vec::new();
+        };
+        let n = self.atomic_numbers().len();
+        let is_ct = |c: ChiralClass| {
+            matches!(
+                c,
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
+        };
+        let bonds = |x: usize| self.get_atom_bonds(x).unwrap_or_default();
+        // Double bonds the mark solver treats as stereogenic: both ends carry a
+        // cis/trans class and the bond lies on no ring smaller than seven.
+        let in_small_ring = |a: usize, b: usize| {
+            let mut seen = vec![false; n];
+            let mut frontier = vec![a];
+            seen[a] = true;
+            for _ in 1..7 {
+                let mut next = Vec::new();
+                for &atom in &frontier {
+                    for bond in bonds(atom) {
+                        let target = bond.target();
+                        if atom == a && target == b {
+                            continue;
+                        }
+                        if target == b {
+                            return true;
+                        }
+                        if !seen[target] {
+                            seen[target] = true;
+                            next.push(target);
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            false
+        };
+        let mut partner = vec![usize::MAX; n];
+        for a in 0..n {
+            if !is_ct(classes[a]) || partner[a] != usize::MAX {
+                continue;
+            }
+            if let Some(b) = bonds(a)
+                .iter()
+                .filter(|bo| bo.bond_order() == BondOrder::Double)
+                .map(|bo| bo.target())
+                .find(|&b| is_ct(classes[b]) && partner[b] == usize::MAX)
+                && !in_small_ring(a, b)
+            {
+                partner[a] = b;
+                partner[b] = a;
+            }
+        }
+        // The single bond an end shares with the next stereogenic double bond,
+        // when there is exactly one; it is the end's reference in the solver.
+        let shared = |x: usize| -> Option<usize> {
+            let mut found = bonds(x)
+                .iter()
+                .filter(|bo| bo.bond_order() != BondOrder::Double)
+                .map(|bo| bo.target())
+                .filter(|&s| s != partner[x] && partner[s] != usize::MAX);
+            let s = found.next()?;
+            found.next().is_none().then_some(s)
+        };
+        let first_sub = |x: usize| {
+            bonds(x)
+                .iter()
+                .find(|bo| bo.bond_order() != BondOrder::Double)
+                .map(|bo| bo.target())
+        };
+        let hydrogen_of = |x: usize| {
+            bonds(x)
+                .iter()
+                .map(|bo| bo.target())
+                .find(|&h| self.hydrogen_folds_into_neighbour(h))
+        };
+        let mut seen = vec![false; n];
+        let mut explicit = Vec::new();
+        for start in 0..n {
+            if partner[start] == usize::MAX || seen[start] {
+                continue;
+            }
+            // Walk double bond, shared single bond, double bond, ... and see
+            // whether the walk closes into a ring.
+            let (mut current, mut parity, mut length) = (start, false, 0usize);
+            let mut links: Vec<(usize, usize)> = Vec::new();
+            let closed = loop {
+                let (a, b) = (current, partner[current]);
+                seen[a] = true;
+                seen[b] = true;
+                let (Some(sa), Some(sb)) = (shared(a), shared(b)) else {
+                    break false;
+                };
+                if shared(sb) != Some(b) {
+                    break false;
+                }
+                parity ^= (classes[a] != classes[b])
+                    ^ (Some(sa) != first_sub(a))
+                    ^ (Some(sb) != first_sub(b));
+                length += 1;
+                links.push((b.min(sb), b.max(sb)));
+                if sb == start {
+                    break true;
+                }
+                if seen[sb] {
+                    break false;
+                }
+                current = sb;
+            };
+            // Around a ring every shared bond is read once from each side, and
+            // its mark places the two neighbours on opposite sides, so the
+            // geometries can be written only if their parity matches the
+            // ring's length.
+            if !closed || parity == (length % 2 == 1) {
+                continue;
+            }
+            links.sort_unstable();
+            if let Some((x, y, hx, hy)) = links
+                .iter()
+                .find_map(|&(x, y)| Some((x, y, hydrogen_of(x)?, hydrogen_of(y)?)))
+            {
+                explicit.push((x, hx));
+                explicit.push((y, hy));
+            }
+        }
+        explicit
+    }
+
+    /// The atom a component's SMILES starts at: the first that is not a
+    /// folded hydrogen and not a three-coordinate stereocentre.
+    ///
+    /// Where the lone pair of `[S@](=O)`, `[P@@]` or `[N@]` stands in the
+    /// neighbour order is a convention SMILES leaves open, and toolkits read
+    /// a centre written *first* differently: RDKit read oxidane's canonical
+    /// SMILES of 477 of 845 chiral sulfur compounds from PubChem as the
+    /// other enantiomer. A centre written after its from-atom reads the same
+    /// way under every convention in use, so the writer does not start at
+    /// one when the component has another atom to start at.
+    fn smiles_root(&self, component: &[usize]) -> usize {
+        let written = |atom: usize| !self.hydrogen_folds_into_neighbour(atom);
+        // Decided by element and bond count, not by whether the atom carries
+        // a tag right now: canonicalization predicts emission orders on
+        // intermediate graphs with and without tags, and a root that moved
+        // with the tag gave a trigonal-bipyramidal centre elsewhere in the
+        // molecule two different neighbour orders.
+        let lone_pair_centre = |atom: usize| {
+            matches!(self.atomic_numbers()[atom], 15 | 16 | 33 | 34 | 51 | 52)
+                && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
+        };
+        // Hydrogens last: they are not vertices of the labelling, so among
+        // equivalent ones the order is not canonical, and a tritiated
+        // polyphosphane, every heavy atom of it a three-bonded phosphorus,
+        // started at whichever `[3H]` came first.
+        let heavy = |atom: usize| self.atomic_numbers()[atom] != 1;
+        component
+            .iter()
+            .copied()
+            .find(|&atom| written(atom) && heavy(atom) && !lone_pair_centre(atom))
+            .or_else(|| component.iter().copied().find(|&atom| written(atom) && heavy(atom)))
+            .or_else(|| component.iter().copied().find(|&atom| written(atom)))
+            .unwrap_or(component[0])
+    }
+
+    /// The molecule as SMILES with every bond order and folding as stored.
+    fn write_smiles_tree_as_stored(&self, atom_classes: bool) -> String {
         if self.atomic_numbers().is_empty() {
             return String::new();
         }
@@ -1883,10 +2478,7 @@ pub trait ToSMILES: Molecule {
             // A folded hydrogen is not emitted as an atom and therefore
             // cannot be the from-atom of a stereocentre. Starting there would
             // count it both as parent and as folded H in the stereo ordering.
-            let root_index = component
-                .iter()
-                .find(|&&atom| !self.hydrogen_folds_into_neighbour(atom))
-                .unwrap_or(&component[0]);
+            let root_index = &self.smiles_root(&component);
             let tree = self.build_smiles_tree(
                 *root_index,
                 BondOrder::Single,
@@ -1937,7 +2529,7 @@ pub trait ToSMILES: Molecule {
                         ring_closures.entry(*end).or_default().push((
                             *start,
                             ring_number,
-                            *bond_order,
+                            bond_order.reversed(),
                         ));
                         ring_number += 1;
                     }
@@ -2006,10 +2598,11 @@ pub trait ToSMILES: Molecule {
                         .entry(first)
                         .or_default()
                         .push((second, number, bond_order));
-                    ring_closures
-                        .entry(second)
-                        .or_default()
-                        .push((first, number, bond_order));
+                    ring_closures.entry(second).or_default().push((
+                        first,
+                        number,
+                        bond_order.reversed(),
+                    ));
                     if closes < released.len() {
                         released[closes].push(number);
                     }
@@ -2035,100 +2628,12 @@ pub trait ToSMILES: Molecule {
                 &ring_closures,
                 &directional_marks,
                 &allene_orders,
+                atom_classes,
             )
         }
         relabel_smiles_numbers(&smiles)
     }
 
-    fn to_smiles_with_implicit_hydrogens(&self) -> String {
-        if self.atomic_numbers().is_empty() {
-            return String::new();
-        }
-        let mut smiles = String::new();
-        let components = self.get_components();
-
-        for component in components {
-            let rings = &mut Vec::new();
-            let mut visited = vec![false; self.atomic_numbers().len()];
-            // Track traversal order of atoms
-            let mut traversal_order = Vec::with_capacity(self.atomic_numbers().len());
-
-            let root_index = component
-                .iter()
-                .find(|&&x| self.atomic_numbers()[x] != 1)
-                .unwrap_or(&component[0]);
-
-            let tree = self.build_smiles_tree(
-                *root_index,
-                BondOrder::Single,
-                None,
-                &mut visited,
-                rings,
-                &mut traversal_order,
-            );
-            let root = tree.root();
-
-            // Sort rings based on when their first atom was encountered in traversal
-            let mut ring_closures: IntMap<usize, Vec<(usize, usize, BondOrder)>> =
-                IntMap::default();
-            let mut ring_number = 1;
-
-            // Process rings in order of first appearance in traversal, and an
-            // atom opening several of them in the order its partners are
-            // reached -- see the canonical writer above.
-            let mut position = vec![usize::MAX; self.atomic_numbers().len()];
-            for (place, &atom_index) in traversal_order.iter().enumerate() {
-                if atom_index < position.len() {
-                    position[atom_index] = place;
-                }
-            }
-            for &atom_idx in &traversal_order {
-                let mut opening: Vec<&(usize, usize, BondOrder)> = rings
-                    .iter()
-                    .filter(|(start, _, _)| *start == atom_idx)
-                    .collect();
-                opening
-                    .sort_by_key(|(_, end, _)| position.get(*end).copied().unwrap_or(usize::MAX));
-                for (start, end, bond_order) in opening {
-                    ring_closures
-                        .entry(*start)
-                        .or_default()
-                        .push((*end, ring_number, *bond_order));
-                    ring_closures
-                        .entry(*end)
-                        .or_default()
-                        .push((*start, ring_number, *bond_order));
-                    ring_number += 1;
-                }
-            }
-
-            // The digits an atom carries are written in ascending order, and
-            // they are the numbers the string will actually show -- see
-            // [`settle_ring_labels`]. `chiral_emission_order` reads these same
-            // lists, so the neighbour ordering a tag is written against moves
-            // with the digits and the stereochemistry says what it always said.
-            settle_ring_labels(root, self.atomic_numbers().len(), &mut ring_closures);
-
-            if !smiles.is_empty() {
-                smiles.push('.');
-            }
-
-            let directional_marks = self.directional_bond_marks(root);
-            let allene_orders = self.allene_emission_orders(root, &ring_closures);
-            self.construct_smiles(
-                &mut smiles,
-                root,
-                &ring_closures,
-                &directional_marks,
-                &allene_orders,
-            )
-        }
-        relabel_smiles_numbers(&smiles)
-    }
-}
-
-/// The helpers behind [`ToSMILES`], kept out of the public API.
-pub(crate) trait SmilesInternals: ToSMILES {
     /// Directional marks chosen by the SMILES writer, oriented from the lower
     /// graph index to the higher one, independent of its traversal order.
     fn stereo_bond_directions(&self) -> std::collections::BTreeMap<(usize, usize), bool> {
@@ -2233,8 +2738,38 @@ pub(crate) trait SmilesInternals: ToSMILES {
         // ring exactly one bond is the closure, so the double bond beside it
         // has a carbon whose only substituent lies across it, no reference
         // could be found, and the whole bond was passed over unmarked.
-        let is_usable =
-            |carbon: usize, sub: usize| is_tree_edge(carbon, sub) || order.contains_key(&sub);
+        // A mark is a single bond. A triple or quadruple bond to a
+        // substituent cannot carry one: written there, the mark replaced the
+        // bond order, and `C$1...C/1=C/` came back with a single bond.
+        let markable = |carbon: usize, sub: usize| {
+            self.get_atom_bonds(carbon)
+                .unwrap_or_default()
+                .iter()
+                .any(|bond| {
+                    bond.target() == sub
+                        && matches!(
+                            bond.bond_order(),
+                            BondOrder::Single
+                                | BondOrder::Aromatic
+                                | BondOrder::Up
+                                | BondOrder::Down
+                        )
+                })
+        };
+        let is_usable = |carbon: usize, sub: usize| {
+            markable(carbon, sub) && (is_tree_edge(carbon, sub) || order.contains_key(&sub))
+        };
+        let is_written_reference = |carbon: usize, sub: usize| {
+            self.atomic_numbers()[sub] == 1
+                && self
+                    .get_atom_bonds(carbon)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|bond| {
+                        bond.target() == sub
+                            && matches!(bond.bond_order(), BondOrder::Up | BondOrder::Down)
+                    })
+        };
         // The bond's directional mark lives on the child endpoint; `before` is true
         // when the substituent is written before its carbon (the carbon is the child).
         let atom_count = self.atomic_numbers().len();
@@ -2384,6 +2919,13 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         bond.bond_order() == BondOrder::Double
                             && bond.target() != carbon
                             && !(is_cis_trans(classes[s]) && is_cis_trans(classes[bond.target()]))
+                            // A double bond in a small ring has no geometry
+                            // for a mark to give it, so marking beside one
+                            // specifies nothing. Counting it made a Kekulé
+                            // furan look as risky as the open-chain C=N next
+                            // to it, the C=N was taken, and its geometry
+                            // came back stated where the input left it open.
+                            && ring_size_through(s, bond.target()).is_none()
                     })
             };
 
@@ -2391,6 +2933,14 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // edge (only those can carry a written directional mark); for conjugated
             // systems this selects the shared single bond, linking the constraints.
             let pick = |subs: &[usize], carbon: usize| -> Option<usize> {
+                // A hydrogen written as an atom to untie a conjugated ring is
+                // there to carry this end's mark, so it comes first.
+                if let Some(h) = subs.iter().copied().find(|&s| {
+                    (is_tree_edge(carbon, s) && markable(carbon, s))
+                        && is_written_reference(carbon, s)
+                }) {
+                    return Some(h);
+                }
                 subs.iter()
                     .copied()
                     // A substituent that is itself the carbon of another
@@ -2403,7 +2953,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
                     // discards the geometry, which is why a diene whose two
                     // bonds differ (E,Z) came back with no stereo at all while
                     // E,E and Z,Z were fine.
-                    .filter(|&s| is_tree_edge(carbon, s) && is_cis_trans(classes[s]))
+                    .filter(|&s| {
+                        (is_tree_edge(carbon, s) && markable(carbon, s)) && is_cis_trans(classes[s])
+                    })
                     .min()
                     // Then one that specifies nothing else, in preference to
                     // one that would.
@@ -2411,7 +2963,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         subs.iter()
                             .copied()
                             .filter(|&s| {
-                                is_tree_edge(carbon, s)
+                                (is_tree_edge(carbon, s) && markable(carbon, s))
                                     && self.atomic_numbers()[s] != 1
                                     && !would_specify_more(carbon, s)
                             })
@@ -2430,10 +2982,17 @@ pub(crate) trait SmilesInternals: ToSMILES {
                     .or_else(|| {
                         subs.iter()
                             .copied()
-                            .filter(|&s| is_tree_edge(carbon, s) && self.atomic_numbers()[s] != 1)
+                            .filter(|&s| {
+                                (is_tree_edge(carbon, s) && markable(carbon, s))
+                                    && self.atomic_numbers()[s] != 1
+                            })
                             .min()
                     })
-                    .or_else(|| subs.iter().copied().find(|&s| is_tree_edge(carbon, s)))
+                    .or_else(|| {
+                        subs.iter()
+                            .copied()
+                            .find(|&s| is_tree_edge(carbon, s) && markable(carbon, s))
+                    })
                     .or_else(|| {
                         subs.iter()
                             .copied()
@@ -2471,6 +3030,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // failures were whole molecules with no stereo at all rather than
             // molecules with one bond wrong.
             for (carbon, subs, reference) in [(a, &subs_a, ra), (b, &subs_b, rb)] {
+                if is_written_reference(carbon, reference) {
+                    continue;
+                }
                 let usable: Vec<usize> = subs
                     .iter()
                     .copied()
@@ -2643,6 +3205,12 @@ pub(crate) trait SmilesInternals: ToSMILES {
                             .map(|bond| bond.target())
                             .filter(|&partner| {
                                 self.get_atom_bonds(partner).unwrap_or_default().len() > 1
+                                    // A small-ring double bond has no geometry
+                                    // for the mark to give it: a Kekulé
+                                    // benzene's, beside the aryl that is the
+                                    // one free substituent (PubChem CID
+                                    // 173783517).
+                                    && ring_size_through(sub, partner).is_none()
                             })
                             .collect();
                         let (existing, existing_before) = mark_target(end, subs[0]);
@@ -2791,6 +3359,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
         ring_closures: &IntMap<usize, Vec<(usize, usize, BondOrder)>>,
         directional_marks: &DirectionalMarks,
         allene_orders: &IntMap<usize, Vec<usize>>,
+        atom_classes: bool,
     ) {
         enum Step<'a> {
             Atom(Node<'a>),
@@ -2811,6 +3380,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 ring_closures,
                 directional_marks,
                 allene_orders,
+                atom_classes,
             ) {
                 continue;
             }
@@ -2835,6 +3405,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
         ring_closures: &IntMap<usize, Vec<(usize, usize, BondOrder)>>,
         directional_marks: &DirectionalMarks,
         allene_orders: &IntMap<usize, Vec<usize>>,
+        atom_classes: bool,
     ) -> bool {
         let is_current_bond_aromatic = node.bond_type() == BondOrder::Aromatic;
 
@@ -2874,13 +3445,20 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         }
                     }
                 }
-                BondOrder::Up => smiles.push('/'),
-                BondOrder::Down => smiles.push('\\'),
+                BondOrder::Up | BondOrder::Down => {
+                    let mark = directional_marks
+                        .get(&node.index())
+                        .copied()
+                        .unwrap_or(node.bond_type());
+                    smiles.push(if mark == BondOrder::Up { '/' } else { '\\' });
+                }
                 BondOrder::Double => smiles.push('='),
                 BondOrder::Triple => smiles.push('#'),
                 BondOrder::Quadruple => smiles.push('$'),
                 BondOrder::Aromatic => smiles.push(':'),
-                BondOrder::Coordinate => {}
+                // Read from the parent, as the string reads it.
+                BondOrder::Coordinate => smiles.push_str("->"),
+                BondOrder::CoordinateIn => smiles.push_str("<-"),
             }
         }
 
@@ -3012,8 +3590,17 @@ pub(crate) trait SmilesInternals: ToSMILES {
             ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
         );
         let is_chiral = self.is_atom_chiral(node.index()) && !is_cis_trans_class;
+        let atom_class = if atom_classes {
+            self.atom_classes()
+                .as_ref()
+                .and_then(|classes| classes.get(node.index()).copied())
+                .filter(|&class| class > 0)
+        } else {
+            None
+        };
         let needs_brackets = is_labelled
             || is_radical
+            || atom_class.is_some()
             || !(!is_charged && is_organic_subset && has_standard_hydrogens)
             || (has_negative_degree);
         if needs_brackets || is_chiral {
@@ -3037,6 +3624,12 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         self,
                         atom,
                         ring_closures.get(&atom).map_or(0, Vec::len),
+                    ) {
+                        tag = 3 - tag;
+                    }
+                    if crate::molecule::chirality::lone_pair_written_inverts(
+                        emission.len(),
+                        node.parent().is_some(),
                     ) {
                         tag = 3 - tag;
                     }
@@ -3076,9 +3669,39 @@ pub(crate) trait SmilesInternals: ToSMILES {
                         }
                     }
                 }
-                ChiralClass::SP(n) => format!("@SP{}", n),
-                ChiralClass::TB(n) => format!("@TB{}", n),
-                ChiralClass::OH(n) => format!("@OH{}", n),
+                // Square-planar, trigonal-bipyramidal and octahedral numbers
+                // are kept against the neighbour order `smiles_emission_orders`
+                // predicts. That prediction lists ring-closure partners by
+                // where their rings open, and the writer by their labels, which
+                // differ when one centre opens two rings: `C[P@]12(F)CC1CC2O`
+                // was written @TB18 against one order and read back against
+                // the other. Re-express the number against what is written.
+                ChiralClass::SP(_) | ChiralClass::TB(_) | ChiralClass::OH(_) => {
+                    let atom = node.index();
+                    let emission = self.chiral_emission_order(node, ring_closures);
+                    let predicted = self.smiles_emission_orders().swap_remove(atom);
+                    let remapped = match chirality {
+                        ChiralClass::SP(n) => ChiralClass::SP(
+                            crate::molecule::chirality::remap_sp_number(n, &predicted, &emission)
+                                .unwrap_or(n),
+                        ),
+                        ChiralClass::TB(n) => ChiralClass::TB(
+                            crate::molecule::chirality::remap_tb_number(n, &predicted, &emission)
+                                .unwrap_or(n),
+                        ),
+                        ChiralClass::OH(n) => ChiralClass::OH(
+                            crate::molecule::chirality::remap_oh_number(n, &predicted, &emission)
+                                .unwrap_or(n),
+                        ),
+                        other => other,
+                    };
+                    match remapped {
+                        ChiralClass::SP(n) => format!("@SP{}", n),
+                        ChiralClass::TB(n) => format!("@TB{}", n),
+                        ChiralClass::OH(n) => format!("@OH{}", n),
+                        _ => String::new(),
+                    }
+                }
                 _ => String::new(),
             };
 
@@ -3109,6 +3732,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 ..=-2 => {
                     let _ = write!(smiles, "-{}", charge.abs());
                 }
+            }
+            if let Some(class) = atom_class {
+                let _ = write!(smiles, ":{class}");
             }
             smiles.push(']');
         } else {
@@ -3278,10 +3904,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
             // A folded hydrogen is not emitted as an atom and therefore
             // cannot be the from-atom of a stereocentre. Starting there would
             // count it both as parent and as folded H in the stereo ordering.
-            let root_index = component
-                .iter()
-                .find(|&&atom| !self.hydrogen_folds_into_neighbour(atom))
-                .unwrap_or(&component[0]);
+            let root_index = &self.smiles_root(&component);
             let tree = self.build_smiles_tree(
                 *root_index,
                 BondOrder::Single,
@@ -3641,16 +4264,16 @@ mod tests {
             // Hydrogens that a bare symbol would drop.
             ("[PH2](C)(C)C", "[PH2](C)(C)C"),
             ("C[PH](C)C", "[PH](C)(C)C"),
-            ("C[SH]C", "[SH](C)C"),
-            ("O=[SH2]", "[SH2]=O"),
+            ("C[SH]C", "C[SH]C"),
+            ("O=[SH2]", "O=[SH2]"),
             // Hydrogens a bare symbol would invent elsewhere: three bonds have
             // outgrown sulfur's first valence, so every other reader gives this
             // sulfur one hydrogen that it does not have.
             ("C1(=[S]C)NCCN1", "[S](C)=C1NCCN1"),
             // And the ordinary cases stay bare.
-            ("CP(C)C", "P(C)(C)C"),
+            ("CP(C)C", "CP(C)C"),
             ("CS(C)(C)C", "S(C)(C)(C)C"),
-            ("CS(=O)C", "S(=O)(C)C"),
+            ("CS(=O)C", "O=S(C)C"),
             ("C[S]C", "S(C)C"),
             ("c1ccsc1", "s1cccc1"),
             ("c1ccoc1", "o1cccc1"),
@@ -3696,14 +4319,14 @@ mod tests {
     fn a_selenoxide_counts_as_daylight_counts_a_sulfoxide() {
         // Daylight gives `[Se](=O)` and `[Se+]([O-])` the two electrons it
         // gives `S(=O)`, so selenophene oxide is aromatic however it is
-        // written, exactly as thiophene oxide is. A selenoxide outside a ring
-        // stays what it is.
+        // written, exactly as thiophene oxide is, and both spellings read to
+        // `[se](=O)`. A selenoxide outside a ring stays what it is.
         for (smiles, written) in [
-            ("O=[Se]1C=CC=C1", "[se]1(=O)cccc1"),
-            ("O=[se]1cccc1", "[se]1(=O)cccc1"),
-            ("[O-][Se+]1C=CC=C1", "[se+]1([O-])cccc1"),
-            ("O=[Se]1C=CC2=CC=CC=C12", "[se]1(=O)ccc2ccccc12"),
-            ("O=[Se]1CCCC1", "[Se]1(=O)CCCC1"),
+            ("O=[Se]1C=CC=C1", "O=[se]1cccc1"),
+            ("O=[se]1cccc1", "O=[se]1cccc1"),
+            ("[O-][Se+]1C=CC=C1", "O=[se]1cccc1"),
+            ("O=[Se]1C=CC2=CC=CC=C12", "O=[se]1ccc2ccccc12"),
+            ("O=[Se]1CCCC1", "O=[Se]1CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(
@@ -3718,14 +4341,14 @@ mod tests {
 
     #[test]
     fn a_sulfoxide_drawn_as_s_minus_triple_o_plus_counts_as_s_double_o() {
-        // `[S-]#[O+]` is the sulfoxide with both of its charges drawn the
-        // other way round, and the ring gets the same lone pair from it. The
-        // written form reads back as itself, and a saturated ring stays so.
+        // `[S-]#[O+]` and `[S+][O-]` are the sulfoxide with its charges
+        // drawn two other ways, and all three read as one, in an aromatic
+        // ring and in a saturated one. The written form reads back as itself.
         for (smiles, written) in [
-            ("O=S1C=CC=C1", "s1(=O)cccc1"),
-            ("[O-][S+]1C=CC=C1", "[s+]1([O-])cccc1"),
-            ("[O+]#[S-]1C=CC=C1", "[s-]1(#[O+])cccc1"),
-            ("[O+]#[S-]1CCCC1", "[S-]1(#[O+])CCCC1"),
+            ("O=S1C=CC=C1", "O=s1cccc1"),
+            ("[O-][S+]1C=CC=C1", "O=s1cccc1"),
+            ("[O+]#[S-]1C=CC=C1", "O=s1cccc1"),
+            ("[O+]#[S-]1CCCC1", "O=S1CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(
@@ -3807,7 +4430,7 @@ mod tests {
                 false
             )
             .unwrap(),
-            "[pH]1cccc1"
+            "c1cc[pH]c1"
         );
     }
 

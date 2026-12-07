@@ -590,3 +590,297 @@ fn full_sweep_regressions_are_fixed_points() {
         assert_eq!(parent(&tautomer), once, "{smiles}");
     }
 }
+
+fn as_drawn(smiles: &str) -> String {
+    let options = ParentOptions {
+        tautomer: false,
+        ..ParentOptions::default()
+    };
+    parent_smiles(smiles, &options).expect("the SMILES parses")
+}
+
+/// Without the tautomer step the parent keeps the tautomer it was drawn as.
+#[test]
+fn without_the_tautomer_the_drawn_tautomer_stays() {
+    assert_eq!(as_drawn("Oc1ccccn1"), canonical("Oc1ccccn1"));
+    assert_eq!(as_drawn("O=c1cccc[nH]1"), canonical("O=c1cccc[nH]1"));
+    assert_ne!(as_drawn("Oc1ccccn1"), as_drawn("O=c1cccc[nH]1"));
+    assert_eq!(parent("Oc1ccccn1"), parent("O=c1cccc[nH]1"));
+}
+
+/// Charges, salts and metals are handled as with the tautomer step.
+#[test]
+fn without_the_tautomer_charges_and_salts_still_go() {
+    assert_eq!(as_drawn("CC[NH3+].[Cl-]"), canonical("CCN"));
+    assert_eq!(as_drawn("CC(=O)O[Na]"), canonical("CC(=O)O"));
+    assert_eq!(as_drawn("CC(=O)[O-].[Na+]"), canonical("CC(=O)O"));
+    assert_eq!(as_drawn("[NH3+]CC([O-])=O"), canonical("NCC(=O)O"));
+    assert_eq!(
+        as_drawn("C[N+](C)(C)CC(=O)O"),
+        canonical("C[N+](C)(C)CC(=O)[O-]")
+    );
+    assert_eq!(as_drawn("C[N+](C)(C)CCO"), canonical("C[N+](C)(C)CCO"));
+    assert_eq!(
+        as_drawn("CC(C)NCC(O)COc1cccc2ccccc12.Cl"),
+        canonical("CC(C)NCC(O)COc1cccc2ccccc12")
+    );
+}
+
+/// For a structure with no tautomers the option changes nothing.
+#[test]
+fn without_the_tautomer_a_fixed_structure_has_the_same_parent() {
+    for smiles in [
+        "CCO",
+        "CC[NH3+].[Cl-]",
+        "C[N+](C)(C)CC(=O)[O-]",
+        "c1ccccc1C(=O)[O-].[K+]",
+        "C[C@H](N)C(=O)O",
+    ] {
+        assert_eq!(as_drawn(smiles), parent(smiles), "{smiles}");
+    }
+}
+
+/// A parent is its own parent, with the tautomer step or without it.
+#[test]
+fn without_the_tautomer_the_parent_is_a_fixed_point() {
+    for smiles in [
+        "Oc1ccccn1",
+        "CC(=O)[O-].[Na+]",
+        "[NH3+]CC([O-])=O",
+        "C[N+](C)(C)CC(=O)O",
+        "OC(=O)C=CC(=O)O.CN1CCCC1",
+        "C[S+](C)[O-]",
+    ] {
+        let once = as_drawn(smiles);
+        assert_eq!(as_drawn(&once), once, "{smiles}");
+    }
+}
+
+/// Each atom labelled with its own index plus one.
+fn labelled(smiles: &str) -> Vec<MolecularGraph> {
+    let parts = MolecularGraph::from_smiles(smiles).expect("the SMILES parses");
+    let mut molecule = MolecularGraph::combine(&parts.iter().collect::<Vec<_>>());
+    let count = molecule.atomic_numbers().len();
+    *molecule.atom_classes_mut() = Some((1..=count).collect());
+    molecule.split_components().expect("components split")
+}
+
+const TRACKED: &[&str] = &[
+    "CCO",
+    "CC[NH3+].[Cl-]",
+    "CC(=O)O[Na]",
+    "[NH3+]CC([O-])=O",
+    "Oc1ccccn1",
+    "C[S+](C)[O-]",
+    "C[N+](C)(C)CC(=O)O",
+    "CC(C)NCC(O)COc1cccc2ccccc12.Cl",
+    "OC(=O)C=CC(=O)O.CN1CCCC1",
+    "N=N#N",
+    "C/C=C/C(=O)[O-].[K+]",
+    "C[C@H](N)C(=O)[O-].[Na+]",
+    "[13CH3]C(=O)[O-].[NH4+]",
+];
+
+/// Atom classes stay on the heavy atoms they were on, with the tautomer step
+/// and without it, and do not change what the parent is.
+#[test]
+fn atom_classes_follow_their_atoms_into_the_parent() {
+    for &smiles in TRACKED {
+        let parts = MolecularGraph::from_smiles(smiles).unwrap();
+        let source = MolecularGraph::combine(&parts.iter().collect::<Vec<_>>());
+        for tautomer in [true, false] {
+            let options = ParentOptions {
+                tautomer,
+                ..ParentOptions::default()
+            };
+            let parents = parent_components(labelled(smiles), &options);
+            let plain: Vec<String> = parents.iter().map(|parent| parent.to_smiles()).collect();
+            assert_eq!(
+                plain.join("."),
+                parent_smiles(smiles, &options).unwrap(),
+                "{smiles}"
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for parent in &parents {
+                let classes = parent.atom_classes().clone().expect("classes kept");
+                for (atom, &atomic_number) in parent.atomic_numbers().iter().enumerate() {
+                    if atomic_number == 1 {
+                        continue;
+                    }
+                    let class = classes[atom];
+                    assert!(class > 0, "{smiles}: heavy atom {atom} lost its class");
+                    assert!(seen.insert(class), "{smiles}: class {class} twice");
+                    assert_eq!(
+                        source.atomic_numbers()[class - 1],
+                        atomic_number,
+                        "{smiles}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Without the tautomer step the proton goes to the atom that was charged.
+#[test]
+fn without_the_tautomer_the_charged_atom_takes_the_proton() {
+    let options = ParentOptions {
+        tautomer: false,
+        ..ParentOptions::default()
+    };
+    // Atom 6 is the carboxylate oxygen, atom 5 the carbonyl.
+    let parents = parent_components(labelled("C/C=C/C(=O)[O-].[K+]"), &options);
+    assert_eq!(parents.len(), 1);
+    let written = parents[0].to_smiles_with_atom_classes();
+    assert!(written.contains("[OH:6]"), "{written}");
+    assert!(written.contains("=[O:5]"), "{written}");
+}
+
+/// With `inorganic` a record without carbon is standardized too.
+#[test]
+fn inorganic_records_are_standardized_when_asked() {
+    let options = ParentOptions {
+        inorganic: true,
+        tautomer: false,
+        strip_salts: false,
+        ..ParentOptions::default()
+    };
+    let parent = |smiles: &str| parent_smiles(smiles, &options).unwrap();
+    assert_eq!(parent("[OH3+]"), canonical("O"));
+    assert_eq!(parent("OP(=O)([O-])[O-]"), canonical("OP(=O)(O)O"));
+    // The default leaves them alone.
+    assert_eq!(
+        super::mass_spec_tests::parent("[OH3+]"),
+        canonical("[OH3+]")
+    );
+    // A complex keeps its charges.
+    assert_eq!(parent("[F-].[F-].[Fe+2]"), canonical("[F-].[F-].[Fe+2]"));
+}
+
+#[test]
+fn largest_component_as_rdkit_picks_it() {
+    use crate::molecule::mass_spec::largest_component;
+    let largest = |smiles: &str| {
+        let parts = MolecularGraph::from_smiles(smiles).unwrap();
+        canonical(&largest_component(parts).unwrap().to_smiles())
+    };
+    assert_eq!(
+        largest("O.O.O=P([O-])([O-])[O-].[Fe+3]"),
+        canonical("O=P([O-])([O-])[O-]")
+    );
+    assert_eq!(largest("ClCC1CO1.NCCN"), canonical("NCCN"));
+    assert_eq!(largest("CCO"), canonical("CCO"));
+}
+
+/// A record that keeps its counterions is balanced as a whole: the charge of
+/// a metal or a sulfonium is balanced by the strongest acid in the record.
+#[test]
+fn a_salt_kept_whole_stays_a_salt() {
+    let options = ParentOptions {
+        disconnect_metals: false,
+        strip_salts: false,
+        tautomer: false,
+        inorganic: true,
+        ..ParentOptions::default()
+    };
+    let parent = |smiles: &str| parent_smiles(smiles, &options).unwrap();
+    // Calcium aspartate: one alpha-carboxylate on each aspartate.
+    assert_eq!(
+        parent("[Ca+2].[NH3+][C@@H](CC(=O)[O-])C(=O)[O-].[NH3+][C@@H](CC(=O)[O-])C(=O)[O-]"),
+        canonical("[Ca+2].N[C@@H](CC(=O)O)C(=O)[O-].N[C@@H](CC(=O)O)C(=O)[O-]")
+    );
+    // The sulfonium keeps an iodide; the amine's goes as hydrogen iodide.
+    assert_eq!(
+        parent("CC[S+](CC)CCCCCC(C)(C)[NH3+].[I-].[I-]"),
+        canonical("CC[S+](CC)CCCCCC(C)(C)N.I.[I-]")
+    );
+    assert_eq!(parent("C[NH3+].[Cl-]"), canonical("CN.Cl"));
+    assert_eq!(parent("CC(=O)[O-].[Na+]"), canonical("CC(=O)[O-].[Na+]"));
+}
+
+/// A carbanion's parent is its carbon acid. Carbon monoxide and an
+/// isonitrile are charge pairs and keep their charges.
+#[test]
+fn a_carbanion_takes_its_proton() {
+    for (anion, acid) in [
+        ("c1cc[cH-]c1", "C1=CC=CC1"),
+        ("CC(=O)[CH-]C(C)=O", "CC(=O)CC(C)=O"),
+        ("[C-]#N", "C#N"),
+        ("[cH-]1c2ccccc2cc1", "C1=Cc2ccccc2C1"),
+    ] {
+        let parent = parent(anion);
+        assert_eq!(net_charge(&parent), 0, "{anion} -> {parent}");
+        assert_eq!(parent, self::parent(acid), "{anion}");
+    }
+    // The record's choice of carbon for the charge does not choose the diene.
+    assert_eq!(parent("ClCCN(CCCl)Cc1cc[cH-]c1"), parent("ClCCN(CCCl)Cc1[cH-]ccc1"));
+    assert_eq!(net_charge(&parent("ClCCN(CCCl)Cc1cc[cH-]c1")), 0);
+    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1[cH-]ccc1"));
+    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1cc[cH-]c1"));
+    for paired in ["[C-]#[O+]", "C[N+]#[C-]"] {
+        assert_eq!(parent(paired), canonical(paired), "{paired}");
+    }
+}
+
+/// A label naming the element's most abundant isotope says nothing an
+/// unlabelled atom does not, and the parent drops it; any other label is a
+/// different compound and stays.
+#[test]
+fn natural_isotope_labels_are_dropped_and_others_kept() {
+    assert_eq!(parent("[39K+].[Cl-]"), parent("[K+].[Cl-]"));
+    assert_eq!(parent("[12CH3][12CH2]O"), parent("CCO"));
+    assert_eq!(parent("[1H]OC"), parent("CO"));
+    assert_ne!(parent("[13CH3]CO"), parent("CCO"));
+    assert_ne!(parent("[2H]OC"), parent("CO"));
+    // Copper's InChI reference mass, 64, is a radioisotope, not its main one.
+    assert_ne!(parent("[64Cu+2]"), parent("[Cu+2]"));
+    // A centre only the label made is no centre once it is gone.
+    assert_eq!(parent("[12CH3][C@H](O)C"), parent("CC(O)C"));
+    // Off, the labels stay as read.
+    let mut keep = ParentOptions::default();
+    keep.natural_isotopes = false;
+    assert_ne!(
+        parent_smiles("[12CH3][12CH2]O", &keep).unwrap(),
+        parent_smiles("CCO", &keep).unwrap()
+    );
+}
+
+/// PubChem records the merge of the semipolar fold with the tautomer model
+/// broke: each canonical form, normalized tautomer and parent reads back as
+/// itself.
+#[test]
+fn fold_and_tautomer_agree_on_pubchem_records() {
+    use crate::graph_algorithms::mol_canonization::canonize_mol;
+    use crate::molecule::tautomer::{TautomerRules, normalized_smiles};
+    let canonical_of =
+        |smiles: &str| canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    let rules = TautomerRules::new();
+    for smiles in [
+        // A terminal [N+]=S keeps its charge: S+ has no valence of one.
+        "CC1CN([N+](=S)SC1)C",
+        "[NH2+]=S",
+        // A ring P=[NH+] is a Kekulé bond of the aromatic ring.
+        "C1=CC=P[NH+]=C1",
+        "C1=CC=P[O+]=C1",
+        // Iminophosphoranes and phosphazenes, whose charges the tautomer
+        // model moves.
+        "C[NH2+]P(=NP(=NC)(Cl)Cl)(Cl)Cl",
+        "CCCNP(=[N+]=P(N)(N)NCCC)(N)N",
+        "CC(C)(C)COS(#N)(C1=CC=CC=C1)C2=CC=CC=C2",
+        // Mesoionic thienopyrrole.
+        "C[C-]1C2=C[N+](=CC2=C(S1)C)CC3=CC=CC=C3",
+        // No [P+2] from writing hub charges back.
+        "O[P+](=O)O[P+](=O)O[P+](=O)O",
+        // A dative bond to a metal.
+        "C1=CC=C(C=C1)[Se](=[Se][Na])C2=CC=CC=C2",
+        // An aromatic [p+] whose balancing proton leaves a quinoid P=O.
+        "CC(C)[C@@H]1C(=C(C(=O)N1CCC(C)(C)C)C2=NC3=C(C=C(C=C3)NS(=O)(=O)C)[P+](=O)N2)O",
+    ] {
+        let written = canonical_of(smiles);
+        assert_eq!(canonical_of(&written), written, "{smiles}");
+        let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+        assert_eq!(normalized_smiles(&normal, &rules).unwrap(), normal, "{smiles}");
+        let once = parent(smiles);
+        assert_eq!(parent(&once), once, "{smiles}");
+    }
+}

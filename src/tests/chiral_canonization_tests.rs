@@ -707,4 +707,229 @@ mod chiral_canonization_tests {
         let deuterated = MolecularGraph::from_smiles_single("[2H]/N=C(/C)CC").expect("parses");
         assert!(canonize_mol(&deuterated).to_smiles().contains('/'));
     }
+
+    /// A tag is kept exactly when inverting it gives another molecule, so a
+    /// tag on a centre or double bond with two equivalent substituents goes,
+    /// whatever the substituents are, and the molecule written with it equals
+    /// the molecule written without it.
+    #[test]
+    fn tags_that_make_no_stereoisomer_are_dropped() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let canonical = |smiles: &str| {
+            canonize_mol(&MolecularGraph::from_smiles_single(smiles).expect("parses")).to_smiles()
+        };
+        for (tagged, plain) in [
+            ("C/C=C(/F)F", "CC=C(F)F"),
+            ("C/C=C(\\F)F", "CC=C(F)F"),
+            ("C/C=[N+](/O)O", "CC=[N+](O)O"),
+            ("C/C(C)=N/C", "CC(C)=NC"),
+            ("C[C@H](C)O", "CC(C)O"),
+            ("F[C@](Cl)(CC)CC", "FC(Cl)(CC)CC"),
+        ] {
+            assert_eq!(canonical(tagged), canonical(plain), "{tagged}");
+        }
+    }
+
+    /// Dependent stereo survives: the substituents of each centre are
+    /// equivalent, but inverting one centre gives a different diastereomer.
+    #[test]
+    fn dependent_stereo_is_kept() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let canonical = |smiles: &str| {
+            canonize_mol(&MolecularGraph::from_smiles_single(smiles).expect("parses")).to_smiles()
+        };
+        for (one, other) in [
+            // cis- and trans-1,4-dimethylcyclohexane
+            ("C[C@H]1CC[C@@H](C)CC1", "C[C@H]1CC[C@H](C)CC1"),
+            // cis- and trans-1,3-dimethylcyclobutane
+            ("C[C@H]1C[C@@H](C)C1", "C[C@H]1C[C@H](C)C1"),
+            // meso- and (R,R)-tartaric acid
+            (
+                "O[C@@H]([C@@H](O)C(O)=O)C(O)=O",
+                "O[C@H]([C@@H](O)C(O)=O)C(O)=O",
+            ),
+            // ribitol and xylitol: C3 is pseudo-asymmetric
+            (
+                "OC[C@H](O)[C@@H](O)[C@H](O)CO",
+                "OC[C@H](O)[C@H](O)[C@H](O)CO",
+            ),
+            // (E)- and (Z)-cyclodecene: rings of eight or more keep geometry
+            ("C1CCC/C=C/CCCC1", "C1CCC/C=C\\CCCC1"),
+        ] {
+            let (a, b) = (canonical(one), canonical(other));
+            assert_ne!(a, b, "{one} vs {other}");
+            assert!(
+                a.contains('@') || a.contains('/') || a.contains('\\'),
+                "{one} lost its stereo"
+            );
+        }
+    }
+
+    /// A double bond in a ring of fewer than eight atoms has no geometry to
+    /// state; a mark on it is dropped.
+    #[test]
+    fn small_ring_double_bonds_carry_no_geometry() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::prelude::*;
+        let molecule = MolecularGraph::from_smiles_single("C1C/C=C\\CCC1").expect("parses");
+        let written = canonize_mol(&molecule).to_smiles();
+        assert!(
+            !written.contains('/') && !written.contains('\\'),
+            "{written}"
+        );
+    }
+
+    /// Every double bond of an annulene states a geometry, and canonizing the
+    /// canonical form changes nothing. The inversion test compared SMILES, and
+    /// the writer spells a [16]annulene with one bond inverted the same as
+    /// the annulene, so it dropped two stereogenic bonds. PubChem CIDs
+    /// 5382015, 5463130 and 6221721.
+    #[test]
+    fn annulene_geometry_is_kept_and_canonical_twice_is_canonical() {
+        use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+        for smiles in [
+            "COC(=O)/C/1=C(/C=C\\C=C/C=C1)\\C(=O)OC",
+            "C\\1=C/C=C\\C=C\\C=C/C=C/C=C\\C=C\\C=C1",
+            "C\\1=C/C=C\\C=C\\C=C\\C=C/C=C/C=C/C=C1",
+        ] {
+            let once = canonicalize_and_sort_smiles(smiles, true).expect("parses");
+            let twice = canonicalize_and_sort_smiles(&once, true).expect("reparses");
+            assert_eq!(once, twice, "{smiles}");
+            let marks = once.matches(['/', '\\']).count();
+            assert!(marks >= 4, "{smiles} lost its geometry: {once}");
+        }
+    }
+
+    /// Every geometry of a conjugated ring survives writing and reading.
+    ///
+    /// Around a ring of conjugated double bonds each single bond's mark serves
+    /// the double bonds on both sides of it, which ties the geometries by a
+    /// parity: with marks on ring bonds alone, only the patterns with an even
+    /// number of cis bonds (as seen from the ring) can be spelled, and the rest
+    /// came back with one bond flipped. RDKit's writer has the same limit. The
+    /// writer now spells the others by writing one hydrogen at each end of one
+    /// ring bond as an atom, `C(/[H])`, and every pattern of cyclooctatetraene,
+    /// [12]annulene and a cyclooctatetraene diester reads back as written.
+    #[test]
+    fn every_conjugated_ring_geometry_is_written_losslessly() {
+        use crate::graph_algorithms::mol_canonization::canonize_mol;
+        use crate::molecule::chirality::ChiralClass;
+        use crate::prelude::*;
+        let is_ct = |c: ChiralClass| {
+            matches!(
+                c,
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
+        };
+        // Per ring double bond, sorted, whether its two ring neighbours are cis.
+        let ring_geometry = |m: &MolecularGraph| -> Vec<bool> {
+            let carbon_subs = |x: usize, y: usize| -> Vec<usize> {
+                m.atom_bonds()[x]
+                    .iter()
+                    .map(|bond| bond.target())
+                    .filter(|&s| s != y)
+                    .collect()
+            };
+            let mut cis = Vec::new();
+            for a in 0..m.len() {
+                for bond in &m.atom_bonds()[a] {
+                    let b = bond.target();
+                    if bond.bond_order() != BondOrder::Double
+                        || b < a
+                        || !is_ct(m.get_chiral_class(a))
+                        || !is_ct(m.get_chiral_class(b))
+                    {
+                        continue;
+                    }
+                    let (sa, sb) = (carbon_subs(a, b), carbon_subs(b, a));
+                    // The ring neighbour is the carbon that is itself an end of
+                    // another ring double bond.
+                    let ring = |subs: &[usize]| {
+                        *subs
+                            .iter()
+                            .find(|&&s| is_ct(m.get_chiral_class(s)))
+                            .expect("ring neighbour")
+                    };
+                    let (ra, rb) = (ring(&sa), ring(&sb));
+                    let trans = (m.get_chiral_class(a) != m.get_chiral_class(b))
+                        ^ (ra != sa[0])
+                        ^ (rb != sb[0]);
+                    cis.push(!trans);
+                }
+            }
+            cis
+        };
+        for smiles in [
+            "C1=CC=CC=CC=C1",
+            "C1=CC=CC=CC=CC=CC=C1",
+            "COC(=O)C1=C(C=CC=CC=C1)C(=O)OC",
+        ] {
+            let base = MolecularGraph::from_smiles_single(smiles).expect("parses");
+            let doubles: Vec<(usize, usize)> = (0..base.len())
+                .flat_map(|a| {
+                    base.atom_bonds()[a]
+                        .iter()
+                        .filter(move |bond| {
+                            bond.bond_order() == BondOrder::Double && a < bond.target()
+                        })
+                        .map(move |bond| (a, bond.target()))
+                })
+                .filter(|&(a, b)| base.atomic_numbers()[a] == 6 && base.atomic_numbers()[b] == 6)
+                .collect();
+            for pattern in 0u32..(1 << doubles.len()) {
+                let mut m = base.clone();
+                m.initialize_chiral_classes();
+                let classes = m.chiral_classes_mut().expect("initialized");
+                for (k, &(a, b)) in doubles.iter().enumerate() {
+                    classes[a] = ChiralClass::CisTransCounterclockwise;
+                    classes[b] = if pattern >> k & 1 == 1 {
+                        ChiralClass::CisTransClockwise
+                    } else {
+                        ChiralClass::CisTransCounterclockwise
+                    };
+                }
+                let once = canonize_mol(&m);
+                let written = once.to_smiles();
+                let back =
+                    canonize_mol(&MolecularGraph::from_smiles_single(&written).expect("reparses"));
+                let mut expected = ring_geometry(&once);
+                let mut found = ring_geometry(&back);
+                expected.sort_unstable();
+                found.sort_unstable();
+                assert_eq!(expected, found, "{smiles} pattern {pattern:b}: {written}");
+                assert_eq!(written, back.to_smiles(), "{smiles} pattern {pattern:b}");
+            }
+        }
+    }
+
+    /// A three-coordinate centre's lone pair stands where an implicit hydrogen
+    /// would: right after the from-atom, or first when the centre starts the
+    /// string, with the atom's own bracket hydrogen after it. Read lone pair
+    /// last, a centre written first meant the mirror image of the same centre
+    /// written later, so RDKit's writings of RDKit issue #8089's
+    /// bis(phosphine) canonized to two molecules.
+    #[test]
+    fn lone_pair_takes_the_implicit_hydrogen_slot() {
+        use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        for (first, later) in [
+            ("[S@@](C)(=O)CC", "C[S@](=O)CC"),
+            ("[P@H](C)CC", "C[P@H]CC"),
+            ("[P@@]([H])(C)CC", "C[P@@H]CC"),
+            ("[B@@-](C)(F)Cl", "C[B@-](F)Cl"),
+            ("[N@@](C)(F)Cl", "C[N@](F)Cl"),
+            (
+                "[P@@H](/C(=C\\[P@H]C#N)P=O)C#N",
+                "N#C[P@@H]/C=C(/P=O)[P@@H]C#N",
+            ),
+        ] {
+            assert_eq!(canon(first), canon(later), "{first} vs {later}");
+        }
+        // A bracket hydrogen and an explicit one in the same place agree.
+        assert_eq!(canon("C[P@@H]CC"), canon("C[P@@]([H])CC"));
+        // And the two configurations stay two.
+        assert_ne!(canon("[S@](C)(=O)CC"), canon("C[S@](=O)CC"));
+    }
 }

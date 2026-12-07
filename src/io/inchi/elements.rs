@@ -30,6 +30,58 @@ impl Element {
     }
 }
 
+/// The valences of a main-group non-metal at `charge`, counted from the
+/// valence electrons the charge leaves it, for the charges InChI's table has
+/// no row for.
+///
+/// An ion has the valences of the atom it is isoelectronic with: the iodide
+/// at the centre of triiodide, `I[I-]I`, counts eight valence electrons like
+/// xenon and is two bonds into a valence of two, as in XeF2; the nitrogen of
+/// `N[N-2]` counts seven, like fluorine, and has one. Up to four electrons
+/// make as many bonds. From five on, an atom has the octet's 8 - n, and one of
+/// a later period that `hypervalent` allows -- more σ bonds than one, or a
+/// chalcogen beside it, the test the reader puts a neutral halogen to -- also
+/// every second valence above it up to n: the octet expansion its own neutral
+/// rows show, spent on σ bonds and not on π bonds a terminal atom would
+/// otherwise be handed. A closed shell of eight with no expansion has no
+/// valence to give a bonded atom, and is left to the table. `None` for a metal
+/// or anything outside the p block.
+pub(super) fn isoelectronic_valences(
+    atomic_number: u8,
+    charge: i32,
+    hypervalent: bool,
+) -> Option<&'static [u8]> {
+    let (electrons, later_period): (i32, bool) = match atomic_number {
+        5 => (3, false),
+        6 => (4, false),
+        7 => (5, false),
+        8 => (6, false),
+        9 => (7, false),
+        14 | 32 => (4, true),
+        15 | 33 => (5, true),
+        16 | 34 | 52 => (6, true),
+        17 | 35 | 53 | 85 => (7, true),
+        _ => return None,
+    };
+    Some(match (electrons - charge, later_period && hypervalent) {
+        (1, _) => &[1],
+        (2, _) => &[2],
+        (3, _) => &[3],
+        (4, _) => &[4],
+        (5, false) => &[3],
+        (5, true) => &[3, 5],
+        (6, false) => &[2],
+        (6, true) => &[2, 4, 6],
+        (7, false) => &[1],
+        (7, true) => &[1, 3, 5, 7],
+        (8, false) => &[],
+        // Capped at the neutral atom's highest, seven: periodate's iodine is
+        // I(VII) beside an oxide, not an iodide eight bonds deep.
+        (8, true) => &[0, 2, 4, 6],
+        _ => &[],
+    })
+}
+
 /// The row for `atomic_number`, if there is one.
 pub(super) fn element(atomic_number: u8) -> Option<&'static Element> {
     ELEMENTS

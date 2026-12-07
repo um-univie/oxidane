@@ -1,4 +1,4 @@
-use crate::molecule::base::CoreInternals;
+use super::neighbor_grid::NeighborGrid;
 use crate::inline_vec::InlineVec;
 use crate::int_map::{IntMap, IntSet};
 use crate::molecule::bond::Bonds;
@@ -9,14 +9,13 @@ use crate::{
     molecule::{
         bond::{BondAngle, BondOrder, BondTarget},
         traits::*,
-        utils::{decrease_bond, reconstruct_path, update_degrees},
+        utils::reconstruct_path,
     },
     prelude::*,
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
 use rayon::prelude::*;
-use super::neighbor_grid::NeighborGrid;
 
 use std::{
     collections::VecDeque,
@@ -123,15 +122,33 @@ impl Molecule3D {
     /// let molecules = Molecule3D::from_xyz("tests/ethane.xyz").unwrap();
     /// assert_eq!(molecules[0].atomic_numbers.len(), 8);
     /// ```
+    /// Reads every frame of an XYZ file, perceiving bonds from the
+    /// coordinates. See [`Molecule3D::from_xyz_frames`] for the comment
+    /// lines.
     pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<Molecule3D>, XYZParserError> {
+        Ok(Self::from_xyz_frames(filepath)?
+            .into_iter()
+            .map(|(_, molecule)| molecule)
+            .collect())
+    }
+
+    /// Reads every frame of an XYZ file as `(comment, molecule)`.
+    ///
+    /// A frame is an atom count, a comment line and that many atom lines;
+    /// frames follow one another, which is how a trajectory, a conformer set
+    /// or an interpolated path is written. Where a count should stand and
+    /// none does, the rest is read the lenient way: every line that parses as
+    /// an atom is one, and a blank line separates molecules, as files with a
+    /// damaged first line need.
+    pub fn from_xyz_frames<P: AsRef<Path>>(
+        filepath: P,
+    ) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
         let file = File::open(filepath).map_err(|_| XYZParserError::IOError)?;
         let lines: Vec<String> = io::BufReader::new(file)
             .lines()
             .collect::<Result<_, _>>()
             .map_err(|_| XYZParserError::IOError)?;
 
-        // Frames, each an atom count, a comment and that many atoms: a
-        // trajectory or a conformer set is one file of them.
         let mut molecules = Vec::new();
         let mut at = 0;
         while at < lines.len() {
@@ -147,25 +164,23 @@ impl Molecule3D {
                     "a frame of {count} atoms with fewer lines after it"
                 )));
             };
+            let comment = lines[at + 1].lines().next().unwrap_or("").to_string();
             let atoms = frame
                 .iter()
                 .map(|line| Atom::from_xyz_line(line))
                 .collect::<Result<Vec<_>, _>>()?;
-            molecules.push(Molecule3D::from_atoms(&atoms));
+            molecules.push((comment, Molecule3D::from_atoms(&atoms)));
             at += 2 + count;
         }
         if at >= lines.len() {
             return Ok(molecules);
         }
 
-        // Not a count where one should be: read the rest the lenient way,
-        // atoms wherever a line reads as one and a blank line between
-        // molecules, as files with a damaged first line need.
         let mut atoms = Vec::new();
         let rest = if molecules.is_empty() { 2 } else { at };
         for line in lines.iter().skip(rest) {
-            if line.is_empty() && !atoms.is_empty() {
-                molecules.push(Molecule3D::from_atoms(&atoms));
+            if line.trim().is_empty() && !atoms.is_empty() {
+                molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
                 atoms = Vec::new();
                 continue;
             }
@@ -175,9 +190,23 @@ impl Molecule3D {
             atoms.push(atom)
         }
         if !atoms.is_empty() {
-            molecules.push(Molecule3D::from_atoms(&atoms));
+            molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
         }
         Ok(molecules)
+    }
+
+    /// The molecule as one XYZ frame: count, `comment`, then one line per
+    /// atom with the symbol and coordinates in Ångström.
+    pub fn to_xyz(&self, comment: &str) -> String {
+        let mut text = format!("{}\n{}\n", self.len(), comment.lines().next().unwrap_or(""));
+        for (number, position) in self.atomic_numbers.iter().zip(&self.positions) {
+            let symbol = number.atomic_symbol().unwrap_or("X");
+            text.push_str(&format!(
+                "{symbol:<2} {:>14.8} {:>14.8} {:>14.8}\n",
+                position.x, position.y, position.z
+            ));
+        }
+        text
     }
 
     pub fn update_atom_charge(&mut self, atom_index: usize, charge: i8) {
@@ -412,7 +441,11 @@ impl Molecule3D {
                 BondOrder::Triple => 6,
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
-                BondOrder::Coordinate => 2,
+                // A dative bond counts toward the acceptor's valence only, as
+                // RDKit has it: `[n]->[Ag+]` stays a pyridine, and the boron
+                // of `C[NH2]->[BH3]` is four bonds into its valence.
+                BondOrder::Coordinate => 0,
+                BondOrder::CoordinateIn => 2,
             })
             .sum::<i8>()
             / 2
@@ -422,52 +455,42 @@ impl Molecule3D {
         self.update_atom_charge(neighbor_index, charge);
     }
 
+    /// Assigns bond orders, formal charges and unpaired electrons to the
+    /// bonds the atoms already have, keeping the molecule's total charge, by
+    /// [`crate::molecule::lewis::assign_lewis_structure`]. Leaves everything
+    /// unchanged if no structure fits.
     pub fn identify_bond_types(&mut self) {
-        //, previous_state: Option<IntMap<usize,Vec<Bond>>>) {
-        let mut degrees = self.degrees();
-
-        //TODO: Implement a way to keep track of previous state
-
-        if degrees.iter().all(|&a| a == 0) {
-            return;
-        }
-
-        // I am not sure if this is the right place for this.
-        // filter for both carbon and a positive degree
-        let oversaturated_carbons: Vec<(usize, i8)> = degrees
-            .iter()
-            .enumerate()
-            .flat_map(|(index, degree)| {
-                if self.atomic_numbers[index] == 6 && *degree > 0 {
-                    Some((index, *degree))
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        oversaturated_carbons.iter().for_each(|(index, degree)| {
-            let bonds = &self.atom_bonds[*index];
-            let mut max_degree = 0;
-            let mut max_degree_index = 0;
-
+        use crate::molecule::lewis::{ChargeSpec, LewisOptions, assign_lewis_structure};
+        let atoms: Vec<Atom> = self.atomic_numbers.iter().map(|&z| Atom::new(z)).collect();
+        let mut connectivity = MolecularGraph::from_atoms(&atoms);
+        for (a, bonds) in self.atom_bonds.iter().enumerate() {
             for bond in bonds {
-                let neighbor_index = bond.target();
-                let neighbor_number_of_carbons = self.number_of_bonded_element(neighbor_index, 6);
-                if neighbor_number_of_carbons > max_degree {
-                    max_degree = neighbor_number_of_carbons;
-                    max_degree_index = neighbor_index;
+                if a < bond.target() {
+                    connectivity.add_bond(a, bond.target(), BondOrder::Single);
                 }
             }
-
-            if max_degree != 0 {
-                self.shift_charge(*index, max_degree_index, *degree);
-            }
-        });
-
-        if !backtrack_bonding(self, &mut degrees) {
-            relaxed_backtrack_bonding(self, &mut degrees);
         }
+        let total = self.charge();
+        let Ok(structure) = assign_lewis_structure(
+            &connectivity,
+            &ChargeSpec::Total(total),
+            None,
+            &LewisOptions::default(),
+        ) else {
+            return;
+        };
+        for (a, bonds) in self.atom_bonds.iter_mut().enumerate() {
+            for bond in bonds.iter_mut() {
+                if let Some(found) = structure.atom_bonds()[a]
+                    .iter()
+                    .find(|b| b.target() == bond.target())
+                {
+                    bond.bond_order = found.bond_order();
+                }
+            }
+        }
+        self.charges = structure.charges().to_vec();
+        self.radical_states = structure.radical_states().to_vec();
     }
 
     pub fn split_components(&self) -> Vec<Molecule3D> {
@@ -706,7 +729,11 @@ impl Molecule3D {
                 vertex_degrees[index] = *degree;
             }
 
-            let count = vertex_degrees.iter().copied().collect::<IntSet<usize>>().len();
+            let count = vertex_degrees
+                .iter()
+                .copied()
+                .collect::<IntSet<usize>>()
+                .len();
             if count == last_count {
                 break;
             }
@@ -714,122 +741,6 @@ impl Molecule3D {
         }
         vertex_degrees
     }
-}
-/// Heuristically adjusts bond orders to satisfy valence shells across all atoms.
-fn backtrack_bonding(molecule: &mut Molecule3D, degrees: &mut [i8]) -> bool {
-    if degrees.iter().all(|&degree| degree >= 0) {
-        return true;
-    }
-
-    // Find the first unsatisfied atom (negative degree)
-    let mut unsatisfied_atom_index = degrees.iter().position(|&degree| degree < 0).unwrap();
-
-    let number_of_double_bonds = molecule.atom_bonds[unsatisfied_atom_index]
-        .iter()
-        .filter(|&bond| bond.bond_order == BondOrder::Double)
-        .count();
-
-    // If there are more than two unsatisfied atoms and an atom already has a double bond then we need to find the next unsatisfied atom
-    if number_of_double_bonds > 0 && degrees.iter().filter(|&degree| *degree < 0).count() > 2 {
-        for (index, degree) in degrees.iter().enumerate() {
-            if *degree < 0 && index > unsatisfied_atom_index {
-                unsatisfied_atom_index = index;
-                break;
-            }
-        }
-    }
-
-    for &neighbor in &molecule.atom_bonds[unsatisfied_atom_index].clone() {
-        let number_of_neighbor_atom_double_bonds = molecule.atom_bonds[neighbor.target]
-            .iter()
-            .filter(|bond| bond.bond_order == BondOrder::Double)
-            .count();
-
-        if Molecule3D::can_increase_bond(unsatisfied_atom_index, neighbor.target, degrees)
-            && number_of_neighbor_atom_double_bonds == 0
-        {
-            increase_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, false);
-            if backtrack_bonding(molecule, degrees) {
-                return true;
-            }
-            decrease_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, true);
-        }
-    }
-    false
-}
-
-pub fn increase_bonds(molecule: &mut Molecule3D, atom_index: usize, neighbor_index: usize) {
-    for bond in &mut molecule.atom_bonds[atom_index] {
-        if bond.target == neighbor_index {
-            increase_bond(bond);
-        }
-    }
-    for bond in &mut molecule.atom_bonds[neighbor_index] {
-        if bond.target == atom_index {
-            increase_bond(bond);
-        }
-    }
-}
-
-pub fn increase_bond(bond: &mut BondTarget) {
-    match bond.bond_order {
-        BondOrder::Single => bond.bond_order = BondOrder::Double,
-        BondOrder::Up => bond.bond_order = BondOrder::Double,
-        BondOrder::Down => bond.bond_order = BondOrder::Double,
-        BondOrder::Double => bond.bond_order = BondOrder::Triple,
-        // TODO handle this in the case of metals
-        BondOrder::Triple => bond.bond_order = BondOrder::Quadruple,
-        BondOrder::Quadruple => panic!("Cannot increase bond beyond quadruple bond"),
-        BondOrder::Aromatic => panic!("Cannot increase bond beyond aromatic bond"),
-        // TODO handle this in the case of metals
-        BondOrder::Coordinate => panic!("Cannot increase bond beyond coordinate bond"),
-    }
-}
-
-pub fn decrease_bonds(molecule: &mut Molecule3D, atom_index: usize, neighbor_index: usize) {
-    for bond in &mut molecule.atom_bonds[atom_index] {
-        if bond.target == neighbor_index {
-            decrease_bond(bond);
-        }
-    }
-    for bond in &mut molecule.atom_bonds[neighbor_index] {
-        if bond.target == atom_index {
-            decrease_bond(bond);
-        }
-    }
-}
-
-pub fn relaxed_backtrack_bonding(molecule: &mut Molecule3D, degrees: &mut [i8]) -> bool {
-    // If all degrees are zero or only one degree is negative (positive charge) then we are done
-    if degrees.iter().all(|&degree| degree >= 0) {
-        return true;
-    }
-
-    // Find the first unsatisfied atom (negative degree)
-    let unsatisfied_atom_index = degrees.iter().position(|&degree| degree < 0).unwrap();
-
-    for &neighbor in &molecule.atom_bonds[unsatisfied_atom_index].clone() {
-        let number_of_neighbor_atom_double_bonds = molecule.atom_bonds[neighbor.target]
-            .iter()
-            .filter(|bond| bond.bond_order == BondOrder::Double)
-            .count();
-
-        if Molecule3D::can_increase_bond(unsatisfied_atom_index, neighbor.target, degrees)
-            && number_of_neighbor_atom_double_bonds == 0
-        {
-            increase_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, false);
-            if relaxed_backtrack_bonding(molecule, degrees) {
-                return true;
-            }
-            decrease_bonds(molecule, unsatisfied_atom_index, neighbor.target);
-            update_degrees(degrees, unsatisfied_atom_index, neighbor.target, true);
-        }
-    }
-
-    false
 }
 
 impl MoleculeCore for Molecule3D {

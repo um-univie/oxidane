@@ -36,7 +36,7 @@ pub fn bond_symbol(expr: &BondExpression) -> &'static str {
     use BondExpression::*;
     match expr {
         Single | DirectionalUp | DirectionalDown => "-",
-        Double => "=", Triple => "#", Aromatic => ":", Quadruple => "$", Coordinate => "->",
+        Double => "=", Triple => "#", Aromatic => ":", Quadruple => "$", Coordinate => "->", CoordinateIn => "<-",
         SingleOrAromatic => "-,:",
         Logical { operator: LogicalOperator::HighAnd | LogicalOperator::LowAnd, operands } => {
             operands.iter().map(bond_symbol).find(|s| !matches!(*s, "~" | "-,:")).unwrap_or("~")

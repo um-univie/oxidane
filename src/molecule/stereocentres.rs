@@ -186,7 +186,7 @@ fn order_code(order: BondOrder) -> u8 {
         BondOrder::Triple => 3,
         BondOrder::Aromatic => 4,
         BondOrder::Quadruple => 5,
-        BondOrder::Coordinate => 6,
+        BondOrder::Coordinate | BondOrder::CoordinateIn => 6,
         #[allow(unreachable_patterns)]
         _ => 0,
     }

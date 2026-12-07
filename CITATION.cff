@@ -4,7 +4,7 @@ title: "oxidane: a cheminformatics toolkit in Rust"
 type: software
 license: MIT
 repository-code: "https://github.com/um-univie/oxidane"
-version: 0.4.1
+version: 0.5.0
 authors:
   - family-names: Uhlir
     given-names: Manuel

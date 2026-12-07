@@ -311,19 +311,24 @@ impl Side {
     }
 
     /// The bond this side writes between two map indices, if it joins them
-    /// at all.
-    fn bond_between(&self, first_index: usize, second_index: usize) -> Option<&BondExpression> {
+    /// at all, read from the first: a dative arrow points the way it does
+    /// from `first_index`, whichever way round the template wrote the pair.
+    fn bond_between(&self, first_index: usize, second_index: usize) -> Option<BondExpression> {
         let (Some(&first), Some(&second)) = (
             self.by_map_index.get(&first_index),
             self.by_map_index.get(&second_index),
         ) else {
             return None;
         };
-        self.pattern
-            .bonds
-            .iter()
-            .find(|&&(a, b, _)| (a == first && b == second) || (a == second && b == first))
-            .map(|(_, _, expression)| expression)
+        self.pattern.bonds.iter().find_map(|(a, b, expression)| {
+            if (*a, *b) == (first, second) {
+                Some(expression.clone())
+            } else if (*a, *b) == (second, first) {
+                Some(expression.clone().reversed())
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -341,6 +346,8 @@ pub(crate) fn simple_order(expression: &BondExpression) -> Option<BondOrder> {
         BondExpression::Double => Some(BondOrder::Double),
         BondExpression::Triple => Some(BondOrder::Triple),
         BondExpression::Aromatic => Some(BondOrder::Aromatic),
+        BondExpression::Coordinate => Some(BondOrder::Coordinate),
+        BondExpression::CoordinateIn => Some(BondOrder::CoordinateIn),
         BondExpression::Logical {
             operator: LogicalOperator::HighAnd | LogicalOperator::LowAnd,
             operands,
@@ -999,6 +1006,9 @@ fn half_units(order: BondOrder) -> i8 {
         BondOrder::Triple => 6,
         BondOrder::Quadruple => 8,
         BondOrder::Aromatic => 3,
+        // Read from the atom being counted: lending a lone pair leaves its
+        // valence alone, taking one adds a bond, as the valence model has it.
+        BondOrder::Coordinate => 0,
         _ => 2,
     }
 }
@@ -1153,7 +1163,7 @@ impl ReactionSmarts {
                 let Some(after) = self.products.bond_between(first, second) else {
                     continue;
                 };
-                if let Some(what) = query_in_bond(after, before.is_none()) {
+                if let Some(what) = query_in_bond(&after, before.is_none()) {
                     return Err(ReactionError::ProductQuery { index: first, what });
                 }
             }
@@ -1203,11 +1213,13 @@ impl ReactionSmarts {
             let after = self.products.bond_between(index, other);
             change += match (before, after) {
                 (None, None) => 0,
-                (Some(before), None) => -half_units(simple_order(before)?),
-                (None, Some(after)) => half_units(simple_order(after).unwrap_or(BondOrder::Single)),
-                (Some(before), Some(after)) => match product_order(before, after) {
+                (Some(before), None) => -half_units(simple_order(&before)?),
+                (None, Some(after)) => {
+                    half_units(simple_order(&after).unwrap_or(BondOrder::Single))
+                }
+                (Some(before), Some(after)) => match product_order(&before, &after) {
                     None => 0,
-                    Some(order) => half_units(order) - half_units(simple_order(before)?),
+                    Some(order) => half_units(order) - half_units(simple_order(&before)?),
                 },
             };
         }
@@ -1665,7 +1677,7 @@ impl ReactionSmarts {
                 };
                 match (before, after) {
                     (Some(before), Some(after)) => {
-                        let Some(order) = product_order(before, after) else {
+                        let Some(order) = product_order(&before, &after) else {
                             continue;
                         };
                         if bond_order_in(&product, first, second) == Some(order) {
@@ -1680,7 +1692,7 @@ impl ReactionSmarts {
                         if !product.has_room_for_bond(first) || !product.has_room_for_bond(second) {
                             return None;
                         }
-                        let order = simple_order(after).unwrap_or(BondOrder::Single);
+                        let order = simple_order(&after).unwrap_or(BondOrder::Single);
                         product.add_bond(first, second, order);
                     }
                     (None, None) => continue,
@@ -2148,6 +2160,13 @@ impl ReactionSmarts {
         } else {
             tag
         };
+        let tag =
+            if crate::molecule::chirality::lone_pair_written_inverts(written.len(), insertion == 1)
+            {
+                3 - tag
+            } else {
+                tag
+            };
         Some(tetrahedral_tag_for_order(tag, &written, &sorted))
     }
 

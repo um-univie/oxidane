@@ -7,7 +7,7 @@
 > Lipinski descriptors, finds maximum common substructures, enumerates isomers
 > of a formula (a port of surge 2.0), applies reaction SMARTS and draws SVG.
 > Batch functions take a list or pandas column of SMILES and run on every core
-> with the GIL released. Version 0.4.1.
+> with the GIL released. Version 0.5.0.
 
 ## Mental model
 
@@ -339,6 +339,28 @@ class PyMolecule:
         (9, 3, 'C2H6O')
         """
     @staticmethod
+    def from_molblock(molblock: str) -> PyMolecule:
+        r"""Read a V2000 MOL block, as a string. Hydrogens the block leaves
+        implicit are added, stereochemistry is read from the wedges and the
+        coordinates, and aromaticity is perceived. The atom-atom mapping column
+        becomes the atom classes; see :meth:`atom_classes`.
+
+        >>> import oxidane as ox
+        >>> block = (
+        ...     "ethanol\n\n\n"
+        ...     "  3  2  0  0  0  0  0  0  0  0999 V2000\n"
+        ...     "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  1  0  0\n"
+        ...     "    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  2  0  0\n"
+        ...     "    2.5981    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  3  0  0\n"
+        ...     "  1  2  1  0\n"
+        ...     "  2  3  1  0\n"
+        ...     "M  END\n"
+        ... )
+        >>> mol = ox.Molecule.from_molblock(block)
+        >>> mol.to_canonical_smiles(), mol.atom_classes()[:3]
+        ('OCC', [1, 2, 3])
+        """
+    @staticmethod
     def from_inchi(inchi: str) -> PyMolecule:
         r"""Parse a standard InChI. Fixed-hydrogen and reconnected layers are refused
         with ``ValueError``.
@@ -441,13 +463,71 @@ class PyMolecule:
         >>> ox.Molecule("CC(C(=O)O)N").with_tetrahedral_tag(1, 1).stereocentres()
         [(1, 'R')]
         """
-    def to_smiles(self) -> str:
+    def atom_classes(self) -> List[Optional[int]]:
+        r"""Each atom's class, the number after the colon in ``[CH3:1]`` that
+        reaction databases use as the atom map; ``None`` for an atom without
+        one. Classes are no part of the molecule: :meth:`to_canonical_smiles`
+        and every comparison ignore them unless asked.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("[CH3:1]O").atom_classes()[:2]
+        [1, None]
+        """
+    def with_atom_classes(self, classes: Sequence[Optional[int]]) -> PyMolecule:
+        r"""A copy with the given atom classes, in atom order. A shorter list sets
+        the first atoms and clears the rest; ``None`` or ``0`` clears an atom's
+        class.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CO").with_atom_classes([3, 4]).to_smiles(atom_classes=True)
+        '[CH3:3][OH:4]'
+        """
+    def parent(self, *, disconnect_metals: bool = True, neutralize: bool = True,
+               strip_salts: bool = True, tautomer: bool = True,
+               inorganic: bool = False) -> PyMolecule:
+        r"""This molecule's parent compound, as :func:`parent_compound` describes
+        it, as a molecule. Atom classes stay on the atoms they were on, so a
+        caller can follow each atom into the parent: give every atom its index
+        plus one with :meth:`with_atom_classes` and read :meth:`atom_classes`
+        back. Hydrogens added or moved carry no class, nor does an atom whose
+        component was dropped as a counterion. ``inorganic=True`` standardizes
+        a record without carbon too, as a structure database does.
+        ``natural_isotopes=True`` removes isotope labels that name the
+        element's most abundant isotope (see :meth:`without_natural_isotopes`);
+        pass ``False`` to keep every label as read.
+
+        >>> import oxidane as ox
+        >>> salt = ox.Molecule("CC(=O)[O-].[Na+]")
+        >>> parent = salt.with_atom_classes([1, 2, 3, 4, 5]).parent(tautomer=False)
+        >>> parent.to_smiles(atom_classes=True)
+        '[OH:4][C:2](=[O:3])[CH3:1]'
+        """
+    def largest_fragment(self) -> PyMolecule:
+        r"""The largest component, as RDKit's ``LargestFragmentChooser`` picks it:
+        the most atoms, hydrogens counted, then the greatest molecular weight,
+        then the first canonical SMILES. Atom classes are kept.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)[O-].[Na+].O").largest_fragment().to_canonical_smiles()
+        'O=C([O-])C'
+        """
+    def without_isotopes(self) -> PyMolecule:
+        r"""A copy with every isotope label removed.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("[13CH3][2H]").without_isotopes().to_canonical_smiles()
+        'C'
+        """
+    def to_smiles(self, *, atom_classes: bool = False) -> str:
         r"""SMILES in this molecule's atom order, not canonical; use
-        :meth:`to_canonical_smiles` to compare molecules.
+        :meth:`to_canonical_smiles` to compare molecules. ``atom_classes=True``
+        writes each atom's class, the atom map of a reaction, as in ``[CH3:1]``.
 
         >>> import oxidane as ox
         >>> ox.Molecule("C(O)C").to_smiles()
         'C(O)C'
+        >>> ox.Molecule("[CH3:1][OH:2]").to_smiles(atom_classes=True)
+        '[CH3:1][OH:2]'
         """
     def to_smarts(self, *, drop_stereo: bool = False) -> str:
         r"""A SMARTS query whose atom *i* is this molecule's atom *i*, explicit
@@ -560,13 +640,36 @@ class PyMolecule:
         >>> ox.Molecule("CCc1ccccc1").fraction_csp3()
         0.25
         """
-    def to_canonical_smiles(self) -> str:
+    def canonical_smiles_atom_order(self) -> List[int]:
+        r"""The atoms in the order :meth:`to_canonical_smiles` writes them, as this
+        molecule's atom indices. Hydrogens folded into an ``H`` count are not
+        written and not listed.
+
+        Position *i* of the list is the *i*-th atom of the canonical SMILES, so
+        data held per atom, such as an atom map or a spectrum assignment, can be
+        carried into the canonical order.
+
+        >>> import oxidane as ox
+        >>> mol = ox.Molecule("C(O)C")
+        >>> mol.to_canonical_smiles(), mol.canonical_smiles_atom_order()
+        ('OCC', [1, 0, 2])
+        """
+    def to_canonical_smiles(self, *, atom_classes: bool = False) -> str:
         r"""This molecule's canonical SMILES; the same string :func:`canonical_smiles`
         gives for its SMILES.
+
+        ``atom_classes=True`` writes the atom classes too, the atom map of a
+        reaction participant. The string is then canonical for the mapped
+        molecule: atoms the graph cannot tell apart, such as the two methyls of
+        ``[CH3:1]C([CH3:2])O``, are placed by their classes, so every writing
+        of one mapped molecule gives one string. Without classes it is the
+        plain canonical SMILES.
 
         >>> import oxidane as ox
         >>> ox.Molecule("C(O)C").to_canonical_smiles()
         'OCC'
+        >>> ox.Molecule("[CH3:2]C([CH3:1])O").to_canonical_smiles(atom_classes=True)
+        'OC([CH3:1])[CH3:2]'
         """
     def tautomer_key(self, *, carbon_endpoints: bool = False,
                      ionizable_endpoints: bool = True,
@@ -703,8 +806,9 @@ class PyMolecule:
     def bonds(self) -> List[tuple[int, int, str]]:
         r"""Every bond once, as ``(begin, end, symbol)`` with ``begin < end``.
 
-        Symbols are ``-``, ``=``, ``#``, ``:``, ``$``, ``->`` and the directional
-        ``/`` and ``\\``.
+        Symbols are ``-``, ``=``, ``#``, ``:``, ``$``, the directional ``/`` and
+        ``\\``, and ``->`` or ``<-`` for a dative bond, read from ``begin``:
+        ``->`` when ``begin`` gives the electron pair.
 
         >>> import oxidane as ox
         >>> ox.Molecule("C=O").bonds()[0]
@@ -1171,6 +1275,96 @@ class MolParser:
         'H2O'
         """
 
+class ReactionRecord:
+    r"""A recorded reaction: reactants, agents and products, each a
+    :class:`Molecule` whose atom classes hold the atom map, as reaction
+    databases store it. Read from a reaction SMILES with
+    :meth:`from_smiles` or from an MDL RXN file with :meth:`from_rxn`. A record
+    is not a transformation; to apply one, see :class:`ReactionSmarts`. To
+    draw it, ``ox.Reaction(record.reactants, record.products)``.
+
+    >>> import oxidane as ox
+    >>> r = ox.ReactionRecord.from_smiles("[CH3:1][OH:2].[Na+:3]>>[CH3:1][O-:2].[Na+:3]")
+    >>> len(r.reactants), len(r.agents), len(r.products)
+    (2, 0, 2)
+    >>> r.atom_map()
+    [((0, 0), (0, 0)), ((0, 1), (0, 1)), ((1, 0), (1, 0))]
+    """
+    @staticmethod
+    def from_smiles(smiles: str) -> ReactionRecord:
+        r"""Read a reaction SMILES, ``reactants>agents>products``; each component
+        of a side is one participant. Text after the first space, such as a
+        CXSMILES extension, is ignored.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("CCO>[Cu]>CC=O").to_smiles()
+        'CCO>[Cu]>CC=O'
+        """
+    @staticmethod
+    def from_rxn(rxn: str) -> ReactionRecord:
+        r"""Read an MDL RXN file (V2000) given as a string: one MOL block for each
+        reactant, product and agent. Implicit hydrogens are added, and the
+        atom-atom mapping column becomes the atom classes, as in
+        :meth:`Molecule.from_molblock`.
+
+        >>> import oxidane as ox
+        >>> mol = "\n\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  1  0  0\nM  END\n"
+        >>> r = ox.ReactionRecord.from_rxn("$RXN\n\n\n\n  1  1\n$MOL\n" + mol + "$MOL\n" + mol)
+        >>> r.to_smiles(atom_classes=True)
+        '[OH2:1]>>[OH2:1]'
+        """
+    @property
+    def reactants(self) -> List[PyMolecule]:
+        r"""The reactants, in the order written.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("C.O>>CO").reactants]
+        ['C', 'O']
+        """
+    @property
+    def agents(self) -> List[PyMolecule]:
+        r"""The agents written between the two ``>``: solvents, catalysts, reagents.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("CCO>[Cu]>CC=O").agents]
+        ['[Cu]']
+        """
+    @property
+    def products(self) -> List[PyMolecule]:
+        r"""The products, in the order written.
+
+        >>> import oxidane as ox
+        >>> [m.to_smiles() for m in ox.ReactionRecord.from_smiles("C.O>>CO").products]
+        ['CO']
+        """
+    def to_smiles(self, *, atom_classes: bool = False) -> str:
+        r"""The reaction SMILES in the order held; ``atom_classes=True`` writes the
+        atom map.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("[CH3:1][OH:2]>>[CH2:1]=[O:2]").to_smiles()
+        'CO>>C=O'
+        """
+    def to_canonical_smiles(self, *, atom_classes: bool = False) -> str:
+        r"""The canonical reaction SMILES: each participant canonical and each side
+        sorted. With ``atom_classes=True`` the map is written, and atoms the
+        graph cannot tell apart are placed by it, so every writing of one mapped
+        reaction gives one string. Map numbers are kept as written.
+
+        >>> import oxidane as ox
+        >>> a = ox.ReactionRecord.from_smiles("O.C>>CO").to_canonical_smiles()
+        >>> a == ox.ReactionRecord.from_smiles("C.O>>OC").to_canonical_smiles()
+        True
+        """
+    def atom_map(self) -> List[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        r"""The atom map as ``((reactant, atom), (product, atom))`` pairs, one for
+        each class found once on each side, in order of the class.
+
+        >>> import oxidane as ox
+        >>> ox.ReactionRecord.from_smiles("[CH3:1][OH:2]>>[OH:2][CH3:1]").atom_map()
+        [((0, 0), (0, 1)), ((0, 1), (0, 0))]
+        """
+
 class ReactionSmarts:
     r"""A reaction template written as reaction SMARTS (``reactants>>products``).
 
@@ -1523,6 +1717,7 @@ def canonical_tautomer(smiles: Iterable[Optional[str]], *, carbon_endpoints: boo
 @overload
 def parent_compound(smiles: str, *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,
+                    tautomer: bool = True,
                     threads: Optional[int] = None,
                     errors: Literal["keep", "raise"] = "keep",
                     check_valence: bool = False) -> str:
@@ -1533,6 +1728,8 @@ def parent_compound(smiles: str, *, disconnect_metals: bool = True,
     protons move until the net charge is as close to zero as the fixed charges
     allow (``neutralize``), and known counterions are dropped
     (``strip_salts``). Two unrelated organic components are both kept.
+    ``tautomer=False`` keeps each component in the tautomer it was drawn as,
+    for a database that standardizes charges and tautomers as separate steps.
     Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
     :func:`canonical_smiles`.
 
@@ -1541,10 +1738,13 @@ def parent_compound(smiles: str, *, disconnect_metals: bool = True,
     'OC(COc1cccc2ccccc12)CNC(C)C'
     >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
     ['OC(=O)C', 'NCC']
+    >>> ox.parent_compound("Oc1ccccn1.Cl", tautomer=False)
+    'Oc1ncccc1'
     """
 @overload
 def parent_compound(smiles: str, *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,
+                    tautomer: bool = True,
                     threads: Optional[int] = None,
                     errors: Literal["none"],
                     check_valence: bool = False) -> Optional[str]:
@@ -1555,6 +1755,8 @@ def parent_compound(smiles: str, *, disconnect_metals: bool = True,
     protons move until the net charge is as close to zero as the fixed charges
     allow (``neutralize``), and known counterions are dropped
     (``strip_salts``). Two unrelated organic components are both kept.
+    ``tautomer=False`` keeps each component in the tautomer it was drawn as,
+    for a database that standardizes charges and tautomers as separate steps.
     Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
     :func:`canonical_smiles`.
 
@@ -1563,10 +1765,13 @@ def parent_compound(smiles: str, *, disconnect_metals: bool = True,
     'OC(COc1cccc2ccccc12)CNC(C)C'
     >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
     ['OC(=O)C', 'NCC']
+    >>> ox.parent_compound("Oc1ccccn1.Cl", tautomer=False)
+    'Oc1ncccc1'
     """
 @overload
 def parent_compound(smiles: None, *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,
+                    tautomer: bool = True,
                     threads: Optional[int] = None,
                     errors: Literal["keep", "none", "raise"] = "keep",
                     check_valence: bool = False) -> None:
@@ -1577,6 +1782,8 @@ def parent_compound(smiles: None, *, disconnect_metals: bool = True,
     protons move until the net charge is as close to zero as the fixed charges
     allow (``neutralize``), and known counterions are dropped
     (``strip_salts``). Two unrelated organic components are both kept.
+    ``tautomer=False`` keeps each component in the tautomer it was drawn as,
+    for a database that standardizes charges and tautomers as separate steps.
     Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
     :func:`canonical_smiles`.
 
@@ -1585,10 +1792,13 @@ def parent_compound(smiles: None, *, disconnect_metals: bool = True,
     'OC(COc1cccc2ccccc12)CNC(C)C'
     >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
     ['OC(=O)C', 'NCC']
+    >>> ox.parent_compound("Oc1ccccn1.Cl", tautomer=False)
+    'Oc1ncccc1'
     """
 @overload
 def parent_compound(smiles: Iterable[Optional[str]], *, disconnect_metals: bool = True,
                     neutralize: bool = True, strip_salts: bool = True,
+                    tautomer: bool = True,
                     threads: Optional[int] = None,
                     errors: Literal["keep", "none", "raise"] = "keep",
                     check_valence: bool = False) -> List[Optional[str]]:
@@ -1599,6 +1809,8 @@ def parent_compound(smiles: Iterable[Optional[str]], *, disconnect_metals: bool 
     protons move until the net charge is as close to zero as the fixed charges
     allow (``neutralize``), and known counterions are dropped
     (``strip_salts``). Two unrelated organic components are both kept.
+    ``tautomer=False`` keeps each component in the tautomer it was drawn as,
+    for a database that standardizes charges and tautomers as separate steps.
     Sequences, ``threads``, ``errors`` and ``check_valence`` work as in
     :func:`canonical_smiles`.
 
@@ -1607,6 +1819,8 @@ def parent_compound(smiles: Iterable[Optional[str]], *, disconnect_metals: bool 
     'OC(COc1cccc2ccccc12)CNC(C)C'
     >>> ox.parent_compound(["CC(=O)O[Na]", "CC[NH3+].[Cl-]"])
     ['OC(=O)C', 'NCC']
+    >>> ox.parent_compound("Oc1ccccn1.Cl", tautomer=False)
+    'Oc1ncccc1'
     """
 
 # Isomer generation (port of surge 2.0; Apache-2.0). A count is an exact int or

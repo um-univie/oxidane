@@ -1590,7 +1590,7 @@ fn a_proton_moves_across_a_sulfur_or_phosphorus_centre() {
         assert_eq!(normalized(other), normalized(written), "{other}");
     }
     assert_eq!(normalized("CS(=O)(O)=NC"), "S(=O)(=O)(NC)C");
-    assert_eq!(normalized("CS(O)=NC"), "S(=O)(NC)C");
+    assert_eq!(normalized("CS(O)=NC"), "O=S(NC)C");
     assert_eq!(normalized("N=P(O)(O)O"), "P(O)(O)(=O)N");
     // Written thiono, as registries write a phosphorothioate.
     assert_eq!(normalized("CP(=O)(S)O"), "S=P(O)(O)C");
@@ -2025,4 +2025,55 @@ fn a_radical_on_a_hub_normalizes_once() {
         let twice = normalized_smiles(&once, &rules).expect("normalizes again");
         assert_eq!(once, twice, "{smiles}");
     }
+}
+
+/// The normalized form is one structure per key: every writing gives it, it
+/// is its own normalization, and it keeps the key of what was normalized.
+#[test]
+fn normalization_is_one_structure_per_key() {
+    use crate::molecule::tautomer::tautomer_key_from_smiles;
+    let rules = TautomerRules::new();
+    for writings in [
+        // A lone hydroxyl on a ring the aromaticity model leaves Kekule: the
+        // key erases its bond orders, so normalization must place them.
+        &["OC1=[Al]C=CC=C1", "OC1=CC=CC=[Al]1"][..],
+        // A salt whose cation carries its charge on the nitrogen without the
+        // proton: pairing off read from the writing moved nothing the first
+        // time and the proton the second.
+        &["CCCC[N+]1=CNCC1.COS(=O)(=O)[O-]", "CCCC[NH+]1CCN=C1.COS(=O)(=O)[O-]"][..],
+    ] {
+        let first = normalized_smiles(writings[0], &rules).expect("normalizes");
+        for smiles in writings {
+            let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+            assert_eq!(normal, first, "{smiles}");
+            assert_eq!(normalized_smiles(&normal, &rules).expect("again"), normal, "{smiles}");
+            assert_eq!(
+                tautomer_key_from_smiles(&normal, &rules).unwrap(),
+                tautomer_key_from_smiles(smiles, &rules).unwrap(),
+                "{smiles}"
+            );
+        }
+    }
+    // A pairing the key does not recognise is not made: the proton of the
+    // ammonium stays put rather than moving onto a two-coordinate chlorine.
+    for smiles in ["[NH4+].[Cl-](Br)Br", "C[SH+](=O)C.[I-]"] {
+        let normal = normalized_smiles(smiles, &rules).expect("normalizes");
+        assert_eq!(
+            tautomer_key_from_smiles(&normal, &rules).unwrap(),
+            tautomer_key_from_smiles(smiles, &rules).unwrap(),
+            "{smiles}"
+        );
+    }
+}
+
+/// A lone carbonyl in an open conjugated chain has no proton to trade and its
+/// bond orders are the only ones the system has, so the enone keeps the
+/// geometry of its C=C. ChemRecon: 2-alkylidene cycloalkanones lost it.
+#[test]
+fn an_enone_keeps_its_geometry() {
+    let rules = TautomerRules::new();
+    let e = normalized_smiles("CCC/C=C1/CCCCC1=O", &rules).expect("normalizes");
+    let z = normalized_smiles("CCC/C=C1\\CCCCC1=O", &rules).expect("normalizes");
+    assert_ne!(e, z);
+    assert!(e.contains('/') || e.contains('\\'), "{e}");
 }

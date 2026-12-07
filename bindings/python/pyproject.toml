@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "oxidane"
-version = "0.4.1"
+version = "0.5.0"
 description = "Fast cheminformatics in Rust: canonical SMILES, tautomers, fingerprints, descriptors, SMARTS, common cores, isomer generation and SVG depiction"
 readme = { content-type = "text/markdown", text = """
 # Oxidane
@@ -103,17 +103,60 @@ requires-python = ">=3.9"
 license = "MIT AND Apache-2.0"
 license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Manuel Uhlir" }]
-keywords = ["chemistry", "cheminformatics", "smiles", "smarts", "tautomer", "molecule", "mcs", "isomers", "mass-spectrometry", "fingerprints", "ecfp", "morgan", "descriptors"]
+keywords = [
+    "chemistry",
+    "cheminformatics",
+    "smiles",
+    "smarts",
+    "canonical smiles",
+    "tautomer",
+    "parent compound",
+    "molecule",
+    "sdf",
+    "inchi",
+    "substructure search",
+    "mcs",
+    "maximum common substructure",
+    "isomers",
+    "mass-spectrometry",
+    "metabolomics",
+    "fingerprints",
+    "ecfp",
+    "morgan",
+    "descriptors",
+    "conformer generation",
+    "force field",
+    "molecular graphs",
+    "rust",
+]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
 
 [project.urls]
+Homepage = "https://github.com/um-univie/oxidane"
 Repository = "https://github.com/um-univie/oxidane"
+Documentation = "https://github.com/um-univie/oxidane/tree/main/bindings/python#readme"
+Cookbook = "https://github.com/um-univie/oxidane/blob/main/bindings/python/COOKBOOK.md"
+"Rust crate" = "https://docs.rs/oxidane"
 Issues = "https://github.com/um-univie/oxidane/issues"
 
 [project.scripts]

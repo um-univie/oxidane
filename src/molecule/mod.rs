@@ -13,6 +13,7 @@ pub mod featurize;
 pub mod fingerprint;
 pub mod forcefield;
 pub mod graph;
+pub mod lewis;
 pub mod mass_spec;
 pub mod matching;
 pub mod minimize;

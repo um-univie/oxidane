@@ -124,6 +124,10 @@ pub(super) struct StereoCenter {
     /// Three neighbours and a lone pair: the centre itself stands in for
     /// the lone pair as `n1`, see [`collect_tetrahedral_centers`].
     pub pyramidal: bool,
+    /// The centre is in a three-membered ring, whose 60 degree angle can
+    /// put it outside the tetrahedron of its neighbours in its true
+    /// geometry; see [`count_mismatches`].
+    pub in_three_ring: bool,
 }
 
 /// Volume at which the chirality penalty saturates, in cubic Angstroms.
@@ -175,6 +179,11 @@ fn collect_tetrahedral_centers<T: MoleculeCore>(mol: &T) -> Vec<StereoCenter> {
             [_, b, c] => (centre, b, c, true),
             _ => continue,
         };
+        let bonded = |a: usize, b: usize| mol.atom_bonds()[a].iter().any(|bond| bond.target() == b);
+        let in_three_ring = neighbors
+            .iter()
+            .enumerate()
+            .any(|(k, &a)| neighbors[k + 1..].iter().any(|&b| bonded(a, b)));
         centers.push(StereoCenter {
             centre,
             n0: neighbors[0],
@@ -183,6 +192,7 @@ fn collect_tetrahedral_centers<T: MoleculeCore>(mol: &T) -> Vec<StereoCenter> {
             n3,
             target_sign,
             pyramidal,
+            in_three_ring,
         });
     }
     centers
@@ -206,12 +216,22 @@ fn signed_volume(positions: &[Vector3D], c: &StereoCenter) -> (f64, Vector3D, Ve
 /// keep their handedness while, read from the centre as everyone else reads
 /// it, the configuration has inverted. One fast trial in three did that on
 /// norcamphor, at ten times the energy of the right answer.
+///
+/// The test assumes the true geometry has the centre inside, which a
+/// three-membered ring takes away: at the fusion of a cyclopropane with a
+/// four-membered ring, as in housane, the 60 and 90 degree angles leave the
+/// bridgehead outside its neighbours' tetrahedron at the minimum, in this
+/// crate's relaxed MMFF94 geometry of untagged housane as in RDKit's
+/// embedding of the tagged one, and every tagged housane was refused. Such a
+/// centre is held to the volume's sign alone; RDKit does not hold it to
+/// more.
 fn count_mismatches(positions: &[Vector3D], centers: &[StereoCenter]) -> usize {
     centers
         .iter()
         .filter(|c| {
             let (v, ..) = signed_volume(positions, c);
-            v * c.target_sign <= 0.0 || (!c.pyramidal && !centre_is_inside(positions, c, v))
+            v * c.target_sign <= 0.0
+                || (!c.pyramidal && !c.in_three_ring && !centre_is_inside(positions, c, v))
         })
         .count()
 }

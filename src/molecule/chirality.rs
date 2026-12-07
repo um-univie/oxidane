@@ -332,9 +332,17 @@ pub trait MoleculeChirality: MoleculeCore {
                     }
                 }
             }
+            // Only the bond back to this atom. Restoring every marked bond of
+            // the neighbour gave its other marked bond this pair's order on
+            // one side only: in `[H]\C/[b-]1:[C]=C:C/1=S` the boron's ring
+            // closure came out aromatic from one end and single from the
+            // other, and the two ends of one bond disagreed.
             if let Some(bonds) = self.get_atom_bonds_mut(neighbor) {
                 for bond in bonds {
-                    if bond.bond_order() == BondOrder::Up || bond.bond_order() == BondOrder::Down {
+                    if bond.target() == atom_idx
+                        && (bond.bond_order() == BondOrder::Up
+                            || bond.bond_order() == BondOrder::Down)
+                    {
                         bond.bond_order = order;
                     }
                 }
@@ -447,6 +455,26 @@ pub fn tetrahedral_tag_for_order(stored: u8, reference: &[usize], target: &[usiz
     }
 }
 
+/// Whether a tag written against a three-coordinate centre's listed
+/// neighbours changes parity when its lone pair moves from where SMILES puts
+/// it to where the crate keeps it.
+///
+/// Neither Daylight nor OpenSMILES says where the lone pair of a centre such
+/// as `[S@](=O)`, `[P@@H]` or three-bonded `[B@-]` stands in the neighbour
+/// order. It is read in the slot an implicit hydrogen takes: right after the
+/// from-atom, or first for an atom that starts the string; a bracket hydrogen
+/// of the same atom follows it. That is the one rule the specifications have,
+/// applied to the other unwritten ligand. It makes `[N@@](A)(B)C` the same
+/// shape as `[C@@H](A)(B)C`, and `C[P@@H]C` the same as `C[P@@]([H])C`, which
+/// a hydrogen read before the lone pair would not. The crate keeps the lone
+/// pair last, which is an even permutation of that slot when there is a
+/// from-atom, so only a centre written first changes: there RDKit's reading
+/// of `[P@@H]` and three-bonded `[B@-]` and Open Babel's of `[S@](=O)` agree
+/// with this rule, and the crate's earlier reading agreed with neither.
+pub(crate) fn lone_pair_written_inverts(listed: usize, has_from: bool) -> bool {
+    listed == 3 && !has_from
+}
+
 /// SMILES compatibility convention for a saturated three-coordinate centre
 /// with one written ring closure and no folded H. RDKit applies an extra parity
 /// inversion here in both its parser and writer (`chiralAtomNeedsTagInversion`,
@@ -465,7 +493,11 @@ pub(crate) fn tetrahedral_ring_closure_inverts<M: MoleculeCore + ?Sized>(
             !mol.hydrogen_folds_into_neighbour(bond.target())
                 && matches!(
                     bond.bond_order(),
-                    BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate
+                    BondOrder::Single
+                        | BondOrder::Up
+                        | BondOrder::Down
+                        | BondOrder::Coordinate
+                        | BondOrder::CoordinateIn
                 )
         })
 }
@@ -1261,11 +1293,11 @@ impl ChiralClassifier for Molecule3D {
 
         let neighbor_positions: Vec<(Vector3D, usize)> = neighbors
             .iter()
-            .map(|&neighbor| {
-                (
-                    self.get_atom_position(neighbor.target()).unwrap(),
+            .filter_map(|&neighbor| {
+                Some((
+                    self.get_atom_position(neighbor.target())?,
                     neighbor.target(),
-                )
+                ))
             })
             .collect();
 
@@ -1277,6 +1309,14 @@ impl ChiralClassifier for Molecule3D {
             .iter()
             .map(|&(pos, index)| (pos - central_position, index))
             .collect();
+
+        // Six neighbours are an octahedron only when they form three opposite
+        // pairs. A distorted or degenerate set -- coordinates read from a
+        // damaged file, two ligands on one spot -- has fewer, and reading a
+        // viewing axis off the first pair of none indexed an empty list.
+        if self.find_opposite_pairs(&vectors).len() != 3 {
+            return ChiralClass::None;
+        }
 
         let ((shape, winding), viewing_axis) = self.identify_octahedral_configuration(&vectors);
         let oh_number = self.assign_oh_number(shape, &viewing_axis, winding);

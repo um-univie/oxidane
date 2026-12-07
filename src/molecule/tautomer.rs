@@ -319,6 +319,7 @@ impl TautomerRules {
     }
 }
 
+
 /// The connected component of every atom, numbered by its lowest atom.
 fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
     let atom_count = molecule.atomic_numbers().len();
@@ -794,6 +795,12 @@ fn with_hub_charges_written_back<M: Molecule + Clone + ToSMILES>(
     let mut changed = false;
     for (centre, chalcogen) in pairs {
         let charge = copy.get_atom_charge(centre) + 1;
+        // A hub cation of charge one at most: the valence table now gives
+        // `[P+2]` the valences of silicon, and a second onium written back
+        // made one that the next normalization read differently.
+        if charge > 1 {
+            continue;
+        }
         let (Some(bonds), Some(used)) = (copy.get_atom_bonds(centre), used_valence(&copy, centre))
         else {
             continue;
@@ -1171,11 +1178,6 @@ fn perceive_for<M: Molecule + ?Sized>(
         .map(|(&class, _)| class)
         .collect();
     if for_a_structure && rules.ionizable() {
-        let component = sigma_components(molecule);
-        let mut groups_in: FxHashMap<usize, usize> = FxHashMap::default();
-        for &class in &classes {
-            *groups_in.entry(component[class]).or_default() += 1;
-        }
         // A lone site on a hub is the hub's own charge separation, as the
         // `[O-]` of a phosphinine's `[P+]`, and no proton site. Read from the
         // hub rather than from where the charge is written: asking whether a
@@ -1188,10 +1190,31 @@ fn perceive_for<M: Molecule + ?Sized>(
                 .get_atom_bonds(atom)
                 .is_some_and(|bonds| bonds.iter().any(|bond| is_hub(molecule, bond.target())))
         };
+        // A lone site is a group when its molecule has another group to trade
+        // a proton with, or when its conjugated system holds an aromatic atom.
+        // The second has no proton to trade, but the key erases the bond orders
+        // of an aromatic system all the same, and a structure that kept them
+        // was not one per key: 2-hydroxyaluminabenzene written with its `Al=C`
+        // on either side keyed alike and normalized to its two writings. In an
+        // open chain the bond orders are the only ones the system has, and an
+        // enone keeps the geometry of its C=C.
+        let component = sigma_components(molecule);
+        let mut groups_in: FxHashMap<usize, usize> = FxHashMap::default();
+        for &class in &classes {
+            *groups_in.entry(component[class]).or_default() += 1;
+        }
+        let mut aromatic_system: FxHashMap<usize, bool> = FxHashMap::default();
+        for atom in 0..atom_count {
+            if capable[atom] && molecule.is_atom_aromatic(atom) {
+                aromatic_system.insert(union_find.find(atom), true);
+            }
+        }
         classes.retain(|class| {
             let endpoints = &endpoints_of[class];
             endpoints.len() >= 2
-                || (groups_in[&component[*class]] >= 2 && !held_by_a_centre(endpoints[0]))
+                || (!held_by_a_centre(endpoints[0])
+                    && (groups_in[&component[*class]] >= 2
+                        || aromatic_system.get(class).copied().unwrap_or(false)))
         });
     }
     classes.sort_unstable();
@@ -2109,7 +2132,11 @@ fn used_valence<M: Molecule + ?Sized>(molecule: &M, atom: usize) -> Option<i64> 
     let mut bonded = 0i64;
     for bond in bonds {
         bonded += match bond.bond_order() {
-            BondOrder::Single | BondOrder::Up | BondOrder::Down | BondOrder::Coordinate => 1,
+            BondOrder::Single
+            | BondOrder::Up
+            | BondOrder::Down
+            | BondOrder::Coordinate
+            | BondOrder::CoordinateIn => 1,
             BondOrder::Double => 2,
             BondOrder::Triple => 3,
             BondOrder::Quadruple => 4,
@@ -2709,6 +2736,38 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     molecule: &M,
     rules: &TautomerRules,
 ) -> Result<M, NormalizationError> {
+    // The model has no rules for dative bonds: a molecule with one is left
+    // as it was given.
+    let dative = (0..molecule.atomic_numbers().len()).any(|atom| {
+        molecule
+            .get_atom_bonds(atom)
+            .is_some_and(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
+    });
+    if dative {
+        return Ok(canonizer.canonize(molecule));
+    }
+    let normalized = place_and_settle(canonizer, molecule, rules)?;
+    // The answer must be a structure the SMILES reader keeps as it is. The
+    // reader folds charge-separated bonds at hypervalent centres (`P=[NH+]C`
+    // is read as `[P+]NC`, an aromatic `[s+]` beside a `[c-]` as `S=C` once
+    // the ring is localized), and where the solver chose such a form the
+    // string it wrote read back as another tautomer, with another key. Such a
+    // molecule is left as it was given, which every writing of it reads to.
+    let written = normalized.to_smiles();
+    let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
+        read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written
+    });
+    if !stable {
+        return Ok(canonizer.canonize(molecule));
+    }
+    Ok(normalized)
+}
+
+fn place_and_settle<M: Molecule + Clone + ToSMILES>(
+    canonizer: &mut Canonizer,
+    molecule: &M,
+    rules: &TautomerRules,
+) -> Result<M, NormalizationError> {
     let rules = &rules.for_structures();
     // Asked before anything is built, because everything below assumes the
     // input is a feasible point of its own constraint system, and a structure
@@ -2780,10 +2839,19 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
     // choice made below can then be made by a rule that reads atom positions.
     let atom_count = skeleton.atomic_numbers().len();
     let mut tagged = skeleton;
+    // The caller's own classes, an atom map say, are put back afterwards on
+    // the atoms they came with; the slot holds the atoms' indices meanwhile.
+    let own_classes = tagged.atom_classes().clone();
     *tagged.atom_classes_mut() = Some((0..atom_count).collect());
     let mut canonical = canonize_skeleton(canonizer, &tagged, &groups);
     let origins = canonical.atom_classes().clone()?;
-    *canonical.atom_classes_mut() = None;
+    *canonical.atom_classes_mut() = own_classes.and_then(|own| {
+        let carried: Vec<usize> = origins
+            .iter()
+            .map(|&origin| own.get(origin).copied().unwrap_or(0))
+            .collect();
+        carried.iter().any(|&class| class > 0).then_some(carried)
+    });
 
     let mut position = vec![usize::MAX; atom_count];
     for (canonical_position, &original) in origins.iter().enumerate() {
@@ -5011,23 +5079,58 @@ pub fn normalized_smiles(
     smiles: &str,
     rules: &TautomerRules,
 ) -> Result<String, crate::io::SMILESParseError> {
-    with_canonizer(|canonizer| {
-        let mut components = MolecularGraph::from_smiles(smiles)?;
+    let join = |components: &[MolecularGraph]| {
+        let mut parts: Vec<String> = components.iter().map(|c| c.to_smiles()).collect();
+        parts.sort();
+        parts.join(".")
+    };
+    let (unpaired, paired) = with_canonizer(|canonizer| {
+        let components = MolecularGraph::from_smiles(smiles)?;
+        let mut normalize_each = |components: &[MolecularGraph]| -> Vec<MolecularGraph> {
+            components
+                .iter()
+                .map(|component| {
+                    normalize_with(canonizer, component, rules)
+                        .unwrap_or_else(|| canonizer.canonize(component))
+                })
+                .collect()
+        };
+        // Which protons of a salt pair off is decided on the normalized
+        // components, not on the writing. Read off the writing, it depended on
+        // which atom of a delocalized cation the charge was drawn on:
+        // `[N+]1=CNCC1` carries its proton on the uncharged nitrogen, so
+        // nothing paired, normalization then moved the charge onto the
+        // protonated nitrogen, and normalizing the result paired it -- the
+        // normalized form was not a fixed point. The normalized components are
+        // one structure per tautomer class, so the pairing read off them is
+        // the same for every writing.
+        let components = normalize_each(&components);
+        let mut paired = None;
         if rules.whole_record && !rules.charge_reduced {
-            pair_off_salt_protons(&mut components);
+            let mut moved = components.clone();
+            pair_off_salt_protons(&mut moved);
+            paired = Some(join(&normalize_each(&moved)));
         }
-        let mut normalized: Vec<String> = components
-            .iter()
-            .map(
-                |component| match normalize_with(canonizer, component, rules) {
-                    Some(molecule) => molecule.to_smiles(),
-                    None => canonizer.canonize(component).to_smiles(),
-                },
-            )
-            .collect();
-        normalized.sort();
-        Ok(normalized.join("."))
-    })
+        Ok::<_, crate::io::SMILESParseError>((join(&components), paired))
+    })?;
+    // A pairing is kept only where the key agrees that it moved a proton
+    // within the compound: the key is what defines the class, and a
+    // normalization that leaves it is no representative of it. The salt
+    // rule's notion of a cation and an anion is a heuristic -- it took the
+    // proton of `[NH4+]` onto the two-coordinate chlorine of `[Cl-](Br)Br` --
+    // and this holds it to the key's. Both sides of the comparison are
+    // read off normalized components and keys, so the choice does not depend
+    // on the writing.
+    match paired {
+        Some(paired)
+            if paired != unpaired
+                && tautomer_key_from_smiles(&paired, rules)?
+                    == tautomer_key_from_smiles(smiles, rules)? =>
+        {
+            Ok(paired)
+        }
+        _ => Ok(unpaired),
+    }
 }
 
 /// Moves each proton of a salt from the cation that holds it to an anion in
@@ -5119,3 +5222,4 @@ fn pair_off_salt_protons(components: &mut [MolecularGraph]) {
         components[component].remove_atom(hydrogen);
     }
 }
+

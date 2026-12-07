@@ -144,6 +144,14 @@ fn chiral_matches(
             } else {
                 q
             };
+            let q = if crate::molecule::chirality::lone_pair_written_inverts(
+                written.len(),
+                pattern.incoming.get(atom).copied().flatten().is_some(),
+            ) {
+                3 - q
+            } else {
+                q
+            };
             tetrahedral_tag_for_order(q, &written, &sorted) == t
         }
         (ChiralClass::AL(q), ChiralClass::AL(t)) if (1..=2).contains(&q) => {
@@ -225,6 +233,8 @@ pub(super) fn reverse_bond(expr: Bond) -> Bond {
         Bond::DirectionalDown => Bond::DirectionalUp,
         Bond::DirectionalUpOrUnspec => Bond::DirectionalDownOrUnspec,
         Bond::DirectionalDownOrUnspec => Bond::DirectionalUpOrUnspec,
+        Bond::Coordinate => Bond::CoordinateIn,
+        Bond::CoordinateIn => Bond::Coordinate,
         Bond::Not(inner) => Bond::Not(Box::new(reverse_bond(*inner))),
         Bond::Logical { operator, operands } => Bond::Logical {
             operator,

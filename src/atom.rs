@@ -380,7 +380,11 @@ impl Atom {
                 BondOrder::Triple => 6,
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
-                BondOrder::Coordinate => 2,
+                // A dative bond counts toward the acceptor's valence only, as
+                // RDKit has it: `[n]->[Ag+]` stays a pyridine, and the boron
+                // of `C[NH2]->[BH3]` is four bonds into its valence.
+                BondOrder::Coordinate => 0,
+                BondOrder::CoordinateIn => 2,
             })
             .sum::<i8>()
             / 2
@@ -397,7 +401,11 @@ impl Atom {
                 BondOrder::Triple => 6,
                 BondOrder::Quadruple => 8,
                 BondOrder::Aromatic => 3,
-                BondOrder::Coordinate => 2,
+                // A dative bond counts toward the acceptor's valence only, as
+                // RDKit has it: `[n]->[Ag+]` stays a pyridine, and the boron
+                // of `C[NH2]->[BH3]` is four bonds into its valence.
+                BondOrder::Coordinate => 0,
+                BondOrder::CoordinateIn => 2,
             })
             .sum::<i8>()
             / 2

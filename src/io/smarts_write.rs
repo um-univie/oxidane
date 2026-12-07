@@ -172,13 +172,8 @@ impl MolecularGraph {
                     BondOrder::Triple => "#",
                     BondOrder::Aromatic => ":",
                     BondOrder::Quadruple => "$",
-                    BondOrder::Coordinate => {
-                        if atom < other {
-                            "->"
-                        } else {
-                            "<-"
-                        }
-                    }
+                    BondOrder::Coordinate => "->",
+                    BondOrder::CoordinateIn => "<-",
                     order => return Err(SmartsWriteError::BondOrder(order)),
                 };
                 if let Some(&up) = directions.get(&(atom.min(other), atom.max(other))) {

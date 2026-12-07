@@ -1,8 +1,8 @@
 //! Deterministic, dependency-free SVG depiction with skeletal atom labels.
 //!
 //! Ordinary terminal hydrogens are folded into labels; hydrogens on tetrahedral
-//! stereocenters stay visible for unambiguous wedges. Coordination bonds are
-//! dashed because the graph does not store donor direction. Coordinates use
+//! stereocenters stay visible for unambiguous wedges. Dative bonds are drawn
+//! dashed, whichever way they point. Coordinates use
 //! unit bond lengths and retain atom indexing; hidden hydrogens share their
 //! parent's position. Tetrahedral tags become solid/hashed wedges, and stored
 //! cis/trans tags constrain alkene geometry. Extended stereo classes (allene,
@@ -691,7 +691,7 @@ fn render_highlighted<M: Molecule>(
                     &mut svg,
                     (a.0 - uy * gap * off, a.1 + ux * gap * off),
                     (c.0 - uy * gap * off, c.1 + ux * gap * off),
-                    if b.bond_order() == BondOrder::Coordinate {
+                    if b.bond_order().is_dative() {
                         " stroke-dasharray=\"3 3\""
                     } else {
                         ""

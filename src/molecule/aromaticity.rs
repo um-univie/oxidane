@@ -5,7 +5,6 @@ use crate::{
     molecule::base::MoleculeCore, molecule::bond::BondOrder, molecule::chirality::ChiralClass,
     molecule::graph::MoleculeGraph, molecule::utils::order_tuple,
 };
-use std::cell::Cell;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AromaticityType {
@@ -268,36 +267,6 @@ impl std::fmt::Display for KekulizationError {
 
 impl std::error::Error for KekulizationError {}
 
-thread_local! {
-    /// How many more atoms the long-path search may look at before it gives up
-    /// on the molecule it is working on.
-    ///
-    /// The search asks whether a bond lies on *some* aromatic cycle, and it
-    /// asks by walking simple paths out of it -- so its cost is the number of
-    /// simple paths, which in a fused ring system grows exponentially with the
-    /// length it allows, and the length it allows is the atom count. A
-    /// drug-like molecule never notices; a 200-atom macrocycle of fused
-    /// thiophenes (PubChem has several, CID 122232324 among them) does not
-    /// finish in a day. Bounding the walk bounds perception, and the bound is
-    /// spent per molecule rather than per bond so that a molecule cannot pay it
-    /// many times over.
-    static LONG_PATH_STEPS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The atoms one molecule's long-path search may look at before it gives up.
-///
-/// The number has to be set against what the corpus spends, because a
-/// search that stops early is a search whose answer depends on the order the
-/// atoms were written in -- and an aromaticity that depends on the writing is a
-/// canonical form that does too. PubChem's heaviest search that finishes is a
-/// fullerene-fused polycyclic at 1,077,445,319 steps; eight compounds sat
-/// between 3.1 and 10.8 hundred million, and every one of them changed its
-/// tautomer key when the budget was 20 million. So the bound is twice the
-/// worst, and its main job is the case with no finish at all: a
-/// 270-atom macrocycle of fused thiophenes (CID 122232324) whose paths do not
-/// run out in a day, and which now takes 67 seconds and an answer.
-const LONG_PATH_BUDGET: u64 = 2_000_000_000;
-
 /// How far the aromatic path search may walk from the bond it is asking about.
 ///
 /// The bound has to be a constant rather than a budget: a search that stops
@@ -306,7 +275,8 @@ const LONG_PATH_BUDGET: u64 = 2_000_000_000;
 /// too. A constant depth stops in the same place for every writing of the
 /// molecule.
 ///
-/// The cost is then `roots * branching^depth` rather than exponential in the
+/// The cost is then at most `bonds * branching^depth`, cut far below that by
+/// the pruning in [`CycleSearch`], rather than exponential in the
 /// atom count, and what it buys is paid for in cycles longer than the depth,
 /// which are never perceived as cycles. Open Babel, which this search is a port
 /// of, uses 14 (`OBAromaticTyperMolState::CheckAromaticity`); RDKit's
@@ -332,15 +302,6 @@ const LONG_PATH_BUDGET: u64 = 2_000_000_000;
 /// 2,000,000,000 -- so with a constant depth the budget is never reached,
 /// and perception does not depend on the atom numbering.
 const AROMATIC_PATH_DEPTH: usize = 24;
-
-/// Spends one step of the long-path budget, and says whether there was one.
-fn spend_a_long_path_step() -> bool {
-    LONG_PATH_STEPS.with(|steps| {
-        let left = steps.get();
-        steps.set(left.saturating_sub(1));
-        left > 0
-    })
-}
 
 pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
     /// Detects and marks aromatic systems in a molecule according to a specified aromaticity model.
@@ -401,6 +362,31 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         path_length_limit: Option<usize>,
         strict_flag: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // A dative bond is a lone pair lent to a metal, not one of the donor's
+        // σ bonds, and the electron counts below read an atom's σ bonds as the
+        // length of its bond list. Perceiving with the dative bonds set aside
+        // keeps `c1cc[n](->[Ag+])cc1` a pyridine. They go back where they were:
+        // the order of a bond list is what a stereo tag is read against.
+        if self
+            .atom_bonds()
+            .iter()
+            .any(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
+        {
+            let mut set_aside = Vec::new();
+            for (atom, bonds) in self.atom_bonds_mut().iter_mut().enumerate() {
+                for position in (0..bonds.len()).rev() {
+                    if bonds.as_slice()[position].bond_order().is_dative() {
+                        set_aside.push((atom, position, bonds.remove(position)));
+                    }
+                }
+            }
+            let result =
+                self.aromatize_with(scratch, aromaticity_model, path_length_limit, strict_flag);
+            for (atom, position, bond) in set_aside.into_iter().rev() {
+                self.atom_bonds_mut()[atom].insert(position, bond);
+            }
+            return result;
+        }
         let num_atoms = self.len();
 
         let AromaticityScratch {
@@ -776,9 +762,28 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         bonds_in_ring: &BondSet,
     ) -> AromaticityFlag {
         let atomic_number = self.get_atomic_number(atom_index);
+        // An atom bonded past every valence its element has -- which the
+        // lenient reader accepts -- has no π electrons to count. Counting it
+        // made a ring with a five-bonded carbon aromatic when perceived from
+        // one writing and not from another, so perception was not idempotent.
+        let bonded = self.actual_valency(atom_index);
+        if crate::molecule::base::saturating_valency(
+            atomic_number,
+            self.get_atom_charge(atom_index),
+            bonded,
+        )
+        .is_none()
+        {
+            return Self::lookup_model(0, aromaticity_model);
+        }
+        // Heavier members of a group count their π electrons as the lightest
+        // member with a handler does: the count depends on the valence shell,
+        // the charge and the bonds, which a group shares. Leaving them out
+        // made an aluminabenzene keep whichever Kekule form it was written in,
+        // so two writings canonized to two strings.
         let index = match atomic_number {
-            5 =>
-            // Boron
+            5 | 13 | 31 | 49 =>
+            // Boron, aluminium, gallium, indium
             {
                 self.handle_boron_aromaticity(atom_index)
             }
@@ -786,8 +791,8 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             // silabenzene is aromatic. Leaving it out made `[si]` rings
             // localize, and the Kekule form the reader happened to pick for
             // a fused system leaked into the canonical form.
-            6 | 14 =>
-            // Carbon
+            6 | 14 | 32 | 50 =>
+            // Carbon, silicon, germanium, tin
             {
                 self.handle_carbon_aromaticity(atom_index, bonds_in_ring)
             }
@@ -811,8 +816,8 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             {
                 self.handle_sulfur_aromaticity(atom_index, bonds_in_ring)
             }
-            33 =>
-            // Arsenic
+            33 | 51 | 83 =>
+            // Arsenic, antimony, bismuth
             {
                 self.handle_arsenic_aromaticity(atom_index)
             }
@@ -822,7 +827,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 self.handle_selenium_aromaticity(atom_index, bonds_in_ring)
             }
             // Tellurium
-            52 => self.handle_tellurium_aromaticity(atom_index),
+            52 | 84 => self.handle_tellurium_aromaticity(atom_index),
             _ => 0,
         };
         Self::lookup_model(index as usize, aromaticity_model)
@@ -1670,88 +1675,6 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         }
     }
 
-    fn check_short_aromatic_path(
-        &self,
-        atom1_index: usize,
-        atom2_index: usize,
-        last_bond: (usize, usize),
-        aromatic_types: &mut [AromaticityFlag],
-        visited: &mut [u8],
-        bonds_in_rings: &BondSet,
-        aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut BondSet,
-        electron_count: usize,
-        saw_a_pi_bond: bool,
-        remaining_path_len: usize,
-    ) -> bool {
-        if atom1_index == atom2_index {
-            // Hückel's count is necessary and not sufficient: a ring where
-            // every atom brings a lone pair and none brings half of a π bond
-            // has no π system to delocalize, and no Kekulé structure either.
-            // `O1S[Te+]1` is three such atoms and six electrons, which passes
-            // `4n + 2` and is not aromatic by any account -- RDKit reads it as
-            // three single bonds. Perceiving it aromatic made the writer emit
-            // `[te]1s[o+]1`, which this crate's own reader then refused for
-            // want of a Kekulé structure, so a molecule came out unreadable.
-            return electron_count & 3 == 2 && saw_a_pi_bond;
-        }
-
-        if remaining_path_len == 0
-            || visited[atom2_index] == 3
-            || aromatic_types[atom2_index] == AromaticityFlag::NotAromatic
-        {
-            return false;
-        }
-
-        let previous_visit_state = visited[atom2_index];
-        visited[atom2_index] = 3;
-
-        let current_atom_electrons = aromatic_types[atom2_index] as usize;
-
-        let Some(bonds) = self.get_atom_bonds(atom2_index) else {
-            visited[atom2_index] = previous_visit_state;
-            return false;
-        };
-
-        let mut found_aromatic_path = false;
-
-        for &neighbor_bond in bonds {
-            let neighbor_index = neighbor_bond.target();
-            let atom_order = order_tuple(atom2_index, neighbor_index);
-            let bond_in_ring = bonds_in_rings.contains(&atom_order);
-            if last_bond == atom_order || !bond_in_ring {
-                continue;
-            }
-
-            if self.check_short_aromatic_path(
-                atom1_index,
-                neighbor_index,
-                atom_order,
-                aromatic_types,
-                visited,
-                bonds_in_rings,
-                aromatic_atoms,
-                aromatic_bonds,
-                current_atom_electrons + electron_count,
-                saw_a_pi_bond
-                    || aromatic_types[atom2_index]
-                        == AromaticityFlag::PotentiallyAromaticOneElectron,
-                remaining_path_len - 1,
-            ) {
-                let atom_order = order_tuple(atom2_index, neighbor_index);
-                aromatic_bonds.insert(atom_order);
-                found_aromatic_path = true;
-            }
-        }
-
-        visited[atom2_index] = previous_visit_state;
-
-        if found_aromatic_path {
-            aromatic_atoms[atom2_index] = true;
-        }
-        found_aromatic_path
-    }
-
     /// Marks the aromatic atoms and bonds, by whichever search the model asks
     /// for.
     ///
@@ -1793,6 +1716,27 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         }
     }
 
+    /// Marks every ring bond that lies on an aromatic cycle: a simple cycle of
+    /// at most `max_path_length` potentially aromatic atoms whose π electrons
+    /// sum to 4n + 2 and that carries at least one π bond.
+    ///
+    /// The answer is a property of the graph, not of the order its atoms are
+    /// stored in. The search this replaces started only from "seed" atoms --
+    /// the targets of back edges in a depth-first walk -- and then from atoms
+    /// next to rings already found, under a global step budget, so a cycle
+    /// through none of the seeds could be missed in one numbering and found in
+    /// another: a conjugated cage whose 4n + 2 envelope of a four- and a
+    /// nine-membered ring came out aromatic for 193 of 200 renumberings.
+    ///
+    /// Each ring bond not yet marked is asked directly whether such a cycle
+    /// runs through it, with the limit raised in steps so that the common
+    /// six-membered answers come first, and a cycle found marks all of its
+    /// bonds. A bond is marked exactly when a cycle exists, whichever bond is
+    /// asked first. Two prunings keep the exact search cheap: the remaining
+    /// length must reach back to the start, and a table of the electron sums
+    /// that walks (a superset of simple paths) can still add on the way back
+    /// must contain one that completes 4n + 2.
+    #[allow(clippy::too_many_arguments)]
     fn find_aromatic_cycles(
         &self,
         _atoms_in_rings: &BitSet,
@@ -1801,369 +1745,75 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         aromaticity_flags: &mut [AromaticityFlag],
         aromatic_atoms: &mut [bool],
         aromatic_bonds: &mut BondSet,
-        visited: &mut Vec<u8>,
+        _visited: &mut Vec<u8>,
     ) {
-        visited.clear();
-        visited.resize(self.len(), 0);
-        LONG_PATH_STEPS.with(|steps| steps.set(LONG_PATH_BUDGET));
-
-        for atom_index in 0..self.len() {
-            if visited[atom_index] == 0 {
-                self.find_aromatic_seed_atoms(
-                    atom_index,
-                    None,
-                    aromaticity_flags,
-                    bonds_in_rings,
-                    visited,
-                )
-            }
-        }
-
-        // Find 5 membered rings
-        for atom_index in 0..self.len() {
-            if visited[atom_index] != 2 {
+        let n = self.len();
+        let candidate = |a: usize| aromaticity_flags[a] != AromaticityFlag::NotAromatic;
+        let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut edges: Vec<(usize, usize)> = Vec::new();
+        for a in 0..n {
+            if !candidate(a) {
                 continue;
             }
-            let electron_count = aromaticity_flags[atom_index] as usize;
-
-            let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-            for bond in bonds {
-                let neighbor_index = bond.target();
-                let atom_order = order_tuple(atom_index, neighbor_index);
-                let bond_in_ring = bonds_in_rings.contains(&atom_order);
-
-                if !bond_in_ring {
+            for bond in self.get_atom_bonds(a).unwrap_or_default() {
+                let b = bond.target();
+                if b == a || !candidate(b) || !bonds_in_rings.contains(&order_tuple(a, b)) {
                     continue;
                 }
-
-                if self.check_short_aromatic_path(
-                    atom_index,
-                    neighbor_index,
-                    atom_order,
-                    aromaticity_flags,
-                    visited,
-                    bonds_in_rings,
-                    aromatic_atoms,
-                    aromatic_bonds,
-                    electron_count,
-                    aromaticity_flags[atom_index]
-                        == AromaticityFlag::PotentiallyAromaticOneElectron,
-                    5,
-                ) {
-                    aromatic_bonds.insert((atom_index, neighbor_index));
-                    aromatic_atoms[atom_index] = true;
-                }
-            }
-        }
-
-        // No `#[cfg(debug_assertions)]` above this line. Three of them used to
-        // sit here, left behind when the debug `println!`s they belonged to were
-        // commented out -- and an attribute does not care about the blank line
-        // between: it attaches to the next statement, which is this whole block.
-        // Release builds turn debug assertions off, so the long-path search,
-        // `identify_extra_aromatic_seed_atoms`, and the step budget above were
-        // compiled out of every release build the crate has ever shipped.
-        if max_path_length > 10 {
-            loop {
-                if !self.identify_extra_aromatic_seed_atoms(
-                    aromaticity_flags,
-                    visited,
-                    aromatic_atoms,
-                    aromatic_bonds,
-                    bonds_in_rings,
-                ) {
-                    break;
-                }
-
-                let mut new_aromatic = false;
-
-                for atom_index in 0..self.len() {
-                    // If additional root atom
-                    if visited[atom_index] == 3 {
-                        let Some(bonds) = self.get_atom_bonds(atom_index) else {
-                            continue;
-                        };
-
-                        for bond in bonds {
-                            let neighbor_index = bond.target();
-
-                            let atom_order = order_tuple(atom_index, neighbor_index);
-                            let is_bond_in_ring = bonds_in_rings.contains(&atom_order);
-                            let electron_count = aromaticity_flags[atom_index] as usize;
-                            //println!("Electrons for atom: {} {}", electron_count, atom_index);
-
-                            if is_bond_in_ring && !aromatic_bonds.contains(&atom_order) {
-                                new_aromatic = self.check_long_aromatic_path(
-                                    atom_index,
-                                    neighbor_index,
-                                    atom_order,
-                                    aromaticity_flags,
-                                    visited,
-                                    aromatic_atoms,
-                                    aromatic_bonds,
-                                    bonds_in_rings,
-                                    electron_count,
-                                    aromaticity_flags[atom_index]
-                                        == AromaticityFlag::PotentiallyAromaticOneElectron,
-                                    9,
-                                );
-
-                                if new_aromatic {
-                                    aromatic_bonds.insert(atom_order);
-                                }
-                            }
-                        }
-                        if new_aromatic {
-                            aromatic_atoms[atom_index] = true
-                        }
-                        visited[atom_index] = 2;
+                if !adjacency[a].contains(&b) {
+                    adjacency[a].push(b);
+                    if a < b {
+                        edges.push((a, b));
                     }
                 }
-
-                if !new_aromatic {
-                    break;
-                }
             }
         }
-
-        if max_path_length > 6 {
-            loop {
-                if !self.identify_extra_aromatic_seed_atoms(
-                    aromaticity_flags,
-                    visited,
-                    aromatic_atoms,
-                    aromatic_bonds,
-                    bonds_in_rings,
-                ) {
-                    break;
-                }
-
-                let mut new_aromatic = false;
-                for atom_index in 0..self.len() {
-                    // If additional root atom
-                    if visited[atom_index] == 3 {
-                        let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-
-                        for bond in bonds {
-                            let neighbor_index = bond.target();
-                            let atom_order = order_tuple(atom_index, neighbor_index);
-
-                            let is_bond_in_ring = bonds_in_rings.contains(&atom_order);
-                            let electron_count = aromaticity_flags[atom_index] as usize;
-                            let is_not_already_aromatic = !aromatic_bonds.contains(&atom_order);
-
-                            if is_bond_in_ring && is_not_already_aromatic {
-                                new_aromatic = self.check_long_aromatic_path(
-                                    atom_index,
-                                    neighbor_index,
-                                    atom_order,
-                                    aromaticity_flags,
-                                    visited,
-                                    aromatic_atoms,
-                                    aromatic_bonds,
-                                    bonds_in_rings,
-                                    electron_count,
-                                    aromaticity_flags[atom_index]
-                                        == AromaticityFlag::PotentiallyAromaticOneElectron,
-                                    max_path_length - 1,
-                                );
-
-                                if new_aromatic {
-                                    aromatic_bonds.insert(atom_order);
-                                }
-                            }
-                        }
-                        if new_aromatic {
-                            aromatic_atoms[atom_index] = true
-                        }
-                        visited[atom_index] = 2;
-                    }
-                }
-
-                if !new_aromatic {
-                    break;
-                }
-            }
+        if edges.is_empty() {
+            return;
         }
+        let weight: Vec<usize> = (0..n)
+            .map(|a| if candidate(a) { aromaticity_flags[a] as usize } else { 0 })
+            .collect();
+        let pi: Vec<bool> = (0..n)
+            .map(|a| aromaticity_flags[a] == AromaticityFlag::PotentiallyAromaticOneElectron)
+            .collect();
+        let limit_max = max_path_length.max(3);
+        let mut limits: Vec<usize> = [6usize, 10, 14, 18, limit_max]
+            .into_iter()
+            .filter(|&l| l <= limit_max)
+            .collect();
+        limits.dedup();
 
-        if std::env::var_os("OXIDANE_BUDGET_TRACE").is_some() {
-            let left = LONG_PATH_STEPS.with(|steps| steps.get());
-            eprintln!(
-                "BUDGET used {} of {LONG_PATH_BUDGET}{}",
-                LONG_PATH_BUDGET - left,
-                if left == 0 { " (EXHAUSTED)" } else { "" }
-            );
-        }
-    }
-
-    fn check_long_aromatic_path(
-        &self,
-        start_atom_index: usize,
-        current_atom_index: usize,
-        previous_bond: (usize, usize),
-        aromaticity_flags: &mut [AromaticityFlag],
-        visited: &mut [u8],
-        aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut BondSet,
-        bonds_in_rings: &BondSet,
-        electron_count: usize,
-        saw_a_pi_bond: bool,
-        remaining_path_len: usize,
-    ) -> bool {
-        if start_atom_index == current_atom_index {
-            // See `check_short_aromatic_path`: the count alone would call a
-            // ring of lone pairs aromatic.
-            return electron_count & 3 == 2 && saw_a_pi_bond;
-        }
-
-        if !spend_a_long_path_step() {
-            return false;
-        }
-
-        if remaining_path_len == 0
-            || aromaticity_flags[current_atom_index] == AromaticityFlag::NotAromatic
-            || visited[current_atom_index] == 4
-        {
-            return false;
-        }
-
-        let previous_visit_state = visited[current_atom_index];
-        visited[current_atom_index] = 4; // Temporary mark
-
-        let new_electron_count = electron_count + aromaticity_flags[current_atom_index] as usize;
-        let saw_a_pi_bond = saw_a_pi_bond
-            || aromaticity_flags[current_atom_index]
-                == AromaticityFlag::PotentiallyAromaticOneElectron;
-
-        let Some(bonds) = self.get_atom_bonds(current_atom_index) else {
-            visited[current_atom_index] = previous_visit_state;
-            return false;
+        let mut search = CycleSearch {
+            adjacency: &adjacency,
+            weight: &weight,
+            pi: &pi,
+            reach: vec![0u8; n * (limit_max + 1)],
+            distance: vec![usize::MAX; n],
+            on_path: vec![false; n],
+            path: Vec::with_capacity(limit_max + 1),
+            limit_max,
         };
-
-        for bond in bonds {
-            let neighbor_index = bond.target();
-            let order = order_tuple(current_atom_index, neighbor_index);
-            if order == previous_bond || !bonds_in_rings.contains(&order) {
+        for &(u, v) in &edges {
+            if aromatic_bonds.contains(&(u, v)) {
                 continue;
             }
-
-            if self.check_long_aromatic_path(
-                start_atom_index,
-                neighbor_index,
-                order,
-                aromaticity_flags,
-                visited,
-                aromatic_atoms,
-                aromatic_bonds,
-                bonds_in_rings,
-                new_electron_count,
-                saw_a_pi_bond,
-                remaining_path_len - 1,
-            ) {
-                aromatic_bonds.insert(order);
-                aromatic_atoms[current_atom_index] = true;
-
-                visited[current_atom_index] = previous_visit_state;
-                return true;
+            if !search.prepare(u, v) {
+                continue;
             }
-        }
-
-        visited[current_atom_index] = previous_visit_state; // Reset mark
-        false
-    }
-
-    fn identify_extra_aromatic_seed_atoms(
-        &self,
-        aromaticity_flags: &mut [AromaticityFlag],
-        visited: &mut [u8],
-        aromatic_atoms: &mut [bool],
-        aromatic_bonds: &mut BondSet,
-        bonds_in_rings: &BondSet,
-    ) -> bool {
-        let mut found_new = false;
-        for atom_index in 0..self.len() {
-            let bonds = self.get_atom_bonds(atom_index).unwrap_or_default();
-            for bond in bonds {
-                let neighbor_index = bond.target();
-                let atom_order = order_tuple(atom_index, neighbor_index);
-                let is_bond_in_ring = bonds_in_rings.contains(&atom_order);
-                let is_bond_aromatic = aromatic_bonds.contains(&atom_order);
-
-                if !is_bond_in_ring
-                    || is_bond_aromatic
-                    || aromaticity_flags[atom_index] == AromaticityFlag::NotAromatic
-                    || aromaticity_flags[neighbor_index] == AromaticityFlag::NotAromatic
-                    || visited[atom_index] == 3
-                    || visited[atom_index] == 3
-                {
+            for &limit in &limits {
+                if search.distance[v] + 1 > limit {
                     continue;
                 }
-
-                if aromatic_atoms[atom_index]
-                    || aromatic_atoms[neighbor_index]
-                    || visited[atom_index] == 2
-                    || visited[atom_index] == 2
-                {
-                    if aromatic_atoms[atom_index] {
-                        visited[atom_index] = 3;
-                        found_new = true;
-                    } else if aromatic_atoms[neighbor_index] {
-                        visited[neighbor_index] = 3;
-                        found_new = true;
-                    } else if visited[atom_index] == 2 {
-                        visited[atom_index] = 3;
-                        found_new = true;
-                    } else if visited[neighbor_index] == 2 {
-                        visited[neighbor_index] = 3;
-                        found_new = true;
+                if search.find(u, v, limit) {
+                    let cycle = &search.path;
+                    for (i, &a) in cycle.iter().enumerate() {
+                        let b = cycle[(i + 1) % cycle.len()];
+                        aromatic_bonds.insert(order_tuple(a, b));
+                        aromatic_atoms[a] = true;
                     }
+                    break;
                 }
-            }
-        }
-        found_new
-    }
-
-    fn find_aromatic_seed_atoms(
-        &self,
-        atom_index: usize,
-        previous_bond: Option<(usize, usize)>,
-        aromaticity_flags: &mut [AromaticityFlag],
-        bonds_in_rings: &BondSet,
-        visited: &mut [u8],
-    ) {
-        visited[atom_index] = 1;
-
-        for bond in self.get_atom_bonds(atom_index).unwrap_or_default() {
-            let neighbor_index = bond.target();
-            let atom_order = order_tuple(atom_index, neighbor_index);
-            let bond_in_ring = bonds_in_rings.contains(&atom_order);
-
-            if Some((atom_index, neighbor_index)) == previous_bond || !bond_in_ring {
-                continue;
-            }
-
-            let neighbor_atom_index = bond.target();
-
-            if visited[neighbor_atom_index] == 0 {
-                self.find_aromatic_seed_atoms(
-                    neighbor_index,
-                    Some(atom_order),
-                    aromaticity_flags,
-                    bonds_in_rings,
-                    visited,
-                );
-            } else if visited[neighbor_atom_index] == 1
-                && aromaticity_flags[atom_index] != AromaticityFlag::NotAromatic // Atom 1 is
-                                                                                 // potentially
-                                                                                 // aromatic
-                && aromaticity_flags[neighbor_atom_index] != AromaticityFlag::NotAromatic // Atom 2
-                                                                                          // is
-                                                                                          // potentially
-                                                                                          // aromatic
-                && visited[atom_index] != 2
-            // Not already a root atom
-            {
-                visited[neighbor_atom_index] = 2; // Mark neighbor as root
             }
         }
     }
@@ -2241,3 +1891,141 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
 }
 
 impl<M: MoleculeAromaticity + ?Sized> AromaticityInternals for M {}
+
+/// The exact cycle search behind [`find_aromatic_cycles`]: one simple cycle
+/// through a given bond, of at most a given number of atoms, whose weights sum
+/// to 4n + 2 and that contains a π atom.
+struct CycleSearch<'a> {
+    adjacency: &'a [Vec<usize>],
+    weight: &'a [usize],
+    pi: &'a [bool],
+    /// `reach[k * n + x]`: bit `m + 4 * p` is set when some walk from `x` to
+    /// the start, visiting at most `k` atoms before the start, adds weights
+    /// summing to `m` (mod 4) and passes a π atom exactly when `p` is 1.
+    reach: Vec<u8>,
+    distance: Vec<usize>,
+    on_path: Vec<bool>,
+    path: Vec<usize>,
+    limit_max: usize,
+}
+
+impl CycleSearch<'_> {
+    /// Distances to `u` without the bond `u`-`v`, and the walk table. `false`
+    /// when no cycle through the bond exists at all.
+    fn prepare(&mut self, u: usize, v: usize) -> bool {
+        let n = self.adjacency.len();
+        self.distance.iter_mut().for_each(|d| *d = usize::MAX);
+        self.distance[u] = 0;
+        let mut queue = std::collections::VecDeque::from([u]);
+        while let Some(x) = queue.pop_front() {
+            for &y in &self.adjacency[x] {
+                if (x == u && y == v) || (x == v && y == u) {
+                    continue;
+                }
+                if self.distance[y] == usize::MAX {
+                    self.distance[y] = self.distance[x] + 1;
+                    queue.push_back(y);
+                }
+            }
+        }
+        if self.distance[v] == usize::MAX {
+            return false;
+        }
+        // reach[1][x]: x is a neighbour of u (one atom, x itself, before u).
+        self.reach.iter_mut().for_each(|r| *r = 0);
+        for x in 0..n {
+            if self.adjacency[x].contains(&u) && x != u {
+                let bit = (self.weight[x] & 3) + 4 * usize::from(self.pi[x]);
+                self.reach[n + x] = 1 << bit;
+            }
+        }
+        for k in 2..=self.limit_max {
+            for x in 0..n {
+                if x == u {
+                    continue;
+                }
+                let mut mask = self.reach[(k - 1) * n + x];
+                let (w, p) = (self.weight[x] & 3, usize::from(self.pi[x]));
+                for &y in &self.adjacency[x] {
+                    if y == u {
+                        continue;
+                    }
+                    let previous = self.reach[(k - 1) * n + y];
+                    if previous == 0 {
+                        continue;
+                    }
+                    for bit in 0..8 {
+                        if previous >> bit & 1 == 1 {
+                            let (m, q) = (bit & 3, bit >> 2);
+                            mask |= 1 << (((m + w) & 3) + 4 * (q | p));
+                        }
+                    }
+                }
+                self.reach[k * n + x] = mask;
+            }
+        }
+        true
+    }
+
+    /// Whether some state in `mask` completes `sum` (mod 4) and `seen_pi` to
+    /// an aromatic count.
+    fn completes(mask: u8, sum: usize, seen_pi: bool) -> bool {
+        (0..8).any(|bit| {
+            mask >> bit & 1 == 1 && (sum + (bit & 3)) & 3 == 2 && (seen_pi || bit >= 4)
+        })
+    }
+
+    fn find(&mut self, u: usize, v: usize, limit: usize) -> bool {
+        self.path.clear();
+        self.path.push(u);
+        self.on_path[u] = true;
+        let found = self.extend(u, v, limit, self.weight[u], self.pi[u]);
+        if !found {
+            for &a in &self.path {
+                self.on_path[a] = false;
+            }
+            self.path.clear();
+        } else {
+            for &a in &self.path {
+                self.on_path[a] = false;
+            }
+        }
+        found
+    }
+
+    /// Adds `y` to the path ending at the start `u` and searches on.
+    fn extend(&mut self, u: usize, y: usize, limit: usize, sum: usize, seen_pi: bool) -> bool {
+        let n = self.adjacency.len();
+        let atoms = self.path.len() + 1;
+        if atoms > limit || atoms + self.distance[y] - 1 > limit {
+            return false;
+        }
+        let remaining = limit - self.path.len();
+        if !Self::completes(self.reach[remaining * n + y], sum, seen_pi) {
+            return false;
+        }
+        let sum = sum + self.weight[y];
+        let seen_pi = seen_pi || self.pi[y];
+        self.path.push(y);
+        self.on_path[y] = true;
+        let first_step = self.path.len() == 2;
+        for index in 0..self.adjacency[y].len() {
+            let z = self.adjacency[y][index];
+            if z == u {
+                if !first_step && self.path.len() >= 3 && sum & 3 == 2 && seen_pi {
+                    return true;
+                }
+                continue;
+            }
+            if self.on_path[z] || self.distance[z] == usize::MAX {
+                continue;
+            }
+            if self.extend(u, z, limit, sum, seen_pi) {
+                return true;
+            }
+        }
+        self.path.pop();
+        self.on_path[y] = false;
+        false
+    }
+}

@@ -267,8 +267,10 @@ pub enum BondExpression {
     Triple,
     /// Quadruple bond (`$`).
     Quadruple,
-    /// Coordinate bond (`->` or `<-`). Native graphs store this undirected.
+    /// Dative bond `->`: the bond's first atom gives the electron pair.
     Coordinate,
+    /// Dative bond `<-`: the bond's second atom gives the electron pair.
+    CoordinateIn,
     /// Aromatic bond
     Aromatic,
     /// Any bond wildcard
@@ -295,6 +297,14 @@ pub enum BondExpression {
         operator: LogicalOperator,
         operands: Vec<BondExpression>,
     },
+}
+
+impl BondExpression {
+    /// The expression read from the bond's other atom: a directional mark
+    /// or a dative arrow turns round, everything else stays.
+    pub(crate) fn reversed(self) -> BondExpression {
+        super::smarts_stereo::reverse_bond(self)
+    }
 }
 
 /// Represents a complete SMARTS pattern
@@ -402,6 +412,14 @@ impl CxSMARTSParser {
             return Err(CxSMARTSError::InvalidSyntax(
                 "empty SMARTS pattern".to_string(),
             ));
+        }
+        // SMARTS is ASCII. The parser steps through the string a byte at a
+        // time and slices it at those positions, so a multi-byte character
+        // put a slice inside it and panicked.
+        if let Some(c) = smarts_pattern.chars().find(|c| !c.is_ascii()) {
+            return Err(CxSMARTSError::InvalidSyntax(format!(
+                "non-ASCII character {c:?} in SMARTS pattern"
+            )));
         }
         self.input = smarts_pattern.to_string();
         self.position = 0;
@@ -1356,7 +1374,7 @@ impl CxSMARTSParser {
                     return Err(CxSMARTSError::InvalidBond("expected <-".into()));
                 }
                 self.advance_position();
-                BondExpression::Coordinate
+                BondExpression::CoordinateIn
             }
             '$' => BondExpression::Quadruple,
             '=' => BondExpression::Double,

@@ -266,3 +266,81 @@ mod tests {
         assert_eq!(label_for(&oxide, 1), Some("P_3+5"));
     }
 }
+
+mod minimize_observer {
+    use crate::molecule::forcefield::{Field, ForceField, mmff};
+    use crate::molecule::minimize::{minimize, minimize_with_observer};
+    use crate::prelude::*;
+    use std::ops::ControlFlow;
+
+    fn distorted(smiles: &str) -> Molecule3D {
+        let mut molecule = MolecularGraph::from_smiles_single(smiles).unwrap().embed_3d().unwrap();
+        for (i, position) in molecule.positions.iter_mut().enumerate() {
+            let shift = 0.15 * ((i % 3) as f64 - 1.0);
+            *position = *position + Vector3D::new(shift, -shift, 0.5 * shift);
+        }
+        molecule
+    }
+
+    #[test]
+    fn an_observer_that_continues_changes_nothing() {
+        let molecule = distorted("CC(=O)Oc1ccccc1C(=O)O");
+        let field = mmff::ForceField::new(&molecule).unwrap();
+        let mut plain = molecule.positions.clone();
+        let mut observed = molecule.positions.clone();
+        let e_plain = minimize(&mut plain, &field, 500, 1e-4);
+        let e_observed = minimize_with_observer(&mut observed, &field, 500, 1e-4, |_| ControlFlow::Continue(()));
+        assert_eq!(e_plain.to_bits(), e_observed.to_bits());
+        assert_eq!(plain, observed);
+    }
+
+    #[test]
+    fn steps_start_at_zero_count_up_and_never_rise() {
+        let mut molecule = distorted("CCCCO");
+        let field = ForceField::new(&molecule).unwrap();
+        let mut steps = Vec::new();
+        let final_energy = field.minimize_with_observer(&mut molecule.positions, 500, |step| {
+            assert_eq!(step.positions.len(), step.gradient.len());
+            steps.push((step.iteration, step.energy, step.positions.to_vec()));
+            ControlFlow::Continue(())
+        });
+        assert!(steps.len() > 2);
+        assert!(steps.iter().enumerate().all(|(i, step)| step.0 == i));
+        assert!(steps.windows(2).all(|pair| pair[1].1 <= pair[0].1));
+        let last = steps.last().unwrap();
+        assert_eq!(last.1, final_energy);
+        assert_eq!(last.2, molecule.positions);
+    }
+
+    #[test]
+    fn break_stops_at_the_reported_geometry() {
+        let mut molecule = distorted("CCCCO");
+        let field = Field::best_for(&molecule).unwrap();
+        let mut reported = None;
+        let energy = field.minimize_with_observer(&mut molecule.positions, 500, |step| {
+            if step.iteration == 3 {
+                reported = Some((step.energy, step.positions.to_vec()));
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        let (reported_energy, reported_positions) = reported.unwrap();
+        assert_eq!(energy, reported_energy);
+        assert_eq!(molecule.positions, reported_positions);
+    }
+
+    #[test]
+    fn break_at_the_start_leaves_positions_alone() {
+        let mut molecule = distorted("CCO");
+        let before = molecule.positions.clone();
+        let field = mmff::ForceField::new(&molecule).unwrap();
+        let mut calls = 0;
+        field.minimize_with_observer(&mut molecule.positions, 500, |_| {
+            calls += 1;
+            ControlFlow::Break(())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(molecule.positions, before);
+    }
+}

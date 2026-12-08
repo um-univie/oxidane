@@ -18,7 +18,8 @@ pub mod uff;
 pub use uff::ForceField;
 
 use crate::molecule::base::MoleculeCore;
-use crate::molecule::minimize::{Energy, minimize};
+use crate::molecule::minimize::{Energy, MinimizationStep, minimize, minimize_with_observer};
+use std::ops::ControlFlow;
 use crate::vector::Vector3D;
 
 /// Convergence threshold on the largest force, in kcal/mol per Angstrom,
@@ -82,6 +83,20 @@ impl Field {
     /// Relaxes `positions` in place, returning the final energy.
     pub fn minimize(&self, positions: &mut [Vector3D], max_iterations: usize) -> f64 {
         minimize(positions, self, max_iterations, GRADIENT_TOLERANCE)
+    }
+
+    /// [`Self::minimize`], calling `observer` at the start and after every
+    /// accepted step; see [`minimize_with_observer`].
+    pub fn minimize_with_observer<F>(
+        &self,
+        positions: &mut [Vector3D],
+        max_iterations: usize,
+        observer: F,
+    ) -> f64
+    where
+        F: FnMut(&MinimizationStep<'_, Vector3D>) -> ControlFlow<()>,
+    {
+        minimize_with_observer(positions, self, max_iterations, GRADIENT_TOLERANCE, observer)
     }
 }
 

@@ -20,3 +20,4 @@ pub mod surge;
 #[cfg(test)]
 mod tests;
 pub mod vector;
+pub mod volume;

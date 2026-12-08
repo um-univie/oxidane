@@ -165,9 +165,9 @@ dependencies = [
 
 [[package]]
 name = "chemistry_consts"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5105a16fa507ccb8d9c396fd2f45ee9655bcd54e2965bcf4696327bf80254119"
+checksum = "a99d161097ace937326696ed5e229af7276c5ceda23f72d692cd256636b02229"
 
 [[package]]
 name = "compact_str"

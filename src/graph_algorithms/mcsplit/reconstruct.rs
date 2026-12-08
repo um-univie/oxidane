@@ -23,13 +23,16 @@ use rustc_hash::FxHashMap;
 /// has nothing to derive from, and picks an arbitrary — but then
 /// unconstrained, so always safe — starting orientation via atom-label
 /// comparison.
+/// Two atom indices: a bond's endpoints, or one atom of each graph.
+type IndexPair = (usize, usize);
+
 pub(super) fn resolve(
     g1: &Graph,
     g2: &Graph,
     matched_bonds: &[(usize, usize)],
     endpoints1: &[(usize, usize)],
     endpoints2: &[(usize, usize)],
-) -> (Vec<(usize, usize)>, Vec<((usize, usize), (usize, usize))>) {
+) -> (Vec<IndexPair>, Vec<(IndexPair, IndexPair)>) {
     struct BondInfo {
         a1: usize,
         a2: usize,

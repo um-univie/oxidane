@@ -408,13 +408,13 @@ fn lane_offsets<L: Lanes>(
         y[lane] = offset.y;
         z[lane] = offset.z;
     }
-    let (x, y, z) = (simd.from_array(x), simd.from_array(y), simd.from_array(z));
+    let (x, y, z) = (simd.load_array(x), simd.load_array(y), simd.load_array(z));
     ([x, y, z], x * x + y * y + z * z)
 }
 
 #[inline(always)]
 fn lane<L: Lanes>(simd: L, values: &[f64], start: usize) -> L::Vector {
-    simd.from_array([
+    simd.load_array([
         values[start],
         values[start + 1],
         values[start + 2],
@@ -685,7 +685,7 @@ mod tests {
     fn the_vectorised_pairs_agree_with_the_scalar_ones() {
         let (mut positions, scalar, pairs) = helix_pairs();
         // Apart, so the energy is finite and comparable.
-        positions[7] = positions[7] + Vector3D::new(0.4, 0.0, 0.0);
+        positions[7] += Vector3D::new(0.4, 0.0, 0.0);
         let portable = crate::molecule::forcefield::lanes::PORTABLE;
 
         let mut want_gradient = vec![Vector3D::default(); positions.len()];

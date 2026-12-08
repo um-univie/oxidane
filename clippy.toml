@@ -1,0 +1,3 @@
+# Energy terms and graph searches pass eight related quantities that have no
+# natural struct of their own.
+too-many-arguments-threshold = 8

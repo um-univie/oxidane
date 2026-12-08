@@ -123,8 +123,7 @@ impl CipMol {
         let atomic_numbers = kekulized.atomic_numbers().to_vec();
         let n = atomic_numbers.len();
         let isotopes = kekulized
-            .isotopes()
-            .map(|v| v.clone())
+            .isotopes().cloned()
             .unwrap_or_else(|| vec![0; n]);
         let charges = kekulized.charges().to_vec();
 

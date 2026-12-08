@@ -41,7 +41,9 @@ use crate::molecule::cip::CipConfig;
 use crate::prelude::*;
 
 /// `(name, smiles, [(atom index, expected descriptor)])`
-const CASES: &[(&str, &str, &[(usize, CipConfig)])] = &[
+type Case = (&'static str, &'static str, &'static [(usize, CipConfig)]);
+
+const CASES: &[Case] = &[
     ("alanine_L", "N[C@@H](C)C(=O)O", &[(1, CipConfig::S)]),
     ("alanine_D", "N[C@H](C)C(=O)O", &[(1, CipConfig::R)]),
     ("serine", "N[C@@H](CO)C(=O)O", &[(1, CipConfig::S)]),
@@ -451,11 +453,12 @@ fn enantiomers_get_opposite_descriptors() {
         let a = MolecularGraph::from_smiles_single(left).unwrap().assign_cip_configs();
         let b = MolecularGraph::from_smiles_single(right).unwrap().assign_cip_configs();
         for (i, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
-            let opposite = match (x, y) {
-                (CipConfig::None, CipConfig::None) => true,
-                (CipConfig::R, CipConfig::S) | (CipConfig::S, CipConfig::R) => true,
-                _ => false,
-            };
+            let opposite = matches!(
+                (x, y),
+                (CipConfig::None, CipConfig::None)
+                    | (CipConfig::R, CipConfig::S)
+                    | (CipConfig::S, CipConfig::R)
+            );
             assert!(opposite, "{left} vs {right}: atom {i} gave {x} and {y}");
         }
     }

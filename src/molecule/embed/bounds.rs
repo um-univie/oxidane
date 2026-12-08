@@ -1017,7 +1017,7 @@ fn pair_violations_in<L: Lanes, C: Coordinate>(
     let (chunks, remainder) = pairs.as_chunks::<LANES>();
     for chunk in chunks {
         let field = |value: fn(&Pair) -> f64| {
-            simd.from_array([
+            simd.load_array([
                 value(&chunk[0]),
                 value(&chunk[1]),
                 value(&chunk[2]),
@@ -1025,7 +1025,7 @@ fn pair_violations_in<L: Lanes, C: Coordinate>(
             ])
         };
         let axis = |atom: fn(&Pair) -> u32, axis: usize| {
-            simd.from_array(std::array::from_fn(|lane| {
+            simd.load_array(std::array::from_fn(|lane| {
                 positions[atom(&chunk[lane]) as usize].axis(axis)
             }))
         };
@@ -1834,7 +1834,7 @@ mod tests {
         .unwrap();
         smooth_bounds(&mut bounds).unwrap();
         let mut pairs = Pairs::collect(&bounds).all().to_vec();
-        if pairs.len() % LANES == 0 {
+        if pairs.len().is_multiple_of(LANES) {
             pairs.pop();
         }
         let points = (0..bounds.nrows())

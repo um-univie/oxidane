@@ -1476,15 +1476,15 @@ impl CxSMARTSPattern {
 
         if self.is_reaction {
             // For reaction SMARTS, check if reactants and products match
-            if let Some(ref reactants) = self.reactants {
-                if !reactants.matches(molecule) {
-                    return false;
-                }
+            if let Some(ref reactants) = self.reactants
+                && !reactants.matches(molecule)
+            {
+                return false;
             }
-            if let Some(ref products) = self.products {
-                if !products.matches(molecule) {
-                    return false;
-                }
+            if let Some(ref products) = self.products
+                && !products.matches(molecule)
+            {
+                return false;
             }
             return true;
         }

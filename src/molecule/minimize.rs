@@ -266,16 +266,16 @@ fn flatten_difference<C: Coordinate>(new: &[C], old: &[C], flat: &mut [f64]) {
 /// and this is left for the short dot products beside them.
 fn wide_dot(a: &[f64], b: &[f64]) -> f64 {
     let mut sums = [0.0f64; 4];
-    let mut left = a.chunks_exact(4);
-    let mut right = b.chunks_exact(4);
-    for (x, y) in left.by_ref().zip(right.by_ref()) {
+    let (left, left_rest) = a.as_chunks::<4>();
+    let (right, right_rest) = b.as_chunks::<4>();
+    for (x, y) in left.iter().zip(right) {
         sums[0] += x[0] * y[0];
         sums[1] += x[1] * y[1];
         sums[2] += x[2] * y[2];
         sums[3] += x[3] * y[3];
     }
     let mut total = (sums[0] + sums[1]) + (sums[2] + sums[3]);
-    for (x, y) in left.remainder().iter().zip(right.remainder()) {
+    for (x, y) in left_rest.iter().zip(right_rest) {
         total += x * y;
     }
     total
@@ -322,7 +322,7 @@ impl LanesOp for Gemv<'_> {
             return;
         }
         let body = dimension - dimension % PASS;
-        let load = |values: &[f64]| lanes.from_array(values.try_into().unwrap());
+        let load = |values: &[f64]| lanes.load_array(values.try_into().unwrap());
         for (row, slot) in matrix.chunks_exact(dimension).zip(out.iter_mut()) {
             let mut first = lanes.splat(0.0);
             let mut second = lanes.splat(0.0);
@@ -582,7 +582,7 @@ impl<C: Coordinate> Workspace<C> {
                 correction.inverse_curvature * dot(&correction.gradient_change, &self.direction);
             let coefficient = self.coefficients[index] - beta;
             for (slot, step) in self.direction.iter_mut().zip(&correction.step) {
-                *slot = *slot + *step * coefficient;
+                *slot += *step * coefficient;
             }
         }
 

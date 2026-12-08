@@ -1265,7 +1265,7 @@ fn run_canonization<T: Molecule + ToSMILES + Clone>(
     report_automorphisms: Option<&mut Vec<Vec<usize>>>,
     choose_stereo: bool,
 ) -> Result<(), CanonizationError> {
-    reorder_molecule(molecule, &indices);
+    reorder_molecule(molecule, indices);
 
     // `labels` is in the original atom order, but the molecule has just been
     // reordered by `indices`; reorder the labels to match so the colouring
@@ -1797,10 +1797,10 @@ fn canonicalize_chirality_under_automorphisms<T: Molecule + ToSMILES + Clone>(
         }
     }
 
-    if best != current {
-        if let Some(classes) = molecule.chiral_classes_mut() {
-            classes.copy_from_slice(&best);
-        }
+    if best != current
+        && let Some(classes) = molecule.chiral_classes_mut()
+    {
+        classes.copy_from_slice(&best);
     }
 }
 
@@ -2035,7 +2035,7 @@ fn extend_permutation_over_hydrogens<T: Molecule>(
         }
     }
 
-    if full.iter().any(|&x| x == usize::MAX) {
+    if full.contains(&usize::MAX) {
         return None;
     }
     Some(full)
@@ -2334,13 +2334,16 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
 /// Captures cis/trans geometry as an absolute side bit for each single-bond
 /// neighbor of a stereogenic double bond, plus the list of double bonds.
 ///
+/// The two atoms of a bond, as atom indices.
+type AtomPair = (usize, usize);
+
 /// For a double bond `a=b`, the first single neighbor of `a` defines the down
 /// side; the first single neighbor of `b` is on the same side iff the classes are
 /// equal (cis). The second neighbor on each carbon takes the opposite side. These
 /// sides are invariant under relabeling, so classes can be rebuilt from them.
 pub(crate) fn compute_cistrans_sides<T: Molecule>(
     mol: &T,
-) -> (FxHashMap<(usize, usize), bool>, Vec<(usize, usize)>) {
+) -> (FxHashMap<AtomPair, bool>, Vec<AtomPair>) {
     let mut sides: FxHashMap<(usize, usize), bool> = FxHashMap::default();
     let mut bonds: Vec<(usize, usize)> = Vec::new();
     let Some(classes) = mol.chiral_classes() else {
@@ -2649,7 +2652,7 @@ mod tests {
 
     #[test]
     fn test_oh_chirality_equivalence() {
-        let equivalent_smiles = vec![
+        let equivalent_smiles = [
             // "C[Co@](F)(Cl)(Br)(I)S",
             // "F[Co@@](S)(I)(C)(Cl)Br",
             "S[Co@OH5](F)(I)(Cl)(C)Br",

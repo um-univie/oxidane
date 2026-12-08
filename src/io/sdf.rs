@@ -160,11 +160,10 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
             // the configuration is unspecified and is not recovered.
             _ => continue,
         };
-        if let Some(class) = wedge_chirality(molecule, centre, neighbour, sign) {
-            if let Some(classes) = molecule.chiral_classes_mut() {
+        if let Some(class) = wedge_chirality(molecule, centre, neighbour, sign)
+            && let Some(classes) = molecule.chiral_classes_mut() {
                 classes[centre] = class;
             }
-        }
     }
 }
 
@@ -430,11 +429,10 @@ pub fn parse_sdf_file<R: BufRead>(reader: R) -> Result<Vec<SDFEntry>, SDFParseEr
     }
 
     // Handle last entry if file doesn't end with $$$$
-    if let Some(entry) = entries.last_mut() {
-        if !current_data_fields.is_empty() {
+    if let Some(entry) = entries.last_mut()
+        && !current_data_fields.is_empty() {
             entry.data_fields = current_data_fields;
         }
-    }
 
     Ok(entries)
 }

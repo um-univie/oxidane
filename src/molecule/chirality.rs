@@ -864,6 +864,10 @@ pub trait ChiralClassifier {
         index: usize,
         neighbors: &[BondTarget],
     ) -> ChiralClass;
+    #[expect(
+        clippy::type_complexity,
+        reason = "axial and equatorial pairs; naming the tuple would add a public type"
+    )]
     fn identify_axial_equatorial(
         &self,
         vectors_and_indices: &[(Vector3D, usize)],

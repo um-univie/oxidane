@@ -1,3 +1,6 @@
+// Each test file wraps its tests in a module of its own name; removing the
+// wrapper would re-indent every file for no change in behaviour.
+#![allow(clippy::module_inception)]
 mod canonization_stress_tests;
 mod charges_tests;
 mod chiral_canonization_tests;

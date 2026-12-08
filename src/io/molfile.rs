@@ -439,17 +439,17 @@ pub struct CountsLine {
 /// # Fields
 ///
 /// * `header` - A vector of strings containing the header information of the MOL file.
-///              This typically includes the molecule name, user/program/date information, and comments.
+///   This typically includes the molecule name, user/program/date information, and comments.
 /// * `counts_line` - A string representing the counts line of the MOL file.
-///                   This line contains information about the number of atoms, bonds, and other structural features.
+///   This line contains information about the number of atoms, bonds, and other structural features.
 /// * `atoms` - A vector of `AtomV2000` structs, each representing an atom in the molecule.
-///             This includes information such as coordinates, element type, and properties for each atom.
+///   This includes information such as coordinates, element type, and properties for each atom.
 /// * `bonds` - A vector of `Bond` structs, each representing a bond between atoms in the molecule.
-///             This includes information about which atoms are connected and the type of bond.
+///   This includes information about which atoms are connected and the type of bond.
 /// * `properties` - A vector of strings containing additional properties or attributes of the molecule.
-///                  These can include various molecular properties or custom data fields.
-///                  Only lines that are not interpreted land here; see the
-///                  `charges`, `radicals` and `isotopes` fields.
+///   These can include various molecular properties or custom data fields.
+///   Only lines that are not interpreted land here; see the
+///   `charges`, `radicals` and `isotopes` fields.
 #[derive(Debug, Default)]
 pub struct MOLFile {
     pub header: Vec<String>,

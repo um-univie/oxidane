@@ -3046,17 +3046,13 @@ fn place_the_totals<M: Molecule + Clone + ToSMILES>(
             ),
         );
     }
-    let mut best: Option<(
-        (
-            std::cmp::Reverse<u32>,
-            usize,
-            std::cmp::Reverse<usize>,
-            std::cmp::Reverse<usize>,
-        ),
-        M,
-        bool,
-        bool,
-    )> = None;
+    type Rank = (
+        std::cmp::Reverse<u32>,
+        usize,
+        std::cmp::Reverse<usize>,
+        std::cmp::Reverse<usize>,
+    );
+    let mut best: Option<(Rank, M, bool, bool)> = None;
     // Two levers can lead to the same bond orders -- a molecule whose rings are
     // already satisfied does not care in which order its bonds were offered
     // their pi -- and scoring a candidate means canonizing it, which is what

@@ -277,7 +277,7 @@ mod minimize_observer {
         let mut molecule = MolecularGraph::from_smiles_single(smiles).unwrap().embed_3d().unwrap();
         for (i, position) in molecule.positions.iter_mut().enumerate() {
             let shift = 0.15 * ((i % 3) as f64 - 1.0);
-            *position = *position + Vector3D::new(shift, -shift, 0.5 * shift);
+            *position += Vector3D::new(shift, -shift, 0.5 * shift);
         }
         molecule
     }

@@ -1127,6 +1127,8 @@ pub struct Aimnet2 {
     radial: usize,
     combinations: usize,
     species: Vec<u8>,
+    /// False for the rxn model, which was trained on neutral molecules only.
+    supports_charged_systems: bool,
     d3: D3Params,
     d3_tables: Arc<D3Tables>,
 }
@@ -1161,13 +1163,21 @@ impl Aimnet2 {
         Some(PathBuf::from(home).join(".cache").join("oxidane").join("aimnet2"))
     }
 
-    /// Loads a model by the name the Python package uses, `aimnet2` or
-    /// `aimnet2-nse`, from [`Self::default_dir`].
+    /// Loads a model by the name the Python package uses, `aimnet2`,
+    /// `aimnet2-nse` or `aimnet2-rxn`, from [`Self::default_dir`].
+    ///
+    /// `aimnet2-rxn` is the reactive-chemistry model for transition states
+    /// and reaction paths: H, C, N and O only, and neutral molecules only.
+    /// Its energies are on a different scale from the other two models, so
+    /// energies from different models must not be compared.
     pub fn load_named(name: &str, device: &Device) -> Result<Self> {
         let file = match name {
             "aimnet2" | "aimnet2-wb97m" | "aimnet2-wb97m-d3" => "aimnet2_wb97m_d3_0",
             "aimnet2-nse" => "aimnet2nse_wb97m_0",
-            other => candle_core::bail!("unknown AIMNet2 model {other:?}; use aimnet2 or aimnet2-nse"),
+            "aimnet2-rxn" => "aimnet2_rxn_0",
+            other => {
+                candle_core::bail!("unknown AIMNet2 model {other:?}; use aimnet2, aimnet2-nse or aimnet2-rxn")
+            }
         };
         let dir = Self::default_dir().ok_or_else(|| {
             candle_core::Error::Msg("set OXIDANE_AIMNET2_DIR or HOME to find the AIMNet2 weights".into())
@@ -1213,6 +1223,11 @@ impl Aimnet2 {
             .map(|z| z as u8)
             .collect();
 
+        // Files exported before the rxn model existed lack the flag; every
+        // model they can hold handles charged systems.
+        let charged_key = "meta.supports_charged_systems";
+        let supports_charged_systems = !w.contains_key(charged_key) || scalar(&w, charged_key)? != 0.0;
+
         let c6 = tensor(&d3, "c6ab")?.to_dtype(DType::F64)?;
         let (elements, _, refs, _) = c6.dims4()?;
         let column = |key: &str| -> Result<Vec<f64>> {
@@ -1246,6 +1261,7 @@ impl Aimnet2 {
             radial,
             combinations,
             species,
+            supports_charged_systems,
             d3: D3Params { s6, s8, a1, a2 },
             d3_tables,
         })
@@ -1287,6 +1303,12 @@ impl Aimnet2 {
         self.species.contains(&atomic_number)
     }
 
+    /// Whether the model accepts a nonzero total charge. The rxn model does
+    /// not.
+    pub fn supports_charged_systems(&self) -> bool {
+        self.supports_charged_systems
+    }
+
     /// Whether this is the NSE model, which takes a spin multiplicity.
     pub fn has_spin(&self) -> bool {
         self.channels == 2
@@ -1316,6 +1338,9 @@ impl Aimnet2 {
         }
         if let Some(z) = numbers.iter().find(|z| !self.supports(**z)) {
             candle_core::bail!("element {z} is not among the model's species {:?}", self.species);
+        }
+        if charge != 0.0 && !self.supports_charged_systems {
+            candle_core::bail!("this model handles neutral molecules only, not a total charge of {charge}");
         }
 
         let dev = &self.device;

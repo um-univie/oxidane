@@ -4,8 +4,8 @@
 //! cargo run --release --features ml --example aimnet2_xyz -- molecule.xyz [charge] [multiplicity] [model]
 //! ```
 //!
-//! `model` is `aimnet2-nse` (the default, which takes a multiplicity) or
-//! `aimnet2`. The weights come from `OXIDANE_AIMNET2_DIR` or
+//! `model` is `aimnet2-nse` (the default, which takes a multiplicity),
+//! `aimnet2` or `aimnet2-rxn` (neutral H, C, N, O only). The weights come from `OXIDANE_AIMNET2_DIR` or
 //! `~/.cache/oxidane/aimnet2`; see `scripts/export_aimnet2.py`.
 use chemistry_consts::ElementProperties;
 use oxidane::ml::aimnet2::Aimnet2;

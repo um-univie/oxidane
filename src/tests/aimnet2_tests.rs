@@ -4,7 +4,8 @@
 //! `aimnet` 0.2.0 for 35 molecules, embedded by this crate: neutral closed
 //! shells across all fourteen elements, ions, radicals and radical cations,
 //! each at one geometry. `scripts/export_aimnet2.py` documents how the
-//! reference file and the weights were made.
+//! reference file and the weights were made, and
+//! `scripts/aimnet2_rxn_reference.py` how the rxn results were added to it.
 //!
 //! The weights are not in the repository. Without them the tests pass
 //! trivially and say so on stderr, so a checkout without the 18 MB of
@@ -39,6 +40,8 @@ struct Case {
     mult: f64,
     nse: Reference,
     closed: Option<Reference>,
+    /// Neutral closed shells of H, C, N and O only.
+    rxn: Option<Reference>,
 }
 
 struct Reference {
@@ -88,6 +91,7 @@ fn cases() -> Vec<Case> {
             mult: c["mult"].as_f64().expect("mult"),
             nse: reference(&c["nse"]),
             closed: c["closed"].as_object().map(|_| reference(&c["closed"])),
+            rxn: c["rxn"].as_object().map(|_| reference(&c["rxn"])),
         })
         .collect()
 }
@@ -152,6 +156,41 @@ fn closed_shell_matches_the_python_reference() {
             .unwrap_or_else(|e| panic!("{}: {e}", case.name));
         assert!(got.spin_charges.is_none());
         check(&case.name, "closed", &got, want);
+    }
+}
+
+#[test]
+fn rxn_matches_the_python_reference() {
+    let Some(model) = load("aimnet2-rxn") else { return };
+    assert!(!model.has_spin());
+    assert!(!model.supports_charged_systems());
+    assert_eq!(model.species(), &[1, 6, 7, 8]);
+    let mut checked = 0;
+    for case in cases() {
+        let Some(want) = &case.rxn else { continue };
+        let got = model
+            .evaluate(&case.numbers, &case.coord, 0.0, 1.0)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        check(&case.name, "rxn", &got, want);
+        checked += 1;
+    }
+    assert!(checked >= 10, "only {checked} rxn cases in the reference");
+}
+
+#[test]
+fn rxn_refuses_charged_systems_and_foreign_elements() {
+    let Some(model) = load("aimnet2-rxn") else { return };
+    let case = cases().into_iter().find(|c| c.name == "ammonium").expect("case");
+    assert!(model.evaluate(&case.numbers, &case.coord, case.charge, 1.0).is_err());
+    let case = cases().into_iter().find(|c| c.name == "chloromethane").expect("case");
+    assert!(model.evaluate(&case.numbers, &case.coord, 0.0, 1.0).is_err());
+}
+
+#[test]
+fn older_models_accept_charged_systems() {
+    for name in ["aimnet2", "aimnet2-nse"] {
+        let Some(model) = load(name) else { continue };
+        assert!(model.supports_charged_systems(), "{name}");
     }
 }
 

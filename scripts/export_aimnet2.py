@@ -6,7 +6,7 @@ model, plus the DFT-D3 tables the `aimnet` package carries) so the Rust side
 needs neither torch nor a pickle reader. Run it in an environment with the
 `aimnet` package installed, after the package has downloaded the models:
 
-    python -c "from aimnet.calculators import AIMNet2Calculator as C; C('aimnet2'); C('aimnet2-nse')"
+    python -c "from aimnet.calculators import AIMNet2Calculator as C; C('aimnet2'); C('aimnet2-nse'); C('aimnet2-rxn')"
     python scripts/export_aimnet2.py ~/.cache/oxidane/aimnet2
 
 The per-model metadata the loader needs (D3 damping parameters, the element
@@ -39,16 +39,43 @@ def save_safetensors(tensors, path):
             handle.write(blob)
 
 
+# The D3(BJ) damping of wB97M, which the aimnet calculator adds to rxn models
+# that ship without dispersion (`_WB97M_D3_PARAMS` in aimnet/calculators/calculator.py).
+WB97M_D3_PARAMS = {"s6": 1.0, "s8": 0.3908, "a1": 0.566, "a2": 3.128}
+
+
+def family_defaults(checkpoint):
+    """Applies what the aimnet calculator's `_apply_family_defaults` applies at load time.
+
+    The rxn checkpoints declare no dispersion; the calculator adds wB97M-D3(BJ)
+    on top unless the model embeds its own, and refuses charged systems.
+    """
+    if checkpoint.get("family") != "rxn":
+        return
+    assert checkpoint.get("supports_charged_systems") is False
+    if not checkpoint.get("has_embedded_d3ts", False):
+        checkpoint["needs_dispersion"] = True
+        if checkpoint.get("d3_params") is None:
+            checkpoint["d3_params"] = dict(WB97M_D3_PARAMS)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.cache/oxidane/aimnet2")
     os.makedirs(out, exist_ok=True)
     cache = os.environ.get("AIMNET_CACHE_DIR", os.path.expanduser("~/.cache/aimnet"))
-    for name in ["aimnet2nse_wb97m_0", "aimnet2_wb97m_d3_0"]:
+    for name in ["aimnet2nse_wb97m_0", "aimnet2_wb97m_d3_0", "aimnet2_rxn_0"]:
         checkpoint = torch.load(os.path.join(cache, f"{name}.pt"), map_location="cpu", weights_only=False)
-        tensors = {k: v.detach().float() for k, v in checkpoint["state_dict"].items()}
+        family_defaults(checkpoint)
+        # The rxn checkpoint carries dipole and quadrupole heads the energy never reads.
+        tensors = {
+            k: v.detach().float()
+            for k, v in checkpoint["state_dict"].items()
+            if not k.startswith(("outputs.dipole.", "outputs.quadrupole."))
+        }
         d3 = checkpoint["d3_params"]
         tensors["meta.d3"] = torch.tensor([d3.get("s6", 1.0), d3["s8"], d3["a1"], d3["a2"]])
         tensors["meta.implemented_species"] = torch.tensor(checkpoint["implemented_species"], dtype=torch.float32)
+        tensors["meta.supports_charged_systems"] = torch.tensor([1.0 if checkpoint.get("supports_charged_systems", True) else 0.0])
         tensors["meta.coulomb_sr_envelope_exp"] = torch.tensor([1.0 if checkpoint["coulomb_sr_envelope"] == "exp" else 0.0])
         assert checkpoint["coulomb_mode"] == "sr_embedded" and checkpoint["needs_coulomb"] and checkpoint["needs_dispersion"]
         save_safetensors(tensors, os.path.join(out, f"{name}.safetensors"))

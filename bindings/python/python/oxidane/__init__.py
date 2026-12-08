@@ -1,6 +1,7 @@
 """Oxidane molecules, SMARTS queries, reactions, and notebook display."""
 
 from ._oxidane import (
+    Aimnet2,
     CommonCore,
     CommonSubgraph,
     CommonSubgraphMatch,
@@ -43,6 +44,7 @@ __all__ = [
     "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
     "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
     "morgan_fingerprint", "maccs_keys", "tanimoto", "bulk_tanimoto", "descriptors",
+    "Aimnet2",
 ]
 if "generate_isomers" in globals():
     __all__ += ["generate_isomers", "count_isomers"]

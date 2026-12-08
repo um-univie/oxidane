@@ -220,6 +220,83 @@ fn refuses_unphysical_input() {
     assert!(model.evaluate(&[8, 1, 1], &water, 0.0, 1.0).is_ok());
 }
 
+/// A fresh directory under the system's temporary one, removed on drop.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("oxidane-aimnet2-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn url(&self) -> String {
+        format!("file://{}", self.0.display())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn curl_available() -> bool {
+    std::process::Command::new("curl").arg("--version").output().is_ok()
+}
+
+#[test]
+fn fetch_copies_and_verifies_the_published_files() {
+    use crate::ml::aimnet2::DFTD3_WEIGHTS;
+    let Some(source) = Aimnet2::default_dir() else { return };
+    let model = Aimnet2::weight_file("aimnet2-rxn").unwrap();
+    // Only weights identical to the release can stand in for its server.
+    let published = [model, DFTD3_WEIGHTS].iter().all(|file| {
+        std::fs::metadata(source.join(file.file)).is_ok_and(|m| m.len() == file.bytes)
+    });
+    if !published || !curl_available() {
+        eprintln!("skipping: no published weights in {} or no curl", source.display());
+        return;
+    }
+    let target = Scratch::new("fetch");
+    let mirror = format!("file://{}", source.display());
+    Aimnet2::fetch_from("aimnet2-rxn", &target.0, &mirror).unwrap();
+    let model = Aimnet2::load(target.0.join(model.file), target.0.join(DFTD3_WEIGHTS.file)).unwrap();
+    assert_eq!(model.species(), &[1, 6, 7, 8]);
+    let leftovers: Vec<_> = std::fs::read_dir(&target.0)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("partial"))
+        .collect();
+    assert!(leftovers.is_empty(), "partial files left behind");
+    // A second fetch finds both files and downloads nothing.
+    Aimnet2::fetch_from("aimnet2-rxn", &target.0, "file:///nonexistent").unwrap();
+}
+
+#[test]
+fn fetch_refuses_a_file_that_is_not_the_published_one() {
+    use crate::ml::aimnet2::{Aimnet2Error, DFTD3_WEIGHTS};
+    if !curl_available() {
+        return;
+    }
+    let mirror = Scratch::new("mirror");
+    let model = Aimnet2::weight_file("aimnet2").unwrap();
+    std::fs::write(mirror.0.join(model.file), vec![0u8; model.bytes as usize]).unwrap();
+    std::fs::write(mirror.0.join(DFTD3_WEIGHTS.file), b"short").unwrap();
+    let target = Scratch::new("refuse");
+    let error = Aimnet2::fetch_from("aimnet2", &target.0, &mirror.url()).unwrap_err();
+    assert!(matches!(&error, Aimnet2Error::Download(m) if m.contains("SHA-256")), "{error}");
+    assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0, "a rejected file stayed behind");
+
+    let error = Aimnet2::fetch_from("aimnet2", &target.0, "file:///nonexistent/oxidane").unwrap_err();
+    assert!(matches!(error, Aimnet2Error::Download(_)), "{error}");
+    assert!(matches!(
+        Aimnet2::fetch_from("aimnet9", &target.0, &mirror.url()),
+        Err(Aimnet2Error::UnknownModel(_))
+    ));
+}
+
 #[test]
 fn reports_missing_and_malformed_weights() {
     use crate::ml::aimnet2::Aimnet2Error;

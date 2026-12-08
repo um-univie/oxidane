@@ -9,6 +9,12 @@ needs neither torch nor a pickle reader. Run it in an environment with the
     python -c "from aimnet.calculators import AIMNet2Calculator as C; C('aimnet2'); C('aimnet2-nse'); C('aimnet2-rxn')"
     python scripts/export_aimnet2.py ~/.cache/oxidane/aimnet2
 
+These files are published as assets of the oxidane release
+`aimnet2-weights-1`, from which `Aimnet2::fetch` and the Python `Aimnet2`
+class download them; their sizes and SHA-256 digests are pinned in
+`src/ml/aimnet2/mod.rs`. A changed export needs a new release tag and new
+digests there.
+
 The per-model metadata the loader needs (D3 damping parameters, the element
 list, the Coulomb envelope) travels inside the same file as small tensors.
 

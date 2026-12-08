@@ -145,8 +145,9 @@ assert_eq!(
   models give energies, forces and partial charges, for ions and radicals
   too, and AIMNet2-rxn covers transition states and reaction paths of
   neutral H, C, N, O molecules. They run in plain Rust, with no tensor
-  library. The weights are not in the repository;
-  `scripts/export_aimnet2.py` converts the published checkpoints once.
+  library. The weights are not in the repository: `Aimnet2::load_or_fetch`
+  and the Python `ox.Aimnet2("aimnet2-rxn")` download them on first use and
+  check their SHA-256 digests.
 
 Molecules can be rendered as SVG:
 

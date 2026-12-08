@@ -35,6 +35,7 @@
 mod gemm;
 mod kernels;
 mod safetensors;
+mod sha256;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,50 @@ const WEIGHT_SUM_GUARD: f64 = 1e-6;
 /// published tables have five, and the interpolation keeps its exponents
 /// for all reference pairs on the stack.
 const MAX_D3_REFERENCES: usize = 8;
+
+/// Where [`Aimnet2::fetch`] downloads the weights from: release assets of
+/// the public oxidane repository, written by `scripts/export_aimnet2.py`
+/// from the checkpoints the AIMNet2 authors publish (MIT licence). The
+/// environment variable `OXIDANE_AIMNET2_URL` names a mirror instead.
+pub const WEIGHTS_URL: &str = "https://github.com/um-univie/oxidane/releases/download/aimnet2-weights-1";
+
+/// One published weights file: its name, SHA-256 digest and size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeightFile {
+    pub file: &'static str,
+    /// Lowercase hexadecimal.
+    pub sha256: &'static str,
+    pub bytes: u64,
+}
+
+/// The models [`Aimnet2::load_named`] knows, by the names the Python
+/// package uses.
+pub const MODEL_NAMES: [&str; 3] = ["aimnet2", "aimnet2-nse", "aimnet2-rxn"];
+
+/// The D3 reference tables every model needs beside its own weights.
+pub const DFTD3_WEIGHTS: WeightFile = WeightFile {
+    file: "dftd3.safetensors",
+    sha256: "9d57f78afb8211326b6119298247ade95185ca0b4db6c37d56d369a9d7337423",
+    bytes: 1_806_074,
+};
+
+const AIMNET2_WEIGHTS: WeightFile = WeightFile {
+    file: "aimnet2_wb97m_d3_0.safetensors",
+    sha256: "d52c4ad0fcba1f855e3af3c4435d28bc938fc84fc0aa5355db689ded7f7a1a98",
+    bytes: 8_826_164,
+};
+
+const AIMNET2_NSE_WEIGHTS: WeightFile = WeightFile {
+    file: "aimnet2nse_wb97m_0.safetensors",
+    sha256: "13afe104e28235c62e29366f1ae772d3f8a69c6adef8f6fde39368bff6a63f79",
+    bytes: 8_951_812,
+};
+
+const AIMNET2_RXN_WEIGHTS: WeightFile = WeightFile {
+    file: "aimnet2_rxn_0.safetensors",
+    sha256: "b6e4b490d8b377b8deb67970f8c4cdb2215a75c16bffa9491e25d036aab5bc58",
+    bytes: 8_826_123,
+};
 
 /// Becke–Johnson damping parameters of the D3 correction, as shipped with
 /// each model for the functional it was trained against.
@@ -98,6 +143,11 @@ pub enum Aimnet2Error {
     /// Neither `OXIDANE_AIMNET2_DIR` nor `HOME` is set, so there is nowhere
     /// to look for the weights.
     NoWeightsDirectory,
+    /// A weights file [`Aimnet2::load_named`] looked for is not there.
+    MissingWeights { path: PathBuf },
+    /// [`Aimnet2::fetch`] could not download a file, or what it downloaded
+    /// is not the published file.
+    Download(String),
     /// The molecule handed to [`Aimnet2::evaluate`] is one the model cannot
     /// take.
     Input(String),
@@ -112,6 +162,13 @@ impl std::fmt::Display for Aimnet2Error {
                 write!(f, "unknown AIMNet2 model {name:?}; use aimnet2, aimnet2-nse or aimnet2-rxn")
             }
             Self::NoWeightsDirectory => write!(f, "set OXIDANE_AIMNET2_DIR or HOME to find the AIMNet2 weights"),
+            Self::MissingWeights { path } => write!(
+                f,
+                "{} is missing; Aimnet2::load_or_fetch downloads it from {WEIGHTS_URL}, \
+                 and scripts/export_aimnet2.py writes it from the published checkpoints",
+                path.display()
+            ),
+            Self::Download(message) => f.write_str(message),
             Self::Input(message) => f.write_str(message),
         }
     }
@@ -434,13 +491,73 @@ struct NetworkResult {
 
 impl Aimnet2 {
     /// The directory the weights are looked for: `$OXIDANE_AIMNET2_DIR`, or
-    /// `~/.cache/oxidane/aimnet2`.
+    /// `.cache/oxidane/aimnet2` in the home directory (`$HOME`, or
+    /// `%USERPROFILE%` on Windows).
     pub fn default_dir() -> Option<PathBuf> {
         if let Some(dir) = std::env::var_os("OXIDANE_AIMNET2_DIR") {
             return Some(PathBuf::from(dir));
         }
-        let home = std::env::var_os("HOME")?;
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
         Some(PathBuf::from(home).join(".cache").join("oxidane").join("aimnet2"))
+    }
+
+    /// The published weights file of a model in [`MODEL_NAMES`]; every model
+    /// also needs [`DFTD3_WEIGHTS`].
+    ///
+    /// # Errors
+    /// [`Aimnet2Error::UnknownModel`] for another name.
+    pub fn weight_file(name: &str) -> Result<WeightFile> {
+        match name {
+            "aimnet2" | "aimnet2-wb97m" | "aimnet2-wb97m-d3" => Ok(AIMNET2_WEIGHTS),
+            "aimnet2-nse" => Ok(AIMNET2_NSE_WEIGHTS),
+            "aimnet2-rxn" => Ok(AIMNET2_RXN_WEIGHTS),
+            other => Err(Aimnet2Error::UnknownModel(other.to_string())),
+        }
+    }
+
+    /// Downloads whichever of a model's two files `dir` lacks, from
+    /// [`WEIGHTS_URL`], and checks each against its published size and
+    /// SHA-256 digest before moving it into place. Files already present
+    /// are left alone, so weights exported locally keep working.
+    ///
+    /// The download runs `curl`, which ships with Linux distributions,
+    /// macOS and Windows 10 and later, so this crate needs no HTTP or TLS
+    /// library. Each file is a few megabytes.
+    ///
+    /// # Errors
+    /// [`Aimnet2Error::UnknownModel`] for a name outside [`MODEL_NAMES`],
+    /// [`Aimnet2Error::Io`] when `dir` cannot be created or written, and
+    /// [`Aimnet2Error::Download`] when `curl` is missing or fails, or the
+    /// file it fetched is not the published one.
+    pub fn fetch(name: &str, dir: &Path) -> Result<()> {
+        let base = std::env::var("OXIDANE_AIMNET2_URL").unwrap_or_else(|_| WEIGHTS_URL.to_string());
+        Self::fetch_from(name, dir, &base)
+    }
+
+    /// [`Self::fetch`] from another location: any URL `curl` understands,
+    /// `file://` included, under which the files sit by their published
+    /// names.
+    ///
+    /// # Errors
+    /// Those of [`Self::fetch`].
+    pub fn fetch_from(name: &str, dir: &Path, base_url: &str) -> Result<()> {
+        let model = Self::weight_file(name)?;
+        for file in [model, DFTD3_WEIGHTS] {
+            if !dir.join(file.file).is_file() {
+                download(&file, dir, base_url)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::fetch`] into [`Self::default_dir`], then [`Self::load_named`].
+    ///
+    /// # Errors
+    /// Those of the two.
+    pub fn load_or_fetch(name: &str) -> Result<Self> {
+        let dir = Self::default_dir().ok_or(Aimnet2Error::NoWeightsDirectory)?;
+        Self::fetch(name, &dir)?;
+        Self::load_named(name)
     }
 
     /// Loads a model by the name the Python package uses, `aimnet2`,
@@ -451,19 +568,23 @@ impl Aimnet2 {
     /// Its energies are on a different scale from the other two models, so
     /// energies from different models must not be compared.
     ///
+    /// Nothing is downloaded; [`Self::load_or_fetch`] does that.
+    ///
     /// # Errors
     /// [`Aimnet2Error::UnknownModel`] for another name,
     /// [`Aimnet2Error::NoWeightsDirectory`] when there is nowhere to look,
-    /// and the errors of [`Self::load`].
+    /// [`Aimnet2Error::MissingWeights`] when a file is not there, and the
+    /// errors of [`Self::load`].
     pub fn load_named(name: &str) -> Result<Self> {
-        let file = match name {
-            "aimnet2" | "aimnet2-wb97m" | "aimnet2-wb97m-d3" => "aimnet2_wb97m_d3_0",
-            "aimnet2-nse" => "aimnet2nse_wb97m_0",
-            "aimnet2-rxn" => "aimnet2_rxn_0",
-            other => return Err(Aimnet2Error::UnknownModel(other.to_string())),
-        };
+        let model = Self::weight_file(name)?;
         let dir = Self::default_dir().ok_or(Aimnet2Error::NoWeightsDirectory)?;
-        Self::load(dir.join(format!("{file}.safetensors")), dir.join("dftd3.safetensors"))
+        let [weights, dftd3] = [model, DFTD3_WEIGHTS].map(|file| dir.join(file.file));
+        for path in [&weights, &dftd3] {
+            if !path.is_file() {
+                return Err(Aimnet2Error::MissingWeights { path: path.clone() });
+            }
+        }
+        Self::load(weights, dftd3)
     }
 
     /// Loads a model from the files `scripts/export_aimnet2.py` writes: the
@@ -960,6 +1081,65 @@ impl Aimnet2 {
             coulomb,
         }
     }
+}
+
+/// Fetches one file with `curl` into a temporary name beside its target,
+/// checks it, and renames it into place, so a reader never sees a partial
+/// file and two processes fetching at once do not collide.
+fn download(file: &WeightFile, dir: &Path, base_url: &str) -> Result<()> {
+    let url = format!("{}/{}", base_url.trim_end_matches('/'), file.file);
+    std::fs::create_dir_all(dir).map_err(|source| Aimnet2Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let partial = dir.join(format!("{}.partial-{}", file.file, std::process::id()));
+    let output = std::process::Command::new("curl")
+        .args(["--fail", "--location", "--silent", "--show-error", "--output"])
+        .arg(&partial)
+        .arg(&url)
+        .output();
+    let failure = match output {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(format!(
+            "curl could not fetch {url}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(
+            "curl was not found; download {url} into {} by hand",
+            dir.display()
+        )),
+        Err(error) => Some(format!("could not run curl for {url}: {error}")),
+    };
+    let checked = match failure {
+        Some(message) => Err(Aimnet2Error::Download(message)),
+        None => std::fs::read(&partial)
+            .map_err(|source| Aimnet2Error::Io {
+                path: partial.clone(),
+                source,
+            })
+            .and_then(|bytes| verify(file, &bytes).map_err(|message| Aimnet2Error::Download(format!("{url}: {message}")))),
+    };
+    if let Err(error) = checked {
+        // The partial file may not exist if curl failed before writing.
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    std::fs::rename(&partial, dir.join(file.file)).map_err(|source| Aimnet2Error::Io {
+        path: dir.join(file.file),
+        source,
+    })
+}
+
+/// Whether `bytes` are the published file: its size, then its digest.
+fn verify(file: &WeightFile, bytes: &[u8]) -> std::result::Result<(), String> {
+    if bytes.len() as u64 != file.bytes {
+        return Err(format!("{} bytes, but the published file has {}", bytes.len(), file.bytes));
+    }
+    let digest = sha256::hex_digest(bytes);
+    if digest != file.sha256 {
+        return Err(format!("SHA-256 {digest}, but the published file has {}", file.sha256));
+    }
+    Ok(())
 }
 
 fn accumulate<T: Copy + std::ops::AddAssign>(into: &mut [T], from: &[T]) {

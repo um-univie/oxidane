@@ -5,6 +5,7 @@ use oxidane::molecule::descriptors::MolecularDescriptors;
 mod graph_edit;
 mod inspection;
 mod three_d;
+mod aimnet2;
 
 use oxidane::atom::Atom;
 use oxidane::graph_algorithms::mol_canonization::{
@@ -2874,5 +2875,6 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyReactionRecord>()?;
     module.add_class::<Smarts>()?;
     module.add_class::<PyReactionSmarts>()?;
+    module.add_class::<aimnet2::PyAimnet2>()?;
     Ok(())
 }

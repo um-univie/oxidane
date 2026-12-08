@@ -103,6 +103,25 @@ just this crate:
 kernel follows [`cheq`](https://github.com/caltechmsc/cheq) (MIT), itself
 implementing Rappe & Goddard, *J. Phys. Chem.* **1991**, 95, 3358.
 
+## AIMNet2 — MIT
+
+`src/ml/aimnet2/` runs the AIMNet2 models of
+[aimnetcentral](https://github.com/isayevlab/aimnetcentral) (MIT, copyright
+2024 Roman Zubatyuk): the network architecture, the Coulomb and DFT-D3(BJ)
+terms of its calculator, and the published weights. The weights are not in
+this repository or the crate. `scripts/export_aimnet2.py` converts the
+published checkpoints, and the D3 reference tables the `aimnet` package
+carries (from S. Grimme, J. Antony, S. Ehrlich and H. Krieg, *J. Chem. Phys.*
+**132**, 154104 (2010)), to the safetensors files that `Aimnet2::fetch` and
+the Python `Aimnet2` class download from the oxidane release
+`aimnet2-weights-1`.
+
+### Please also cite
+
+D. Anstine, R. Zubatyuk and O. Isayev, "AIMNet2: a neural network potential
+to meet your neutral, charged, organic, and elemental-organic needs",
+*Chem. Sci.* (2025).
+
 ## Canonaut — Apache-2.0
 
 Graph canonicalization uses the [canonaut](https://crates.io/crates/canonaut)

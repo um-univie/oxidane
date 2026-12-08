@@ -6,7 +6,7 @@
 //!
 //! `model` is `aimnet2-nse` (the default, which takes a multiplicity),
 //! `aimnet2` or `aimnet2-rxn` (neutral H, C, N, O only). The weights come from `OXIDANE_AIMNET2_DIR` or
-//! `~/.cache/oxidane/aimnet2`; see `scripts/export_aimnet2.py`.
+//! `~/.cache/oxidane/aimnet2`, and are downloaded there if missing.
 use chemistry_consts::ElementProperties;
 use oxidane::ml::aimnet2::Aimnet2;
 use oxidane::prelude::*;
@@ -25,7 +25,7 @@ fn main() {
         eprintln!("{path}: {e:?}");
         std::process::exit(1);
     });
-    let model = Aimnet2::load_named(&name).unwrap_or_else(|e| {
+    let model = Aimnet2::load_or_fetch(&name).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });

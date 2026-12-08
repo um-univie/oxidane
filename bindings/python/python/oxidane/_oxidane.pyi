@@ -1059,6 +1059,151 @@ class PyMolecule3D:
         """
     def _repr_svg_(self) -> str: ...
 
+class Aimnet2Result(TypedDict):
+    energy: float
+    forces: List[tuple[float, float, float]]
+    charges: List[float]
+    spin_charges: Optional[List[float]]
+    network_energy: float
+    coulomb_energy: float
+    dispersion_energy: float
+
+class Aimnet2:
+    r"""The AIMNet2 neural-network potential: energies, forces and partial charges
+    at roughly ωB97M-D3 quality, run in Rust with no PyTorch.
+
+    ``name`` is ``"aimnet2"`` (closed shells and ions of H, B, C, N, O, F, Si,
+    P, S, Cl, As, Se, Br, I), ``"aimnet2-nse"`` (the same elements, and radicals
+    through a spin multiplicity) or ``"aimnet2-rxn"`` (transition states and
+    reaction paths of neutral H, C, N, O molecules). Energies of different
+    models are on different scales and must not be compared.
+
+    The weights, about 10 MB per model, are looked for in
+    ``$OXIDANE_AIMNET2_DIR`` or ``~/.cache/oxidane/aimnet2``. With
+    ``download=True`` missing files are fetched from the oxidane release and
+    checked against their published SHA-256 digests; ``$OXIDANE_AIMNET2_URL``
+    names a mirror. ``double_precision=True`` runs the network in double
+    precision, for tight minimisations and finite differences. A missing file
+    or failed download raises ``OSError``, an unknown name ``ValueError``.
+
+    >>> import oxidane as ox
+    >>> model = ox.Aimnet2("aimnet2-nse")  # doctest: +SKIP
+    >>> water = [(0.0, 0.0, 0.117), (0.0, 0.757, -0.469), (0.0, -0.757, -0.469)]
+    >>> [round(q, 2) for q in model.evaluate([8, 1, 1], water)["charges"]]  # doctest: +SKIP
+    [-0.33, 0.16, 0.16]
+    """
+    def __init__(self, name: Literal["aimnet2", "aimnet2-nse", "aimnet2-rxn"] = "aimnet2", *, download: bool = True, double_precision: bool = False) -> None:
+        r"""The AIMNet2 neural-network potential: energies, forces and partial charges
+        at roughly ωB97M-D3 quality, run in Rust with no PyTorch.
+
+        ``name`` is ``"aimnet2"`` (closed shells and ions of H, B, C, N, O, F, Si,
+        P, S, Cl, As, Se, Br, I), ``"aimnet2-nse"`` (the same elements, and radicals
+        through a spin multiplicity) or ``"aimnet2-rxn"`` (transition states and
+        reaction paths of neutral H, C, N, O molecules). Energies of different
+        models are on different scales and must not be compared.
+
+        The weights, about 10 MB per model, are looked for in
+        ``$OXIDANE_AIMNET2_DIR`` or ``~/.cache/oxidane/aimnet2``. With
+        ``download=True`` missing files are fetched from the oxidane release and
+        checked against their published SHA-256 digests; ``$OXIDANE_AIMNET2_URL``
+        names a mirror. ``double_precision=True`` runs the network in double
+        precision, for tight minimisations and finite differences. A missing file
+        or failed download raises ``OSError``, an unknown name ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> model = ox.Aimnet2("aimnet2-nse")  # doctest: +SKIP
+        >>> water = [(0.0, 0.0, 0.117), (0.0, 0.757, -0.469), (0.0, -0.757, -0.469)]
+        >>> [round(q, 2) for q in model.evaluate([8, 1, 1], water)["charges"]]  # doctest: +SKIP
+        [-0.33, 0.16, 0.16]
+        """
+    @staticmethod
+    def from_files(weights: Union[str, PathLike[str]], dftd3: Union[str, PathLike[str]], *, double_precision: bool = False) -> Aimnet2:
+        r"""Loads a model from the files ``scripts/export_aimnet2.py`` writes:
+        its weights and the shared D3 tables. Nothing is downloaded.
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2.from_files("missing.safetensors", "dftd3.safetensors")
+        Traceback (most recent call last):
+        ...
+        OSError: could not read missing.safetensors: ...
+        """
+    @staticmethod
+    def models() -> List[str]:
+        r"""The model names the constructor takes.
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2.models()
+        ['aimnet2', 'aimnet2-nse', 'aimnet2-rxn']
+        """
+    @staticmethod
+    def weight_files(name: str) -> List[tuple[str, str, int]]:
+        r"""The published files a model needs, as ``(file, sha256, bytes)``: its
+        weights, then the D3 tables every model shares.
+
+        >>> import oxidane as ox
+        >>> [file for file, _, _ in ox.Aimnet2.weight_files("aimnet2-rxn")]
+        ['aimnet2_rxn_0.safetensors', 'dftd3.safetensors']
+        """
+    @staticmethod
+    def weights_url() -> str:
+        r"""Where missing weights are downloaded from, unless
+        ``$OXIDANE_AIMNET2_URL`` names a mirror.
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2.weights_url().startswith("https://")
+        True
+        """
+    @property
+    def species(self) -> List[int]:
+        r"""The elements the model was trained on, as atomic numbers.
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2("aimnet2-rxn").species  # doctest: +SKIP
+        [1, 6, 7, 8]
+        """
+    @property
+    def has_spin(self) -> bool:
+        r"""Whether the model takes a spin multiplicity (``aimnet2-nse``).
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2("aimnet2-nse").has_spin  # doctest: +SKIP
+        True
+        """
+    @property
+    def supports_charged_systems(self) -> bool:
+        r"""Whether the model accepts a nonzero total charge; ``aimnet2-rxn``
+        does not.
+
+        >>> import oxidane as ox
+        >>> ox.Aimnet2("aimnet2-rxn").supports_charged_systems  # doctest: +SKIP
+        False
+        """
+    def evaluate(self, numbers: Sequence[int], positions: Sequence[Sequence[float]], charge: float = 0.0, multiplicity: float = 1.0) -> Aimnet2Result:
+        r"""Energy, forces and charges at one geometry.
+
+        ``numbers`` are atomic numbers and ``positions`` one ``(x, y, z)`` per
+        atom in Å; ``multiplicity`` (2S+1) matters for ``aimnet2-nse`` only.
+        Returns a dict: ``energy`` (eV), ``forces`` (eV/Å, one tuple per atom),
+        ``charges``, ``spin_charges`` (``None`` unless the model has spin) and
+        the ``network_energy``, ``coulomb_energy`` and ``dispersion_energy``
+        parts. An element outside :attr:`species`, a charge the model does
+        not take or mismatched lengths raise ``ValueError``.
+
+        >>> import oxidane as ox
+        >>> model = ox.Aimnet2("aimnet2-nse")  # doctest: +SKIP
+        >>> methyl = [(0, 0, 0), (1.08, 0, 0), (-0.54, 0.935, 0), (-0.54, -0.935, 0)]
+        >>> round(sum(model.evaluate([6, 1, 1, 1], methyl, multiplicity=2)["spin_charges"]), 3)  # doctest: +SKIP
+        1.0
+        """
+    def evaluate_molecule(self, molecule: PyMolecule3D, charge: float = 0.0, multiplicity: float = 1.0) -> Aimnet2Result:
+        r""":meth:`evaluate` for the atoms and coordinates of a ``Molecule3D``.
+
+        >>> import oxidane as ox
+        >>> conformer = ox.Molecule("CCO").embed(seed=1)
+        >>> ox.Aimnet2("aimnet2").evaluate_molecule(conformer)["energy"] < 0  # doctest: +SKIP
+        True
+        """
+
 class CommonSubgraphMatch:
     r"""Atom and bond correspondences between two molecules, as the pairwise
     searches return them, each side in its own molecule's indices.

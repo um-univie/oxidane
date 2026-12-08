@@ -488,7 +488,7 @@ pub trait MoleculeGraph: MoleculeCore {
             other => other,
         };
         let mut bonds = self.get_all_skeleton_bonds();
-        bonds.sort_by(|a, b| ignore_direction(b.bond_order).cmp(&ignore_direction(a.bond_order)));
+        bonds.sort_by_key(|bond| std::cmp::Reverse(ignore_direction(bond.bond_order)));
         let mut number_of_non_single_bonds = 0;
         for bond in &bonds {
             if ignore_direction(bond.bond_order) != BondOrder::Single {

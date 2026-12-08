@@ -1318,11 +1318,11 @@ impl ReactionSmarts {
                         product_element: z_p,
                     });
                 }
-            } else if r_elem.is_none() && p_elem.is_some() {
+            } else if let (None, Some(product_element)) = (r_elem, p_elem) {
                 return Err(MassConservationError::ElementTransmutation {
                     map_index: index,
                     reactant_element: 0,
-                    product_element: p_elem.unwrap(),
+                    product_element,
                 });
             }
         }

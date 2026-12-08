@@ -32,7 +32,7 @@ fn uniqueness_is_by_atom_set_not_overlap() {
 #[test]
 fn a_limit_stops_a_combinatorial_search() {
     let molecule = MolecularGraph::from_smiles_single("CCCCCCCCCCCC").unwrap();
-    let query = parse_cxsmarts(&vec!["[#6]"; 12].join(".")).unwrap();
+    let query = parse_cxsmarts(&["[#6]"; 12].join(".")).unwrap();
     // Enumerating first and truncating afterwards would visit 12! mappings.
     assert_eq!(
         SMARTSMatcher::new(&query, &molecule)

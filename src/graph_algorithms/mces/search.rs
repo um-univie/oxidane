@@ -94,7 +94,7 @@ pub(super) fn find_blue_connected_components(
         results.push(new_product);
     }
 
-    results.sort_by(|a, b| b.graph.node_count().cmp(&a.graph.node_count()));
+    results.sort_by_key(|result| std::cmp::Reverse(result.graph.node_count()));
     results
 }
 

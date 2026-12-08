@@ -244,7 +244,7 @@ impl Tetrahedral {
         ctx: &mut Ctx,
         sorter: &Sorter,
         node: NodeId,
-        edges: &mut Vec<EdgeId>,
+        edges: &mut [EdgeId],
     ) -> Option<Priority> {
         let partition = get_groups(g, ctx, sorter, node, edges);
         match partition.len() {
@@ -259,7 +259,7 @@ impl Tetrahedral {
                 let reference = g.node(g.edge(edges[0]).end).atom;
                 g.rule6_ref = Some(reference);
                 prioritize(g, ctx, sorter, node, edges, true);
-                let first: Vec<EdgeId> = edges.clone();
+                let first: Vec<EdgeId> = edges.to_vec();
 
                 let reference = g.node(g.edge(edges[1]).end).atom;
                 g.rule6_ref = Some(reference);

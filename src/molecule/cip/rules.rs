@@ -705,7 +705,7 @@ pub(super) fn prioritize(
     ctx: &mut Ctx,
     sorter: &Sorter,
     node: NodeId,
-    edges: &mut Vec<EdgeId>,
+    edges: &mut [EdgeId],
     deep: bool,
 ) -> Priority {
     let mut unique = true;
@@ -746,7 +746,7 @@ pub(super) fn prioritize(
 pub(super) fn rank_independent_edges(
     g: &mut Digraph,
     ctx: &mut Ctx,
-    edges: &mut Vec<EdgeId>,
+    edges: &mut [EdgeId],
 ) -> Option<()> {
     for i in 0..edges.len() {
         let mut j = i;

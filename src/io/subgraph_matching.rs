@@ -53,6 +53,12 @@ pub struct MappingState {
     pub terminal_molecule: HashSet<usize>,
 }
 
+impl Default for MappingState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MappingState {
     /// Create a new empty mapping state
     pub fn new() -> Self {
@@ -115,10 +121,10 @@ impl MappingState {
                 None
             };
 
-            if let Some(neighbor_atom) = neighbor {
-                if !self.core_pattern_to_molecule.contains_key(&neighbor_atom) {
-                    self.terminal_pattern.insert(neighbor_atom);
-                }
+            if let Some(neighbor_atom) = neighbor
+                && !self.core_pattern_to_molecule.contains_key(&neighbor_atom)
+            {
+                self.terminal_pattern.insert(neighbor_atom);
             }
         }
 
@@ -147,10 +153,10 @@ impl MappingState {
                     None
                 };
 
-                if let Some(neighbor_atom) = neighbor {
-                    if !self.core_pattern_to_molecule.contains_key(&neighbor_atom) {
-                        self.terminal_pattern.insert(neighbor_atom);
-                    }
+                if let Some(neighbor_atom) = neighbor
+                    && !self.core_pattern_to_molecule.contains_key(&neighbor_atom)
+                {
+                    self.terminal_pattern.insert(neighbor_atom);
                 }
             }
         }
@@ -702,6 +708,10 @@ impl<'a> SMARTSMatcher<'a> {
     }
 
     /// The pattern and the three questions the search asks about it.
+    #[expect(
+        clippy::type_complexity,
+        reason = "closure types cannot be named in a type alias on stable Rust"
+    )]
     fn monomorphism(
         &self,
     ) -> Monomorphism<

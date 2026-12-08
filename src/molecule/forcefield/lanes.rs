@@ -29,7 +29,7 @@ pub(crate) trait Lanes: Copy {
         + core::ops::AddAssign;
 
     fn splat(self, value: f64) -> Self::Vector;
-    fn from_array(self, values: [f64; LANES]) -> Self::Vector;
+    fn load_array(self, values: [f64; LANES]) -> Self::Vector;
     fn to_array(self, vector: Self::Vector) -> [f64; LANES];
     fn sqrt(self, vector: Self::Vector) -> Self::Vector;
     /// `if_greater` where `left > right`, `otherwise` elsewhere.
@@ -129,7 +129,7 @@ impl<S: pulp::Simd> Lanes for Pulp<S> {
         PulpVector(self.0, [self.0.splat_f64s(value); LANES])
     }
     #[inline(always)]
-    fn from_array(self, values: [f64; LANES]) -> PulpVector<S> {
+    fn load_array(self, values: [f64; LANES]) -> PulpVector<S> {
         let mut parts = [self.0.splat_f64s(0.0); LANES];
         let (registers, _) = S::as_simd_f64s(&values);
         parts[..PulpVector::<S>::PARTS].copy_from_slice(registers);

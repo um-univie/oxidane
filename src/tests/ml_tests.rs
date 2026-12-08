@@ -249,8 +249,10 @@ fn normalization_scales_the_quantities_and_leaves_the_indicators_alone() {
 
     for (row, (before, after)) in batch
         .atom_features
-        .as_chunks::<ATOM_FEATURE_WIDTH>().0.iter()
-        .zip(scaled.chunks_exact(ATOM_FEATURE_WIDTH))
+        .as_chunks::<ATOM_FEATURE_WIDTH>()
+        .0
+        .iter()
+        .zip(scaled.as_chunks::<ATOM_FEATURE_WIDTH>().0)
         .enumerate()
     {
         for column in 0..ATOM_FEATURE_WIDTH {

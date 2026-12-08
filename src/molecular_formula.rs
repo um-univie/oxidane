@@ -610,7 +610,7 @@ impl MolecularFormula {
     ///
     /// # Arguments
     /// * `max_mass_difference` - The maximum mass difference between the monoisotopic peak and the
-    /// last peak in the isotopic pattern to be calculated.
+    ///   last peak in the isotopic pattern to be calculated.
     /// * `resolution` - Bins per dalton.
     /// # Examples
     /// ```
@@ -784,7 +784,7 @@ impl LanesOp for Axpy<'_> {
         let (x_chunks, x_tail) = x.as_chunks::<LANES>();
         let (y_chunks, y_tail) = y.as_chunks_mut::<LANES>();
         for (x, y) in x_chunks.iter().zip(y_chunks) {
-            *y = lanes.to_array(lanes.from_array(*y) + factor * lanes.from_array(*x));
+            *y = lanes.to_array(lanes.load_array(*y) + factor * lanes.load_array(*x));
         }
         for (x, y) in x_tail.iter().zip(y_tail) {
             *y += scale * x;

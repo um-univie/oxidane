@@ -200,11 +200,10 @@ impl MCSIterator {
             if let Some(&id1) = subgraph.clique_mapping.get(&vertex) {
                 clique_set.push(id1);
             }
-            if let Some(&(_, g2_node)) = subgraph.node_mapping.get(&vertex) {
-                if let Some(&id2) = subgraph.g2.clique_map.get(&g2_node) {
+            if let Some(&(_, g2_node)) = subgraph.node_mapping.get(&vertex)
+                && let Some(&id2) = subgraph.g2.clique_map.get(&g2_node) {
                     clique_set2.push(id2);
                 }
-            }
         }
         clique_set.sort_unstable();
         clique_set2.sort_unstable();

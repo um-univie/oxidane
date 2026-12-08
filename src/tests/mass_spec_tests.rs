@@ -28,11 +28,12 @@ fn net_charge(smiles: &str) -> i32 {
 }
 
 fn options(disconnect_metals: bool, neutralize: bool, strip_salts: bool) -> ParentOptions {
-    let mut options = ParentOptions::default();
-    options.disconnect_metals = disconnect_metals;
-    options.neutralize = neutralize;
-    options.strip_salts = strip_salts;
-    options
+    ParentOptions {
+        disconnect_metals,
+        neutralize,
+        strip_salts,
+        ..ParentOptions::default()
+    }
 }
 
 /// Every group here is one compound, and all its writings give one parent.
@@ -837,8 +838,10 @@ fn natural_isotope_labels_are_dropped_and_others_kept() {
     // A centre only the label made is no centre once it is gone.
     assert_eq!(parent("[12CH3][C@H](O)C"), parent("CC(O)C"));
     // Off, the labels stay as read.
-    let mut keep = ParentOptions::default();
-    keep.natural_isotopes = false;
+    let keep = ParentOptions {
+        natural_isotopes: false,
+        ..ParentOptions::default()
+    };
     assert_ne!(
         parent_smiles("[12CH3][12CH2]O", &keep).unwrap(),
         parent_smiles("CCO", &keep).unwrap()

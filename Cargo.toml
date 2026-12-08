@@ -55,6 +55,14 @@ rayon = "1.12.0"
 rustc-hash = "2.1.3"
 canonaut = "1.2.0"
 
+[lints.clippy]
+# Numeric kernels walk several parallel arrays (positions, gradients, masses)
+# by one atom index; an iterator chain over a single array would hide that.
+needless_range_loop = "allow"
+# `!(x < limit)` is used on purpose so that a NaN fails the test and takes the
+# guarded branch; `x >= limit` would let it through.
+neg_cmp_op_on_partial_ord = "allow"
+
 [dev-dependencies]
 # Tests and examples shuffle with rand; the library has its own `random::Rng`.
 rand = "0.10.3"

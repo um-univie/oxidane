@@ -224,6 +224,10 @@ pub(crate) struct SmilesWriteOrder {
     pub ring_closures: usize,
 }
 
+/// A ring-closure digit seen once and waiting for its partner, as the three
+/// slots the parser fills in: opening atom, closing atom and bond order.
+type OpenRingBond = (Option<usize>, Option<usize>, Option<BondOrder>);
+
 #[derive(Default)]
 pub struct SMILESParser<'a> {
     smiles: &'a str,
@@ -238,7 +242,7 @@ pub struct SMILESParser<'a> {
     current_atom_class: Option<usize>,
     last_bond_type: Option<BondOrder>,
     ring_number: Option<usize>,
-    ring_bonds: IntMap<usize, (Option<usize>, Option<usize>, Option<BondOrder>)>,
+    ring_bonds: IntMap<usize, OpenRingBond>,
     rings: Vec<(usize, usize, Option<BondOrder>)>,
     hydrogens: IntMap<usize, u8>,
     branch_stack: Vec<usize>,
@@ -509,8 +513,10 @@ impl<'a> SMILESParser<'a> {
         // its first atom and hand back an empty molecule. RDKit skips it.
         let smiles = smiles.trim_start();
         check_syntax(smiles, ring_closure_after_branch)?;
-        let mut parser = SMILESParser::default();
-        parser.smiles = smiles;
+        let mut parser = SMILESParser {
+            smiles,
+            ..SMILESParser::default()
+        };
         // One atom per two bytes is a generous upper bound for SMILES and
         // costs one allocation instead of the handful a growing vector takes.
         parser.atoms.reserve(smiles.len() / 2 + 1);
@@ -3958,7 +3964,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
     }
 }
 
-impl<M: ToSMILES + ?Sized> SmilesInternals for M {}
+impl<M: ToSMILES> SmilesInternals for M {}
 
 pub trait FromSMILES {
     fn from_smiles(smiles: &str) -> Result<Vec<Self>, SMILESParseError>

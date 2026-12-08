@@ -57,6 +57,11 @@ use crate::prelude::*;
 use chemistry_consts::ElementProperties;
 use rustc_hash::FxHashMap;
 
+/// The two atoms of a bond, as atom indices.
+type AtomPair = (usize, usize);
+/// A bond as its two atom indices and its bond order.
+type BondWithOrder = (usize, usize, u8);
+
 /// How the total charge is distributed over the atoms.
 #[derive(Debug, Clone)]
 pub enum ChargeSpec {
@@ -326,7 +331,7 @@ struct Search {
     chosen: Vec<usize>,
     group_sum: Vec<i32>,
     pi_left: Vec<i32>,
-    best: Option<(i64, Vec<usize>, Vec<(usize, usize, u8)>)>,
+    best: Option<(i64, Vec<usize>, Vec<BondWithOrder>)>,
 }
 
 impl Problem<'_> {
@@ -643,7 +648,7 @@ impl Problem<'_> {
             }
         }
         let total = adjacency.len();
-        if total % 2 != 0 {
+        if !total.is_multiple_of(2) {
             return None;
         }
         let mut mate = vec![usize::MAX; total];
@@ -1002,7 +1007,7 @@ pub fn assign_lewis_structure(
     let radicals_forced = problem
         .electron_parity
         .as_ref()
-        .is_some_and(|p| p.iter().any(|&x| x == 1));
+        .is_some_and(|p| p.contains(&1));
     problem.threshold = problem.suffix_cost[0]
         + W_RADICAL
             * problem
@@ -1180,7 +1185,7 @@ impl LewisTracker {
         &self,
         atomic_numbers: &[u8],
         positions: &[[f64; 3]],
-    ) -> (Vec<(usize, usize)>, FxHashMap<(usize, usize), u32>) {
+    ) -> (Vec<AtomPair>, FxHashMap<AtomPair, u32>) {
         let previous = self
             .bonds
             .as_deref()

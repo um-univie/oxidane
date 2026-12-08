@@ -1247,10 +1247,11 @@ fn a_geometry_no_shift_can_reach_is_kept() {
     // and arylidenes it would have kept. The bond's own ring membership is not
     // enough -- an exocyclic bond is not a ring bond, and it was the ring atom
     // at its far end that the aromatization reached.
-    for (first, second) in [(
+    {
+        let (first, second) = (
         "CC1=NN=C2N1NC(=O)/C(=C/C3=CC=C(C=C3)Cl)/S2",
         "CC1=NN=C2N1NC(=O)/C(=C\\C3=CC=C(C=C3)Cl)/S2",
-    )] {
+    );
         assert_eq!(key(first), key(second), "{first} and {second}");
     }
 

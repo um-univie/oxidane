@@ -320,7 +320,7 @@ fn label_auxiliary(
         }
     }
 
-    pending.sort_by(|a, b| b.0.cmp(&a.0));
+    pending.sort_by_key(|entry| std::cmp::Reverse(entry.0));
 
     let mut queue: Vec<(digraph::NodeId, Descriptor)> = Vec::new();
     let mut previous = i32::MAX;

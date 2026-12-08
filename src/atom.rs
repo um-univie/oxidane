@@ -65,10 +65,10 @@ pub(crate) fn isotope_mass(atomic_number: u8, mass_number: u16) -> Option<f64> {
     if atomic_number == WILDCARD_ATOMIC_NUMBER {
         return Some(0.0);
     }
-    if let Some(isotopes) = atomic_number.isotopes() {
-        if let Some(isotope) = isotopes.into_iter().find(|i| i.mass_number == mass_number) {
-            return Some(isotope.mass);
-        }
+    if let Some(isotopes) = atomic_number.isotopes()
+        && let Some(isotope) = isotopes.into_iter().find(|i| i.mass_number == mass_number)
+    {
+        return Some(isotope.mass);
     }
     // Elements without stable isotopes have a conventional nuclide mass even
     // when they have no natural-abundance isotope entries.

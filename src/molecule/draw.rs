@@ -399,11 +399,10 @@ fn render_highlighted<M: Molecule>(
         24.0
     };
     let (mut p, rings) = layout::depiction_with_cleanup(m, o.cleanup);
-    if let Some(given) = &o.coordinates {
-        if given.len() == m.len() && given.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+    if let Some(given) = &o.coordinates
+        && given.len() == m.len() && given.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
             p.clone_from(given);
         }
-    }
     let mut visible = visibility(m);
     let mut folded = vec![false; m.len()];
     if o.fold_stereo_hydrogens {

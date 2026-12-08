@@ -304,11 +304,10 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
     orient_components(m, &mut p, &visible);
     // Hidden ordinary hydrogens retain finite coordinates in atom-index order.
     for i in 0..n {
-        if !visible[i] {
-            if let Some(b) = m.atom_bonds()[i].first() {
+        if !visible[i]
+            && let Some(b) = m.atom_bonds()[i].first() {
                 p[i] = p[b.target()];
             }
-        }
     }
     (p, rings)
 }

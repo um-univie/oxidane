@@ -296,8 +296,8 @@ fn parents_with(
             } else {
                 plain
             };
-            let again = read_back(canonizer, &plain);
-            again
+            
+            read_back(canonizer, &plain)
         })
         .collect();
     parents.sort_by_cached_key(|component| component.to_smiles());
@@ -1061,7 +1061,7 @@ fn balance_fixed_charges(molecule: &mut MolecularGraph) -> bool {
 fn balance_the_record(mut parents: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
     let net: i32 = parents
         .iter()
-        .map(|component| component.formal_charge() as i32)
+        .map(|component| component.formal_charge())
         .sum();
     if net == 0 {
         return parents;

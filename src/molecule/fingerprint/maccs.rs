@@ -228,7 +228,7 @@ const PATTERNS: &[(usize, &str, usize)] = &[
 static COMPILED: LazyLock<Vec<(usize, CxSMARTSPattern, usize)>> = LazyLock::new(|| {
     PATTERNS
         .iter()
-        .filter_map(|&(key, smarts, threshold)| {
+        .map(|&(key, smarts, threshold)| {
             // A pattern this crate's parser cannot read would silently clear
             // its bit for every molecule, which is worse than saying so.
             // `*` in a published pattern means a heavy atom, and hydrogens
@@ -236,7 +236,7 @@ static COMPILED: LazyLock<Vec<(usize, CxSMARTSPattern, usize)>> = LazyLock::new(
             let smarts = smarts.replace('*', "[!#1]");
             let pattern = parse_cxsmarts(&smarts)
                 .unwrap_or_else(|error| panic!("MACCS key {key} ({smarts}) does not parse: {error}"));
-            Some((key, pattern, threshold))
+            (key, pattern, threshold)
         })
         .collect()
 });

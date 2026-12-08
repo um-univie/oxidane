@@ -629,14 +629,14 @@ fn lane_offsets<L: Lanes>(
         y[lane] = offset.y;
         z[lane] = offset.z;
     }
-    let (x, y, z) = (simd.from_array(x), simd.from_array(y), simd.from_array(z));
+    let (x, y, z) = (simd.load_array(x), simd.load_array(y), simd.load_array(z));
     ([x, y, z], x * x + y * y + z * z)
 }
 
 /// One lane-width of a parameter array.
 #[inline(always)]
 fn lane<L: Lanes>(simd: L, values: &[f64], start: usize) -> L::Vector {
-    simd.from_array([
+    simd.load_array([
         values[start],
         values[start + 1],
         values[start + 2],

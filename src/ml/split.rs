@@ -286,11 +286,11 @@ const SPLIT_SEED: u64 = 0x5350_4C49_5400_0001;
 pub fn hashed_side(key: &str, fractions: Fractions) -> Side {
     let mut hasher = StableHasher::new(SPLIT_SEED);
     let bytes = key.as_bytes();
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        hasher.write_u64(u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])));
+    let (words, rest) = bytes.as_chunks::<8>();
+    for &word in words {
+        hasher.write_u64(u64::from_le_bytes(word));
     }
-    for &byte in chunks.remainder() {
+    for &byte in rest {
         hasher.write_u8(byte);
     }
     // The top 53 bits, which is every bit an `f64` in `[0, 1)` can hold.

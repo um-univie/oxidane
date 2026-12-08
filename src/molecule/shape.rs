@@ -94,7 +94,7 @@ pub fn usr_reference_points(positions: &[Vector3D]) -> [Vector3D; 4] {
     }
     let mut centroid = Vector3D::default();
     for position in positions {
-        centroid = centroid + *position;
+        centroid += *position;
     }
     let count = positions.len() as f64;
     let centroid = Vector3D {
@@ -418,8 +418,7 @@ fn gyration_tensor(positions: &[Vector3D], weights: &[f64]) -> [[f64; 3]; 3] {
 
     let mut centre = Vector3D::default();
     for (position, weight) in positions[..count].iter().zip(weights.iter()) {
-        centre = centre
-            + Vector3D {
+        centre += Vector3D {
                 x: position.x * weight,
                 y: position.y * weight,
                 z: position.z * weight,
@@ -515,7 +514,7 @@ pub fn plane_of_best_fit(positions: &[Vector3D]) -> f64 {
     let count = positions.len() as f64;
     let mut centre = Vector3D::default();
     for position in positions {
-        centre = centre + *position;
+        centre += *position;
     }
     let centre = Vector3D {
         x: centre.x / count,

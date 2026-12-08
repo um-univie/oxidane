@@ -1,18 +1,18 @@
 # Checks
 
-GitHub Actions minutes are limited, and macOS and Windows runners count ten
-and two times. So the workflows are split by cost:
+The repository is public, so GitHub's standard runners cost no Actions
+minutes. Tests therefore run on every platform for every change; only the
+wheels, which take the longest, wait for a label or a release:
 
 | when | runs on GitHub |
 |---|---|
-| every pull request | Linux only: Rust check and tests, Python tests on 3.9 and 3.14 |
-| a push to `main` | Linux only: Python tests on 3.9 and 3.14 |
+| every pull request, push to `main` and `v*` tag | Rust tests on Linux (x86-64 and ARM64), macOS and Windows; clippy and rustdoc with warnings as errors; a check with the default features and one with the `rust-version` of `Cargo.toml`; Python tests on Linux (3.9, 3.14 and ARM64), macOS and Windows |
 | changes to Markdown, `docs/`, `assets/` or `LICENSE` only | nothing |
-| pull request labelled `full-ci`, a `v*` tag, or "Run workflow" on the Actions tab | everything: tests on Linux, macOS and Windows, and the wheels for all eight platforms |
+| pull request labelled `full-ci`, a `v*` tag, or "Run workflow" on the Actions tab | also the wheels for all eight platforms |
 
 A newer push to a pull request cancels the run still going for the older one.
-Add the `full-ci` label to a pull request before merging anything that could
-behave differently on macOS or Windows, and before a release.
+Add the `full-ci` label to a pull request that changes the build of the Python
+package, and before a release.
 
 ## Running the checks locally
 
@@ -25,8 +25,9 @@ scripts/ci-local.sh --pr 12 --report       # a pull request, result posted to Gi
 scripts/ci-local.sh --ref main --repo your-name/oxidane
 ```
 
-- **rust:** `cargo check` of every target, `cargo test`, and rustdoc with
-  warnings as errors, all with every feature.
+- **rust:** clippy of every target and rustdoc, both with warnings as errors,
+  `cargo check` with the default features, and `cargo test` with every
+  feature.
 - **python:** the binding tests on Python 3.9 and 3.14.
 - **wheels:** cross-builds the abi3 wheels for Linux (glibc and musl, x86-64
   and ARM64), macOS (Intel and Apple silicon) and Windows x64, then installs and

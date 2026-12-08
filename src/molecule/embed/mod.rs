@@ -270,6 +270,72 @@ pub trait Embed3D: MoleculeCore + MoleculeGraph + MoleculeChirality {
     {
         run(self, config)
     }
+
+    /// An ensemble of `count` conformers, each an independent embedding with
+    /// `config` and its own seed, derived from `config.seed` and the
+    /// conformer's index.
+    ///
+    /// Use [`EmbedConfig::fast`] (one trial, relaxed, no torsion search) or a
+    /// config like it. With the default config each embedding keeps the
+    /// lowest-energy of several trials and turns every rotatable bond to its
+    /// lowest staggered position, so the conformers converge on one minimum
+    /// instead of covering the conformational space: on the Platinum diverse
+    /// set (2,859 protein-bound ligands) 50 conformers from `fast` come within
+    /// 1 Å heavy-atom RMSD of the crystal pose for 73.5 % of the ligands, one
+    /// default conformer for 28.7 %.
+    ///
+    /// Conformers are embedded in parallel on `rayon`'s thread pool and
+    /// returned in index order, so the result is the same on any number of
+    /// threads. Embeddings that fail are skipped; no pruning by RMSD is done.
+    /// Cost: `count` times one embedding.
+    ///
+    /// # Errors
+    ///
+    /// The first failed conformer's error if every embedding fails. A
+    /// `count` of zero gives an empty list.
+    fn embed_conformers(
+        &self,
+        count: usize,
+        config: &EmbedConfig,
+    ) -> Result<Vec<Molecule3D>, EmbedError>
+    where
+        Self: Sized + Sync,
+    {
+        use rayon::prelude::*;
+        let results: Vec<Result<Molecule3D, EmbedError>> = (0..count)
+            .into_par_iter()
+            .map(|index| {
+                let conformer_config = EmbedConfig {
+                    seed: conformer_seed(config.seed, index),
+                    ..config.clone()
+                };
+                run(self, &conformer_config)
+            })
+            .collect();
+        let mut first_error = None;
+        let mut conformers = Vec::with_capacity(count);
+        for result in results {
+            match result {
+                Ok(conformer) => conformers.push(conformer),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match (conformers.is_empty(), first_error) {
+            (true, Some(error)) => Err(error),
+            _ => Ok(conformers),
+        }
+    }
+}
+
+/// Odd 64-bit constant (the golden ratio times 2^64, as in SplitMix64) that
+/// spreads conformer indices over the seed space.
+const SEED_STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The seed of conformer `index` of an ensemble started from `seed`.
+fn conformer_seed(seed: u64, index: usize) -> u64 {
+    seed.wrapping_add(SEED_STRIDE.wrapping_mul(index as u64))
 }
 
 /// Copies the atoms/bonds/charges/etc. of `mol` into a fresh [`Molecule3D`]

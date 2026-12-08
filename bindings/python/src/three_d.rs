@@ -21,6 +21,21 @@ pub(crate) fn embed(graph: &MolecularGraph, seed: Option<u64>, fast: bool) -> Py
         .map_err(|error| PyValueError::new_err(format!("could not embed the molecule: {error}")))
 }
 
+pub(crate) fn conformers(
+    graph: &MolecularGraph,
+    count: usize,
+    seed: Option<u64>,
+    fast: bool,
+) -> PyResult<Vec<Molecule3D>> {
+    let mut config = if fast { EmbedConfig::fast() } else { EmbedConfig::default() };
+    if let Some(seed) = seed {
+        config.seed = seed;
+    }
+    graph
+        .embed_conformers(count, &config)
+        .map_err(|error| PyValueError::new_err(format!("could not embed the molecule: {error}")))
+}
+
 fn untyped(error: oxidane::molecule::forcefield::UntypedAtom) -> PyErr {
     PyValueError::new_err(format!("neither MMFF94 nor UFF types this molecule: {error:?}"))
 }

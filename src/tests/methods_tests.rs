@@ -47,3 +47,30 @@ fn conformer_methods_match_the_force_field() {
     assert_eq!(conformer.usr(), usr(&conformer.positions));
     assert_eq!(conformer.usrcat().len(), 60);
 }
+
+#[test]
+fn conformer_ensembles_are_reproducible_and_cover_more_than_one_minimum() {
+    use crate::molecule::embed::{Embed3D, EmbedConfig};
+    let molecule = MolecularGraph::from_smiles_single("CCCCCCO").unwrap();
+    let config = EmbedConfig::fast();
+    let first = molecule.embed_conformers(6, &config).unwrap();
+    let again = molecule.embed_conformers(6, &config).unwrap();
+    assert_eq!(first.len(), 6);
+    assert!(
+        first
+            .iter()
+            .zip(&again)
+            .all(|(a, b)| a.positions == b.positions),
+        "same seed, same ensemble"
+    );
+    let distinct = first
+        .iter()
+        .skip(1)
+        .filter(|c| c.positions != first[0].positions)
+        .count();
+    assert!(
+        distinct > 0,
+        "different conformer seeds give different conformers"
+    );
+    assert!(molecule.embed_conformers(0, &config).unwrap().is_empty());
+}

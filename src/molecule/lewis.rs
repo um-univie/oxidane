@@ -1139,6 +1139,109 @@ pub fn bonds_from_geometry(
     bonds
 }
 
+/// Bonds at least this long, as a multiple of the sum of the two covalent
+/// radii, may be left out when no Lewis structure fits the bonds as found.
+///
+/// The value separates the two populations seen on QM9 (B3LYP equilibrium
+/// geometries): in the molecules where the distance cutoff bonded an atom
+/// across a strained ring -- a five-bonded carbon in an oxetane-fused cage --
+/// the spurious bond lay at 1.156 to 1.200 times the radius sum, and the
+/// longest real bond of the same molecules at most at 1.144.
+pub const LOOSE_BOND_RATIO: f64 = 1.10;
+
+/// The most bonds [`assign_lewis_structure_from_geometry`] leaves out.
+pub const MAX_LEFT_OUT_BONDS: usize = 3;
+
+/// [`assign_lewis_structure`] on the `bonds` among atoms at `positions`, and,
+/// when no structure fits them, on the bonds left after leaving out the
+/// fewest *loose* ones, those at least [`LOOSE_BOND_RATIO`] times the sum of
+/// the covalent radii.
+///
+/// A distance cutoff cannot tell a long bond from a short contact: across a
+/// strained four-membered ring the two far atoms come within it, and an atom
+/// gets more bonds than its shell can hold. That no Lewis structure exists is
+/// the evidence that a bond is spurious, so nothing is left out while one
+/// does. Among the sets of loose bonds of the smallest size that make a
+/// structure fit, the first in order of decreasing length is taken (ties by
+/// atom index), so the longest contacts go first. At most
+/// [`MAX_LEFT_OUT_BONDS`] bonds are left out, which bounds the search by
+/// `C(loose, 3)` calls; the search over each remaining bond set is exact.
+///
+/// Returns the structure and the bonds it was built on.
+///
+/// # Errors
+///
+/// What [`assign_lewis_structure`] returns for the bonds as given, when no
+/// allowed set of left-out bonds makes a structure fit.
+pub fn assign_lewis_structure_from_geometry(
+    atomic_numbers: &[u8],
+    positions: &[[f64; 3]],
+    bonds: &[(usize, usize)],
+    charges: &ChargeSpec,
+    previous: Option<&MolecularGraph>,
+    options: &LewisOptions,
+) -> Result<(MolecularGraph, Vec<(usize, usize)>), LewisError> {
+    let build = |kept: &[(usize, usize)]| {
+        let mut connectivity = MolecularGraph::from_atoms(
+            &atomic_numbers
+                .iter()
+                .map(|&z| crate::atom::Atom::new(z))
+                .collect::<Vec<_>>(),
+        );
+        for &(a, b) in kept {
+            connectivity.add_bond(a, b, BondOrder::Single);
+        }
+        connectivity
+    };
+    let first = match assign_lewis_structure(&build(bonds), charges, previous, options) {
+        Ok(structure) => return Ok((structure, bonds.to_vec())),
+        Err(LewisError::Infeasible) => LewisError::Infeasible,
+        Err(other) => return Err(other),
+    };
+    let ratio = |a: usize, b: usize| -> Option<f64> {
+        let (p, q) = (positions.get(a)?, positions.get(b)?);
+        let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+        Some(d / (atomic_numbers[a].covalent_radius()? + atomic_numbers[b].covalent_radius()?))
+    };
+    let mut loose: Vec<(f64, (usize, usize))> = bonds
+        .iter()
+        .filter_map(|&(a, b)| ratio(a, b).map(|r| (r, key(a, b))))
+        .filter(|&(r, _)| r >= LOOSE_BOND_RATIO)
+        .collect();
+    loose.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+    for size in 1..=MAX_LEFT_OUT_BONDS.min(loose.len()) {
+        let mut chosen: Vec<usize> = (0..size).collect();
+        loop {
+            let left_out: rustc_hash::FxHashSet<(usize, usize)> =
+                chosen.iter().map(|&i| loose[i].1).collect();
+            let kept: Vec<(usize, usize)> = bonds
+                .iter()
+                .copied()
+                .filter(|&(a, b)| !left_out.contains(&key(a, b)))
+                .collect();
+            match assign_lewis_structure(&build(&kept), charges, previous, options) {
+                Ok(structure) => return Ok((structure, kept)),
+                Err(LewisError::Infeasible) => {}
+                Err(other) => return Err(other),
+            }
+            // Next combination of `size` indices into `loose`, in
+            // lexicographic order, which is decreasing bond length.
+            let mut i = size;
+            while i > 0 && chosen[i - 1] == loose.len() - size + i - 1 {
+                i -= 1;
+            }
+            if i == 0 {
+                break;
+            }
+            chosen[i - 1] += 1;
+            for j in i..size {
+                chosen[j] = chosen[j - 1] + 1;
+            }
+        }
+    }
+    Err(first)
+}
+
 /// Perceives a sequence of geometries of the same atoms, as along a molecular
 /// dynamics trajectory, each from the one before: bonds with hysteresis
 /// ([`bonds_from_geometry`]) and electrons with the previous structure as the
@@ -1235,20 +1338,18 @@ impl LewisTracker {
         charges: &ChargeSpec,
     ) -> Result<MolecularGraph, LewisError> {
         let (bonds, stretched) = self.bonds_and_stretch(atomic_numbers, positions);
-        let mut connectivity = MolecularGraph::from_atoms(
-            &atomic_numbers
-                .iter()
-                .map(|&z| crate::atom::Atom::new(z))
-                .collect::<Vec<_>>(),
-        );
-        for &(a, b) in &bonds {
-            connectivity.add_bond(a, b, BondOrder::Single);
-        }
         let previous = self
             .structure
             .as_ref()
             .filter(|_| self.continues(atomic_numbers));
-        let structure = assign_lewis_structure(&connectivity, charges, previous, &self.options)?;
+        let (structure, bonds) = assign_lewis_structure_from_geometry(
+            atomic_numbers,
+            positions,
+            &bonds,
+            charges,
+            previous,
+            &self.options,
+        )?;
         self.bonds = Some(bonds);
         self.stretched = stretched;
         self.structure = Some(structure.clone());

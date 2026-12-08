@@ -1475,6 +1475,33 @@ impl PyMolecule {
         let inner = py.detach(move || three_d::embed(&graph, seed, fast))?;
         Ok(PyMolecule3D { inner })
     }
+    /// ``n`` conformers, each an independent embedding with its own seed,
+    /// derived from ``seed``; embedded in parallel outside the GIL and
+    /// returned in a fixed order, so the same ``seed`` gives the same list.
+    ///
+    /// ``fast=True`` (the default) runs one relaxed trial per conformer
+    /// without torsion search, which is what covers the conformational
+    /// space. ``fast=False`` makes each conformer the best of several trials
+    /// with every rotatable bond turned to its lowest position, and the
+    /// conformers then converge on one minimum. Embeddings that fail are left
+    /// out; there is no pruning by RMSD.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> conformers = ox.Molecule("CCCCCCO").conformers(5, seed=1)
+    /// >>> len(conformers), conformers[0].num_atoms()
+    /// (5, 21)
+    #[pyo3(signature = (n=10, *, seed=None, fast=true))]
+    fn conformers(
+        &self,
+        py: Python<'_>,
+        n: usize,
+        seed: Option<u64>,
+        fast: bool,
+    ) -> PyResult<Vec<PyMolecule3D>> {
+        let graph = self.inner.clone();
+        let found = py.detach(move || three_d::conformers(&graph, n, seed, fast))?;
+        Ok(found.into_iter().map(|inner| PyMolecule3D { inner }).collect())
+    }
     /// The drug-likeness descriptors of :func:`descriptors` as one dict.
     ///
     /// >>> import oxidane as ox

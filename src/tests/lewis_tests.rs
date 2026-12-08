@@ -243,3 +243,70 @@ fn the_tracker_follows_a_trajectory() {
         assert_eq!(g.charges()[0], 1);
     }
 }
+
+/// QM9 molecule 3541 (B3LYP geometry): an oxetane fused into a cage, where the
+/// two far atoms of the four-membered ring come within the distance cutoff and
+/// one carbon gets five bonds. No Lewis structure fits; leaving out that one
+/// long contact gives the GDB-17 graph the geometry was built from.
+const QM9_3541: &str = "15
+gdb 3541
+C -0.0285058724 1.5837289519 -0.0089789934
+C 1.5082015778 1.8689951493 -0.0226979615
+C 2.0488202086 0.4443154191 0.0126944634
+C 1.1429772208 -0.4851854355 -0.8486504492
+O 1.3602663086 -1.6116285807 0.069630923
+C 1.1501040899 -0.4383420853 0.929029499
+C -0.0211341802 0.0600575254 0.0311221006
+H -0.5274297878 2.0173165744 0.8632385623
+H -0.5345675888 1.9709391206 -0.8987273865
+H 1.8261513118 2.4091038199 -0.9198474811
+H 1.833265032 2.4556079026 0.842114998
+H 3.1223186663 0.2587199698 0.0132819234
+H 1.170874412 -0.6868391546 -1.9204724189
+H 1.1866268379 -0.5832786889 2.0097255705
+H -0.9563389265 -0.4984185981 0.0495868705
+";
+
+#[test]
+fn a_contact_across_a_strained_ring_is_left_out_when_no_structure_fits() {
+    use crate::molecule::lewis::{LOOSE_BOND_RATIO, assign_lewis_structure_from_geometry};
+    use chemistry_consts::ElementProperties;
+    let path = std::env::temp_dir().join(format!("qm9_3541_{}.xyz", std::process::id()));
+    std::fs::write(&path, QM9_3541).unwrap();
+    let mut read = Molecule3D::from_xyz(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    let mut molecule = read.remove(0);
+
+    let positions: Vec<[f64; 3]> = molecule.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let bonds = bonds_from_geometry(
+        molecule.atomic_numbers(),
+        &positions,
+        None,
+        crate::consts::BOND_TOLERANCE,
+        crate::consts::BOND_TOLERANCE,
+    );
+    let (_, kept) = assign_lewis_structure_from_geometry(
+        molecule.atomic_numbers(),
+        &positions,
+        &bonds,
+        &ChargeSpec::Total(0),
+        None,
+        &LewisOptions::default(),
+    )
+    .expect("a structure fits once the contact is gone");
+    assert_eq!(kept.len() + 1, bonds.len(), "exactly one bond is left out");
+    let (a, b) = *bonds.iter().find(|bond| !kept.contains(bond)).unwrap();
+    let d = molecule.positions[a].distance(&molecule.positions[b]);
+    let sum = molecule.atomic_numbers()[a].covalent_radius().unwrap()
+        + molecule.atomic_numbers()[b].covalent_radius().unwrap();
+    assert!(
+        d / sum >= LOOSE_BOND_RATIO,
+        "the bond left out is a long contact"
+    );
+
+    molecule.identify_bond_types();
+    let expected = MolecularGraph::from_smiles_single("O1C2C3CCC2C13")
+        .unwrap()
+        .to_canonical_smiles();
+    assert_eq!(molecule.to_canonical_smiles(), expected);
+}

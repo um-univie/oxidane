@@ -604,6 +604,7 @@ Bemis-Murcko scaffold (`murcko_scaffold`, `murcko_framework`,
 import oxidane as ox
 
 conformer = ox.Molecule("CC(=O)Nc1ccc(O)cc1").embed(seed=1)  # Molecule3D
+ensemble = ox.Molecule("CC(=O)Nc1ccc(O)cc1").conformers(50, seed=1)  # [Molecule3D]
 conformer.force_field()          # 'MMFF94' (UFF where MMFF94 cannot type an atom)
 energy = conformer.minimize()    # kcal/mol, coordinates updated in place
 sdf = conformer.to_sdf("paracetamol", {"energy": energy})
@@ -611,8 +612,11 @@ frames = ox.Molecule3D.read_xyz("trajectory.xyz")  # [(comment, Molecule3D), ...
 ```
 
 `embed` runs distance geometry and minimizes the result; `seed` makes it
-reproducible. `read_xyz` assigns bond orders, formal charges and unpaired
-electrons to every frame by an exact search over Lewis structures, and
+reproducible. It returns one low-energy conformer; `conformers` returns `n`
+independent ones, embedded in parallel, for covering the conformational
+space. `read_xyz` assigns bond orders, formal charges and unpaired
+electrons to every frame by an exact search over Lewis structures (leaving
+out a long contact across a strained ring when no structure fits otherwise), and
 `perceive_bond_orders` does the same for a `Molecule3D` read otherwise.
 `to_xyz`, `to_molblock` and `to_sdf` write conformers; `usr`, `usrcat` and
 `shape_descriptors` describe their shape.

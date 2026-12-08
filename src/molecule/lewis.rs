@@ -1139,6 +1139,250 @@ pub fn bonds_from_geometry(
     bonds
 }
 
+/// Charges a ligand may take in the dative model, from a tetra-anion such as
+/// EDTA or two porphyrin-like dianions joined, to a dication.
+const LIGAND_CHARGES: std::ops::RangeInclusive<i32> = -4..=2;
+
+/// Pauling electronegativity (times ten, as [`electronegativity`]) from which
+/// a donor bonded to a metal is expected to keep a full octet of its own:
+/// nitrogen (3.04) and above. Below it, a carbene carbon, a phosphorus or a
+/// sulfur may lean on the metal for the electrons it lacks.
+const OWN_OCTET_ELECTRONEGATIVITY: i64 = 30;
+
+/// Whether `atomic_number` is outside the electron model ([`shell`]): a
+/// transition metal, lanthanide or actinide, whose bonds are taken as dative.
+fn is_metal_centre(atomic_number: u8) -> bool {
+    shell(atomic_number).is_none()
+}
+
+/// Positive formal charges with no negative charge within two bonds: the
+/// isolated cations of a structure, as opposed to the adjacent pairs of a
+/// carbonyl ligand, an isocyanide, a nitro group or an N-oxide.
+fn isolated_cations(structure: &MolecularGraph) -> i64 {
+    let charges = structure.charges();
+    let mut count = 0;
+    for (atom, &q) in charges.iter().enumerate() {
+        if q <= 0 {
+            continue;
+        }
+        let near_anion = structure.atom_bonds()[atom].iter().any(|b| {
+            charges[b.target()] < 0
+                || structure.atom_bonds()[b.target()].iter().any(|c| charges[c.target()] < 0)
+        });
+        if !near_anion {
+            count += i64::from(q);
+        }
+    }
+    count
+}
+
+/// [`assign_lewis_structure`] for atoms that include metals outside the
+/// electron model, with every bond to such a metal dative.
+///
+/// The metal's bonds are set aside and each ligand -- each connected piece of
+/// the rest -- gets the structure and the charge that suit it alone: fewest
+/// unpaired electrons, then fewest electrons missing from octets, then fewest
+/// formal charges, then fewest cations without an anion within two bonds,
+/// then the smallest charge,
+/// and on a tie the negative one, since a ligand gives its electrons to the
+/// metal. Within one charge, a structure with the charge on a donor atom is
+/// preferred among those the search finds equally good. A donor less electronegative than nitrogen may
+/// lack two electrons per metal bond without cost, so a carbene or a
+/// carbonyl stays neutral while an oxide or an amide is anionic. The metals
+/// take what charge is left, split as evenly as possible in atom order, and
+/// their bonds come back as dative bonds from the donor, `[O-]->[Pd+2]`. This
+/// is the formal-charge picture of a coordination compound, in which the
+/// metal's charge is its oxidation state.
+///
+/// Without the split, a metal outside the model holds charge zero and every
+/// donor bond to it must be balanced by charges on the ligands; with several
+/// aromatic ligands the search then faces a plateau of equal-cost assignments
+/// and does not finish (953 of 956 tmQMg complexes past five seconds). Split,
+/// each ligand is a small search of its own: `|LIGAND_CHARGES|` calls per
+/// ligand.
+///
+/// # Errors
+///
+/// [`LewisError::Infeasible`] if some ligand has no structure at any charge
+/// in [`LIGAND_CHARGES`]; [`LewisError::TooComplex`] as for
+/// [`assign_lewis_structure`].
+fn assign_with_metal_centres(
+    atomic_numbers: &[u8],
+    bonds: &[(usize, usize)],
+    total: i32,
+    options: &LewisOptions,
+) -> Result<MolecularGraph, LewisError> {
+    let n = atomic_numbers.len();
+    let metal: Vec<bool> = atomic_numbers.iter().map(|&z| is_metal_centre(z)).collect();
+    let mut metal_degree = vec![0usize; n];
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for &(a, b) in bonds {
+        match (metal[a], metal[b]) {
+            (false, false) => {
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+            (true, false) => metal_degree[b] += 1,
+            (false, true) => metal_degree[a] += 1,
+            (true, true) => {}
+        }
+    }
+    let mut ligands: Vec<Vec<usize>> = Vec::new();
+    let mut ligand_of: FxHashMap<usize, usize> = FxHashMap::default();
+    for atom in (0..n).filter(|&a| !metal[a]) {
+        let root = find(&mut parent, atom);
+        let index = *ligand_of.entry(root).or_insert_with(|| {
+            ligands.push(Vec::new());
+            ligands.len() - 1
+        });
+        ligands[index].push(atom);
+    }
+
+    let mut out = MolecularGraph::from_atoms(
+        &atomic_numbers.iter().map(|&z| crate::atom::Atom::new(z)).collect::<Vec<_>>(),
+    );
+    let mut ligand_charge = 0;
+    for atoms in &ligands {
+        let local: FxHashMap<usize, usize> = atoms.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        let mut piece = MolecularGraph::from_atoms(
+            &atoms.iter().map(|&a| crate::atom::Atom::new(atomic_numbers[a])).collect::<Vec<_>>(),
+        );
+        for &(a, b) in bonds {
+            if let (Some(&i), Some(&j)) = (local.get(&a), local.get(&b)) {
+                piece.add_bond(i, j, BondOrder::Single);
+            }
+        }
+        let touches_metal = atoms.iter().any(|&a| metal_degree[a] > 0);
+        // A donor gives the metal a lone pair, so among structures that tie
+        // on charges the one with its charge on the donor -- the carbanion
+        // of an alkyl, not its enolate -- is preferred, through the search's
+        // least-change tie-breaker against a structure charged there.
+        let mut hint = piece.clone();
+        for (i, &atom) in atoms.iter().enumerate() {
+            hint.charges_mut()[i] = if metal_degree[atom] > 0 { -1 } else { 0 };
+        }
+        let hint = touches_metal.then_some(&hint);
+        let mut best: Option<((i64, i64, i64, i64, i32, bool), i32, MolecularGraph)> = None;
+        let mut too_complex = false;
+        // Smallest charges first, the preferred sign first among equals; once
+        // a structure without unpaired electrons or missing octets is in
+        // hand, no later charge can beat it and none is searched, which
+        // spares proving that an implausible charge has no structure.
+        // A charge that leaves an odd number of electrons forces an unpaired
+        // one, and searching where it could sit in a large aromatic ligand is
+        // slow; those charges come after all the others.
+        let electrons: i32 = atoms.iter().filter_map(|&a| shell(atomic_numbers[a])).map(|(v, _)| v).sum();
+        let mut order: Vec<i32> = LIGAND_CHARGES.collect();
+        order.sort_by_key(|&q| ((electrons - q) % 2 != 0, q.abs(), if touches_metal { q > 0 } else { q < 0 }));
+        for charge in order {
+            // The order is the preference among structures without unpaired
+            // electrons or missing octets, so the first such one wins.
+            // Every charge counts at least |q| towards the charges a
+            // structure carries, so once one without unpaired electrons,
+            // missing octets or isolated cations is in hand, a charge of at
+            // least that many cannot beat it.
+            if best.as_ref().is_some_and(|((u, m, total, isolated, _, _), _, _)| {
+                *u == 0 && *m == 0 && *isolated == 0 && i64::from(charge.abs()) >= *total
+            }) {
+                break;
+            }
+            let structure = match assign_lewis_structure(&piece, &ChargeSpec::Total(charge), hint, options) {
+                Ok(s) => s,
+                Err(LewisError::Infeasible) => continue,
+                Err(LewisError::TooComplex) => {
+                    too_complex = true;
+                    continue;
+                }
+                Err(other) => return Err(other),
+            };
+            let mut unpaired = 0i64;
+            let mut short = 0i64;
+            let charges_total: i64 = structure.charges().iter().map(|&q| i64::from(q.unsigned_abs())).sum();
+            let isolated = isolated_cations(&structure);
+            for (i, &atom) in atoms.iter().enumerate() {
+                let z = atomic_numbers[atom];
+                unpaired += i64::from(structure.radical_states()[i]);
+                if !wants_octet(z) {
+                    continue;
+                }
+                let Some((valence, _)) = shell(z) else { continue };
+                let bonding: i32 = structure.atom_bonds()[i]
+                    .iter()
+                    .map(|b| match b.bond_order() {
+                        BondOrder::Double => 2,
+                        BondOrder::Triple => 3,
+                        _ => 1,
+                    })
+                    .sum();
+                let nonbonding = valence - i32::from(structure.charges()[i]) - bonding;
+                let missing = i64::from((8 - (2 * bonding + nonbonding)).max(0));
+                let excused = if electronegativity(z) < OWN_OCTET_ELECTRONEGATIVITY {
+                    2 * metal_degree[atom] as i64
+                } else {
+                    0
+                };
+                short += (missing - excused).max(0);
+            }
+            // Smaller is better: unpaired electrons, missing octets, formal
+            // charges, cations with no anion within two bonds (an oxonium in
+            // a ligand that could instead be a phenolate, unlike the adjacent
+            // pair of a carbonyl or a nitro group), size of the ligand's
+            // charge, then the sign a ligand of a metal should have.
+            let key = (
+                unpaired,
+                short,
+                charges_total,
+                isolated,
+                charge.abs(),
+                if touches_metal { charge > 0 } else { charge < 0 },
+            );
+            if best.as_ref().is_none_or(|(k, _, _)| key < *k) {
+                best = Some((key, charge, structure));
+            }
+        }
+        let Some((_, charge, structure)) = best else {
+            return Err(if too_complex { LewisError::TooComplex } else { LewisError::Infeasible });
+        };
+        ligand_charge += charge;
+        for (i, &atom) in atoms.iter().enumerate() {
+            out.charges_mut()[atom] = structure.charges()[i];
+            out.radical_states_mut()[atom] = structure.radical_states()[i];
+            for b in &structure.atom_bonds()[i] {
+                if i < b.target() {
+                    out.add_bond(atom, atoms[b.target()], b.bond_order());
+                }
+            }
+        }
+    }
+    for &(a, b) in bonds {
+        match (metal[a], metal[b]) {
+            (false, true) => out.add_bond(a, b, BondOrder::Coordinate),
+            (true, false) => out.add_bond(b, a, BondOrder::Coordinate),
+            (true, true) => out.add_bond(a, b, BondOrder::Single),
+            (false, false) => {}
+        }
+    }
+    let metals: Vec<usize> = (0..n).filter(|&a| metal[a]).collect();
+    if !metals.is_empty() {
+        let left = total - ligand_charge;
+        let count = metals.len() as i32;
+        for (k, &atom) in metals.iter().enumerate() {
+            let share = left.div_euclid(count) + i32::from((k as i32) < left.rem_euclid(count));
+            out.charges_mut()[atom] = share.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
+        }
+    } else if ligand_charge != total {
+        return Err(LewisError::Infeasible);
+    }
+    Ok(out)
+}
+
 /// Bonds at least this long, as a multiple of the sum of the two covalent
 /// radii, may be left out when no Lewis structure fits the bonds as found.
 ///
@@ -1193,7 +1437,20 @@ pub fn assign_lewis_structure_from_geometry(
         }
         connectivity
     };
-    let first = match assign_lewis_structure(&build(bonds), charges, previous, options) {
+    // Bonds to a metal outside the electron model are dative; see
+    // `assign_with_metal_centres`.
+    let solve = |kept: &[(usize, usize)]| -> Result<MolecularGraph, LewisError> {
+        let metal_bonded = kept
+            .iter()
+            .any(|&(a, b)| is_metal_centre(atomic_numbers[a]) || is_metal_centre(atomic_numbers[b]));
+        match charges {
+            ChargeSpec::Total(total) if metal_bonded => {
+                assign_with_metal_centres(atomic_numbers, kept, *total, options)
+            }
+            _ => assign_lewis_structure(&build(kept), charges, previous, options),
+        }
+    };
+    let first = match solve(bonds) {
         Ok(structure) => return Ok((structure, bonds.to_vec())),
         Err(LewisError::Infeasible) => LewisError::Infeasible,
         Err(other) => return Err(other),
@@ -1219,7 +1476,7 @@ pub fn assign_lewis_structure_from_geometry(
                 .copied()
                 .filter(|&(a, b)| !left_out.contains(&key(a, b)))
                 .collect();
-            match assign_lewis_structure(&build(&kept), charges, previous, options) {
+            match solve(&kept) {
                 Ok(structure) => return Ok((structure, kept)),
                 Err(LewisError::Infeasible) => {}
                 Err(other) => return Err(other),

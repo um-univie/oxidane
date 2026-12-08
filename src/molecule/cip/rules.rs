@@ -291,10 +291,20 @@ fn compare_rule4b(
         // separated by an earlier rule; if they reach here, decline to decide.
         return 0;
     }
-    if a_refs.len() == 1 && b_refs.len() == 1 {
+    // As RDKit's `Rule4b::compare`: the first substituent's references decide
+    // which comparison is made. With one, its pairs are compared against the
+    // other's first reference, also when the other's sphere is evenly split
+    // and so carries two -- the like pair (R,R) against the unlike pair (R,S)
+    // of two otherwise identical branches. With several, the sorted pair
+    // lists are compared in turn (only as far as both have lists, where the
+    // C++ would read past the end).
+    if a_refs.is_empty() {
+        return 0;
+    }
+    if a_refs.len() == 1 {
         return compare_pairs(g, ctx, Rule::R4b(reference), a_end, b_end, a_refs[0], b_refs[0]);
     }
-    if a_refs.len() > 1 && a_refs.len() == b_refs.len() {
+    {
         let mut a_lists: Vec<PairList> = a_refs.iter().map(|&d| PairList::with_ref(d)).collect();
         let mut b_lists: Vec<PairList> = b_refs.iter().map(|&d| PairList::with_ref(d)).collect();
         for list in &mut a_lists {

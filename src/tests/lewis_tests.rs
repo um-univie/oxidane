@@ -310,3 +310,30 @@ fn a_contact_across_a_strained_ring_is_left_out_when_no_structure_fits() {
         .to_canonical_smiles();
     assert_eq!(molecule.to_canonical_smiles(), expected);
 }
+
+/// tmQMg complex ACODUR (CSD refcode; DFT geometry from Kneiding et al. 2023):
+/// a cyclopentadienyl iron dicarbonyl cyanide, CpFe(CO)2CN. Iron is outside
+/// the electron model, so its bonds are dative and it takes the charge the
+/// ligands leave: Fe(II) with a cyclopentadienide, a cyanide and two neutral
+/// carbonyls, the structure the dataset's xyz2mol_tm SMILES also gives.
+const ACODUR: &str = "17\ntmQMg ACODUR\nFe 0.0414 0.0000 -0.0596\nC 1.0368 -0.0024 1.5488\nC 1.0573 -1.2833 -0.6918\nO 1.7069 2.1477 -1.1108\nC 1.0563 1.2861 -0.6878\nC -1.7024 0.7147 -0.9802\nH -1.7233 1.3603 -1.8665\nO 1.7085 -2.1430 -1.1176\nN 1.6160 -0.0040 2.5757\nC -1.6469 -0.0020 1.2255\nH -1.5682 -0.0034 2.3185\nC -1.6672 1.1601 0.3931\nH -1.6439 2.1997 0.7390\nC -1.6668 -1.1618 0.3900\nH -1.6431 -2.2024 0.7331\nC -1.7022 -0.7129 -0.9821\nH -1.7227 -1.3561 -1.8701\n";
+
+#[test]
+fn bonds_to_a_metal_are_dative_and_the_metal_takes_the_remaining_charge() {
+    let path = std::env::temp_dir().join(format!("acodur_{}.xyz", std::process::id()));
+    std::fs::write(&path, ACODUR).unwrap();
+    let mut molecule = Molecule3D::from_xyz(&path).unwrap().remove(0);
+    std::fs::remove_file(&path).ok();
+    let start = std::time::Instant::now();
+    molecule.identify_bond_types_with_charge(0);
+    assert!(start.elapsed().as_secs() < 5, "a few small searches, not one large one");
+    assert_eq!(molecule.charges()[0], 2, "iron(II)");
+    let iron_bonds: Vec<BondOrder> = molecule.atom_bonds[0].iter().map(|b| b.bond_order()).collect();
+    assert!(!iron_bonds.is_empty() && iron_bonds.iter().all(|&o| o == BondOrder::CoordinateIn), "every bond to iron is dative, towards it");
+    let expected = MolecularGraph::from_smiles_single(
+        "N#[C-]->[Fe+2]1234(<-[C-]#[O+])(<-[C-]#[O+])<-c5c->1c->2[cH-]->3c->45",
+    )
+    .unwrap()
+    .to_canonical_smiles();
+    assert_eq!(molecule.to_canonical_smiles(), expected);
+}

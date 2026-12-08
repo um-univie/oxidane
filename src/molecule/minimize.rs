@@ -82,6 +82,7 @@
 
 use crate::molecule::forcefield::lanes::{self, LANES, Lanes, LanesOp, horizontal_sum};
 use crate::vector::{Vector3D, Vector4D};
+use std::ops::ControlFlow;
 
 /// What the minimiser needs of a coordinate: the vector-space operations,
 /// an inner product, and a zero.
@@ -779,14 +780,85 @@ pub fn minimize<C: Coordinate, E: Energy<C> + ?Sized>(
     max_iterations: usize,
     gradient_tolerance: f64,
 ) -> f64 {
+    minimize_with_observer(positions, terms, max_iterations, gradient_tolerance, |_| {
+        ControlFlow::Continue(())
+    })
+}
+
+/// The state of a minimisation as [`minimize_with_observer`] reports it.
+#[derive(Debug, Clone, Copy)]
+pub struct MinimizationStep<'a, C> {
+    /// 0 for the starting point, then the number of accepted steps so far.
+    pub iteration: usize,
+    /// Energy at `positions`, in the units of the [`Energy`] being minimised.
+    pub energy: f64,
+    pub positions: &'a [C],
+    /// `dE/dp` at `positions`, one entry per atom.
+    pub gradient: &'a [C],
+}
+
+/// [`minimize`], calling `observer` at the starting point and after every
+/// accepted step.
+///
+/// The observer sees each accepted geometry once, in order, with its energy
+/// and gradient. Line-search probes that were rejected are not reported, so
+/// the energies it sees never increase. Returning [`ControlFlow::Break`]
+/// stops the minimisation and leaves `positions` at the geometry just
+/// reported; the return value is that geometry's energy.
+///
+/// The observer runs between iterations and does not change the steps taken:
+/// with an observer that always continues, the result is bit-identical to
+/// [`minimize`]. Use it to record an optimisation path, report progress or
+/// cancel a long run.
+///
+/// ```
+/// use oxidane::molecule::forcefield::ForceField;
+/// use oxidane::molecule::minimize::minimize_with_observer;
+/// use oxidane::prelude::*;
+/// use std::ops::ControlFlow;
+///
+/// let mut ethanol = MolecularGraph::from_smiles_single("CCO").unwrap().embed_3d().unwrap();
+/// ethanol.positions[0] = ethanol.positions[0] * 1.2;
+/// let field = ForceField::new(&ethanol).unwrap();
+///
+/// let mut path = Vec::new();
+/// let final_energy = minimize_with_observer(&mut ethanol.positions, &field, 500, 1e-4, |step| {
+///     path.push((step.energy, step.positions.to_vec()));
+///     ControlFlow::Continue(())
+/// });
+/// assert_eq!(path.last().unwrap().0, final_energy);
+/// assert!(path.windows(2).all(|pair| pair[1].0 <= pair[0].0));
+/// ```
+#[inline]
+pub fn minimize_with_observer<C, E, F>(
+    positions: &mut [C],
+    terms: &E,
+    max_iterations: usize,
+    gradient_tolerance: f64,
+    mut observer: F,
+) -> f64
+where
+    C: Coordinate,
+    E: Energy<C> + ?Sized,
+    F: FnMut(&MinimizationStep<'_, C>) -> ControlFlow<()>,
+{
     let mut work = Workspace::new(positions.len(), max_iterations);
     let mut energy = terms.energy_and_gradient(positions, &mut work.gradient);
+    let start = MinimizationStep {
+        iteration: 0,
+        energy,
+        positions,
+        gradient: &work.gradient,
+    };
+    if observer(&start).is_break() {
+        return energy;
+    }
     let mut restarts = 0usize;
     // Whether the last line search took its first probe, which is the bet
     // that the next one will too -- see `backtracking_line_search`.
     let mut first_probe_accepted = true;
 
-    for _ in 0..max_iterations {
+    for iteration in 1..=max_iterations {
         let gradient_norm_sq = dot(&work.gradient, &work.gradient);
         if gradient_norm_sq < gradient_tolerance {
             break;
@@ -853,6 +925,16 @@ pub fn minimize<C: Coordinate, E: Energy<C> + ?Sized>(
         }
 
         work.record(positions);
+
+        let step = MinimizationStep {
+            iteration,
+            energy,
+            positions,
+            gradient: &work.gradient,
+        };
+        if observer(&step).is_break() {
+            break;
+        }
 
         // Two convergence tests, each scaled by the size of what it
         // measures, after Numerical Recipes 10.7.

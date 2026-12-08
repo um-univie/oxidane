@@ -49,7 +49,7 @@ surge = []
 [dependencies]
 candle-core = { version = "0.11", optional = true }
 candle-nn = { version = "0.11", optional = true }
-chemistry_consts = "0.4.0"
+chemistry_consts = "0.4.1"
 pulp = "0.22"
 rayon = "1.12.0"
 rustc-hash = "2.1.3"

@@ -1822,8 +1822,11 @@ impl PyMolecule3D {
             .collect())
     }
     /// Assign bond orders, formal charges and unpaired electrons to the bonds
-    /// the atoms have, keeping the total charge, by an exact search over
-    /// Lewis structures. Changes nothing if no structure fits. Returns ``None``.
+    /// the atoms have by an exact search over Lewis structures, for a total
+    /// ``charge`` (default: the sum of the atoms' formal charges, zero after
+    /// reading an XYZ file). Where no structure fits, the fewest long contacts
+    /// that make one fit are removed first; if still none fits, nothing
+    /// changes. Returns ``None``.
     ///
     /// >>> import oxidane as ox, os, tempfile
     /// >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
@@ -1832,8 +1835,17 @@ impl PyMolecule3D {
     /// >>> co2.perceive_bond_orders()
     /// >>> co2.to_canonical_smiles()
     /// 'O=C=O'
-    fn perceive_bond_orders(&mut self) {
-        self.inner.identify_bond_types();
+    /// >>> _ = open(path, "w").write("4\n\nN 0 0 0.37\nH 0 0.94 0\nH 0.81 -0.47 0\nH -0.81 -0.47 0\n")
+    /// >>> ion = ox.MolParser().parse_file(path)[0]
+    /// >>> ion.perceive_bond_orders(charge=1)
+    /// >>> ion.to_canonical_smiles()
+    /// '[NH3+]'
+    #[pyo3(signature = (charge=None))]
+    fn perceive_bond_orders(&mut self, charge: Option<i32>) {
+        match charge {
+            Some(total) => self.inner.identify_bond_types_with_charge(total),
+            None => self.inner.identify_bond_types(),
+        }
     }
     /// The number of atoms, hydrogens included.
     ///

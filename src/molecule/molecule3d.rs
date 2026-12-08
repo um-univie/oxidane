@@ -461,7 +461,17 @@ impl Molecule3D {
     /// no structure fits the bonds, the fewest long contacts that make one fit
     /// are removed first, as when a distance cutoff has bonded the far atoms
     /// of a strained ring. Leaves everything unchanged if still none fits.
+    ///
+    /// The total charge is the sum of the atoms' formal charges, which is
+    /// zero after reading an XYZ file; [`Self::identify_bond_types_with_charge`]
+    /// takes it as given.
     pub fn identify_bond_types(&mut self) {
+        self.identify_bond_types_with_charge(self.charge());
+    }
+
+    /// [`Self::identify_bond_types`] for a molecule of total charge `total`,
+    /// as for an ion read from coordinates, which carry no charge.
+    pub fn identify_bond_types_with_charge(&mut self, total: i32) {
         use crate::molecule::lewis::{
             ChargeSpec, LewisOptions, assign_lewis_structure_from_geometry,
         };
@@ -477,7 +487,6 @@ impl Molecule3D {
             })
             .collect();
         let positions: Vec<[f64; 3]> = self.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
-        let total = self.charge();
         let Ok((structure, kept)) = assign_lewis_structure_from_geometry(
             &self.atomic_numbers,
             &positions,

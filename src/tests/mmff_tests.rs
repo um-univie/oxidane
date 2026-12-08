@@ -329,3 +329,42 @@ mod tests {
             .expect("should embed")
     }
 }
+
+/// NAPW of the MMFF94 validation suite (Halgren 1996, `MMFF94_hypervalent.mol2`
+/// and `MMFF94.energies`): a sodium ion beside a water molecule. MMFF94 scores
+/// the two as one system, -24.09511 kcal/mol at this geometry; without the
+/// terms between fragments only the water's own 0.615 kcal/mol is left.
+const NAPW: &str = "NAPW
+  MMFF94 validation suite
+
+  4  2  0  0  0  0  0  0  0  0999 V2000
+   -1.9111   -0.6693    4.1268 O   0  0  0  0  0  0  0  0  0  0  0  0
+   -2.4681   -1.0162    3.3939 H   0  0  0  0  0  0  0  0  0  0  0  0
+   -2.4927   -0.9184    4.8800 H   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0487    0.3567    4.0917 Na  0  0  0  0  0  0  0  0  0  0  0  0
+  1  3  1  0  0  0  0
+  1  2  1  0  0  0  0
+M  CHG  1   4   1
+M  END
+$$$$
+";
+
+#[test]
+fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
+    use crate::io::SdfParseOptions;
+    use crate::molecule::Molecule3D;
+    use crate::molecule::forcefield::mmff;
+    let path = std::env::temp_dir().join(format!("napw_{}.sdf", std::process::id()));
+    std::fs::write(&path, NAPW).unwrap();
+    let options = SdfParseOptions { hydrogens: false, ..SdfParseOptions::default() };
+    let molecule = Molecule3D::from_sdf_with(&path, options).unwrap().remove(0);
+    std::fs::remove_file(&path).ok();
+
+    let system = mmff::ForceField::with_interfragment(&molecule, true).unwrap();
+    // The reference geometry has four decimals, which moves the energy by
+    // less than a thousandth of a kcal/mol.
+    assert!((system.energy(&molecule.positions) - (-24.09511)).abs() < 1e-3);
+    assert!((molecule.energy().unwrap() - (-24.09511)).abs() < 1e-3, "Molecule3D::energy scores the system");
+    let embedder = mmff::ForceField::new(&molecule).unwrap();
+    assert!((embedder.energy(&molecule.positions) - 0.61518).abs() < 1e-3, "the embedder's field leaves them out");
+}

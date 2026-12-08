@@ -1,7 +1,7 @@
 //! Energy, forces and charges of an XYZ file with AIMNet2.
 //!
 //! ```text
-//! cargo run --release --features ml --example aimnet2_xyz -- molecule.xyz [charge] [multiplicity] [model]
+//! cargo run --release --example aimnet2_xyz -- molecule.xyz [charge] [multiplicity] [model]
 //! ```
 //!
 //! `model` is `aimnet2-nse` (the default, which takes a multiplicity),
@@ -25,7 +25,7 @@ fn main() {
         eprintln!("{path}: {e:?}");
         std::process::exit(1);
     });
-    let model = Aimnet2::load_named(&name, &candle_core::Device::Cpu).unwrap_or_else(|e| {
+    let model = Aimnet2::load_named(&name).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });

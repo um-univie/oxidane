@@ -141,10 +141,11 @@ assert_eq!(
 - **Machine learning:** atom and bond featurisation, scaffold splits and
   batching for graph neural networks, plus an optional encoder built on
   `candle`.
-- **Neural-network potential:** behind the `ml` feature, the published
-  AIMNet2 and AIMNet2-NSE models give energies, forces and partial charges,
-  for ions and radicals too, and AIMNet2-rxn covers transition states and
-  reaction paths of neutral H, C, N, O molecules. The weights are not in the repository;
+- **Neural-network potential:** the published AIMNet2 and AIMNet2-NSE
+  models give energies, forces and partial charges, for ions and radicals
+  too, and AIMNet2-rxn covers transition states and reaction paths of
+  neutral H, C, N, O molecules. They run in plain Rust, with no tensor
+  library. The weights are not in the repository;
   `scripts/export_aimnet2.py` converts the published checkpoints once.
 
 Molecules can be rendered as SVG:

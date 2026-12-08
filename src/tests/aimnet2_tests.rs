@@ -11,11 +11,10 @@
 //! trivially and say so on stderr, so a checkout without the 18 MB of
 //! weights still runs the suite.
 
-use crate::ml::aimnet2::{Aimnet2, Evaluation};
+use crate::ml::aimnet2::{Aimnet2, Evaluation, Precision};
 use chemistry_consts::ELECTRON_VOLT_KCAL_PER_MOL as EV_KCAL_MOL;
 use crate::molecule::minimize::Energy;
 use crate::vector::Vector3D;
-use candle_core::Device;
 use serde_json::Value;
 
 const REFERENCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/aimnet2_reference.json");
@@ -97,7 +96,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn load(name: &str) -> Option<Aimnet2> {
-    match Aimnet2::load_named(name, &Device::Cpu) {
+    match Aimnet2::load_named(name) {
         Ok(model) => Some(model),
         Err(e) => {
             eprintln!("skipping: the {name} weights could not be loaded ({e})");
@@ -195,11 +194,52 @@ fn older_models_accept_charged_systems() {
 }
 
 #[test]
+fn double_precision_agrees_with_the_reference() {
+    let Some(model) = load("aimnet2-nse") else { return };
+    let model = model.precision(Precision::Double);
+    for case in cases() {
+        let got = model
+            .evaluate(&case.numbers, &case.coord, case.charge, case.mult)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        check(&case.name, "nse-f64", &got, &case.nse);
+    }
+    let back = model.precision(Precision::Single);
+    let case = cases().into_iter().find(|c| c.name == "water").expect("case");
+    let got = back.evaluate(&case.numbers, &case.coord, 0.0, 1.0).unwrap();
+    check(&case.name, "nse", &got, &case.nse);
+}
+
+#[test]
+fn refuses_unphysical_input() {
+    let Some(model) = load("aimnet2-nse") else { return };
+    let water = [[0.0, 0.0, 0.1173], [0.0, 0.7572, -0.4692], [0.0, -0.7572, f64::NAN]];
+    assert!(model.evaluate(&[8, 1, 1], &water, 0.0, 1.0).is_err());
+    let water = [[0.0, 0.0, 0.1173], [0.0, 0.7572, -0.4692], [0.0, -0.7572, -0.4692]];
+    assert!(model.evaluate(&[8, 1, 1], &water, f64::INFINITY, 1.0).is_err());
+    assert!(model.evaluate(&[8, 1, 1], &water, 0.0, 0.0).is_err());
+    assert!(model.evaluate(&[8, 1, 1], &water, 0.0, 1.0).is_ok());
+}
+
+#[test]
+fn reports_missing_and_malformed_weights() {
+    use crate::ml::aimnet2::Aimnet2Error;
+    let dir = std::env::temp_dir().join(format!("oxidane-aimnet2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("absent.safetensors");
+    assert!(matches!(Aimnet2::load(&missing, &missing), Err(Aimnet2Error::Io { .. })));
+    let garbage = dir.join("garbage.safetensors");
+    std::fs::write(&garbage, b"not a safetensors file").unwrap();
+    assert!(matches!(Aimnet2::load(&garbage, &garbage), Err(Aimnet2Error::Format(_))));
+    assert!(matches!(Aimnet2::load_named("aimnet3"), Err(Aimnet2Error::UnknownModel(_))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn forces_are_the_gradient_of_the_energy() {
     let Some(model) = load("aimnet2-nse") else { return };
     // In double precision the energy is smooth enough for a central
     // difference to check the backward pass to 1e-5 eV/Å.
-    let model = model.precision(candle_core::DType::F64).expect("conversion");
+    let model = model.precision(Precision::Double);
     let case = cases().into_iter().find(|c| c.name == "glyceraldehyde").expect("case");
     let base = model.evaluate(&case.numbers, &case.coord, 0.0, 1.0).unwrap();
     let step = 1e-4;

@@ -12,7 +12,6 @@ mod inchi_tests;
 mod matching_tests;
 mod mces_tests;
 mod ml_tests;
-#[cfg(feature = "ml")]
 mod aimnet2_tests;
 #[cfg(feature = "ml")]
 mod nn_tests;

@@ -12,7 +12,7 @@ tautomers, parent compounds), computes Morgan/ECFP and MACCS fingerprints and
 Lipinski descriptors, finds maximum common substructures, enumerates isomers
 of a formula (a port of surge 2.0), applies reaction SMARTS and draws SVG.
 Batch functions take a list or pandas column of SMILES and run on every core
-with the GIL released. Version 0.5.0.
+with the GIL released. Version 0.5.1.
 
 ## Mental model
 

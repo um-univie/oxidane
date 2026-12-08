@@ -34,7 +34,7 @@ from ._files import process_file
 
 Molecule = PyMolecule
 Molecule3D = PyMolecule3D
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 __all__ = [
     "Molecule", "Molecule3D", "PyMolecule", "PyMolecule3D", "MolParser",
     "Smarts", "Reaction", "ReactionRecord", "ReactionSmarts",

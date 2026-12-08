@@ -73,6 +73,17 @@ memchr = "2"
 serde_json = "1"
 
 
+# gemm 0.19 (through candle, `ml` feature) has ARM64 half-precision helpers
+# in inline assembly without `#[target_feature(enable = "fp16")]`. Unoptimised,
+# they are not inlined into fp16-enabled callers and LLVM rejects them with
+# "instruction requires: fullfp16" (gemm issues #31 and #46). Optimising just
+# these crates in debug builds inlines them, as release builds already do.
+[profile.dev.package.gemm-common]
+opt-level = 1
+
+[profile.dev.package.gemm-f16]
+opt-level = 1
+
 [profile.release]
 # Thin LTO; it was required by faer's SIMD dispatch, which is gone, so fat
 # LTO is an option worth measuring.

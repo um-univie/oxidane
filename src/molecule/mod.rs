@@ -21,7 +21,7 @@ pub mod minimize;
 pub mod molecular_graph;
 pub mod molecular_system;
 pub mod molecule3d;
-mod neighbor_grid;
+pub mod neighbor_grid;
 pub mod pi_system;
 pub mod reaction;
 pub mod ring_aromaticity;
@@ -37,6 +37,7 @@ pub mod traits;
 pub mod utils;
 
 pub use base::Molecule;
+pub use neighbor_grid::NeighborGrid;
 pub use bond::{BondAngle, BondChange, BondState};
 pub use molecular_graph::{MolecularGraph, SplitError};
 pub use molecular_system::MolecularSystem;

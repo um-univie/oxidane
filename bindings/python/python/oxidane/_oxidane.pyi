@@ -2,7 +2,7 @@
 # the column ones; the single ones come first and win, which is the intent.
 # mypy: disable-error-code="overload-overlap"
 from os import PathLike
-from typing import Iterable, List, Literal, Mapping, Optional, Sequence, TypedDict, Union, overload
+from typing import Dict, Iterable, List, Literal, Mapping, Optional, Sequence, TypedDict, Union, overload
 
 _Colour = Union[str, tuple[float, float, float]]
 
@@ -465,6 +465,75 @@ class PyMolecule:
         >>> len(ox.Molecule("c1ccccc1O").maccs_keys())
         21
         """
+    def atom_pair_fingerprint(self, *, max_distance: int = 30, n_bits: int = 2048) -> bytes:
+        r"""Atom-pair fingerprint, pairs of heavy atoms up to ``max_distance`` bonds
+        apart, folded onto ``n_bits`` bits and packed as in
+        :meth:`morgan_fingerprint`.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("CCO").atom_pair_fingerprint(n_bits=1024))
+        128
+        """
+    def topological_torsion_fingerprint(self, *, n_bits: int = 2048) -> bytes:
+        r"""Topological-torsion fingerprint, paths of four heavy atoms, folded and
+        packed as in :meth:`morgan_fingerprint`.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("CCCCO").topological_torsion_fingerprint(n_bits=512))
+        64
+        """
+    def mhfp_fingerprint(self, *, radius: int = 3, permutations: int = 2048) -> List[int]:
+        r"""MHFP, the minhashed circular substructures of ``radius`` bonds, as
+        ``permutations`` integers. The fraction of positions two such lists
+        share estimates the Jaccard similarity of the molecules' shingles.
+
+        >>> import oxidane as ox
+        >>> a = ox.Molecule("CCO").mhfp_fingerprint(permutations=128)
+        >>> len(a), a == ox.Molecule("OCC").mhfp_fingerprint(permutations=128)
+        (128, True)
+        """
+    def map4_fingerprint(self, *, radius: int = 2, max_distance: int = 30, permutations: int = 1024) -> List[int]:
+        r"""MAP4, the minhashed atom-pair shingles, as ``permutations`` integers;
+        compared as :meth:`mhfp_fingerprint`.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("c1ccccc1O").map4_fingerprint(permutations=256))
+        256
+        """
+    def murcko_scaffold(self) -> PyMolecule:
+        r"""The Bemis-Murcko scaffold: the rings and the linkers between them,
+        exocyclic double bonds kept. Empty for a molecule without rings.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").murcko_scaffold().to_canonical_smiles()
+        'c1ccccc1'
+        """
+    def murcko_framework(self) -> PyMolecule:
+        r"""The generic framework: the scaffold with every atom carbon and every
+        bond single.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("c1ccncc1CC1CCOC1").murcko_framework().to_canonical_smiles()
+        'C(C1CCCCC1)C2CCCC2'
+        """
+    def scaffold_key(self) -> str:
+        r"""The canonical SMILES of the scaffold, ``""`` without rings; molecules
+        with one key share a scaffold.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("Cc1ccccc1").scaffold_key() == ox.Molecule("c1ccccc1O").scaffold_key()
+        True
+        """
+    def embed(self, *, seed: Optional[int] = None, fast: bool = False) -> PyMolecule3D:
+        r"""One conformer by distance-geometry embedding, minimized with MMFF94
+        (UFF where MMFF94 cannot type an atom), with explicit hydrogens.
+        ``seed`` fixes the random start; ``fast=True`` trades quality for speed.
+
+        >>> import oxidane as ox
+        >>> conformer = ox.Molecule("CCO").embed(seed=7)
+        >>> conformer.num_atoms(), len(conformer.coordinates())
+        (9, 9)
+        """
     def descriptors(self) -> Descriptors:
         r"""The drug-likeness descriptors of :func:`descriptors` as one dict.
 
@@ -871,6 +940,122 @@ class PyMolecule3D:
         >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
         >>> water = ox.MolParser().parse_file(path)[0]
         >>> water.plot()  # doctest: +SKIP
+        """
+    @staticmethod
+    def read_xyz(path: str) -> List[tuple[str, PyMolecule3D]]:
+        r"""Read every frame of an XYZ file, bonds from the distances. Bond
+        orders, charges and unpaired electrons are then assigned with
+        :meth:`perceive_bond_orders`; ``charge`` is the total charge of each
+        frame. Returns a list of ``(comment, Molecule3D)``.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
+        >>> _ = open(path, "w").write("3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
+        >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.Molecule3D.read_xyz(path)]
+        [('carbon dioxide', 'O=C=O')]
+        """
+    def perceive_bond_orders(self) -> None:
+        r"""Assign bond orders, formal charges and unpaired electrons to the bonds
+        the atoms have, keeping the total charge, by an exact search over
+        Lewis structures. Changes nothing if no structure fits. Returns ``None``.
+
+        >>> import oxidane as ox, os, tempfile
+        >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
+        >>> _ = open(path, "w").write("3\n\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
+        >>> co2 = ox.MolParser().parse_file(path)[0]
+        >>> co2.perceive_bond_orders()
+        >>> co2.to_canonical_smiles()
+        'O=C=O'
+        """
+    def num_atoms(self) -> int:
+        r"""The number of atoms, hydrogens included.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("O").embed(seed=1).num_atoms()
+        3
+        """
+    def coordinates(self) -> List[tuple[float, float, float]]:
+        r"""The coordinates in Ångström, one ``(x, y, z)`` per atom.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("O").embed(seed=1).coordinates())
+        3
+        """
+    def force_field(self) -> str:
+        r"""The force field :meth:`energy` and :meth:`minimize` use: ``"MMFF94"``,
+        or ``"UFF"`` where MMFF94 cannot type an atom.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("CCO").embed(seed=1).force_field()
+        'MMFF94'
+        """
+    def energy(self) -> float:
+        r"""The force-field energy at the current coordinates, in kcal/mol.
+
+        >>> import oxidane as ox
+        >>> conformer = ox.Molecule("CCO").embed(seed=1)
+        >>> conformer.energy() < 10
+        True
+        """
+    def minimize(self, max_iterations: int = 1000) -> float:
+        r"""Minimize the coordinates in place with the :meth:`force_field` for at
+        most ``max_iterations`` L-BFGS steps; returns the final energy in
+        kcal/mol.
+
+        >>> import oxidane as ox
+        >>> conformer = ox.Molecule("CCO").embed(seed=1, fast=True)
+        >>> before = conformer.energy()
+        >>> conformer.minimize() <= before
+        True
+        """
+    def to_xyz(self, comment: str = "") -> str:
+        r"""The molecule as one XYZ frame, the first line of ``comment`` on the
+        second line.
+
+        >>> import oxidane as ox
+        >>> ox.Molecule("O").embed(seed=1).to_xyz("water").splitlines()[:2]
+        ['3', 'water']
+        """
+    def to_molblock(self, name: str = "") -> str:
+        r"""The molecule as an MDL V2000 MOL block, ``name`` on its first line.
+
+        >>> import oxidane as ox
+        >>> block = ox.Molecule("CCO").embed(seed=1).to_molblock("ethanol")
+        >>> block.splitlines()[0], ox.Molecule.from_molblock(block).to_canonical_smiles()
+        ('ethanol', 'OCC')
+        """
+    def to_sdf(self, name: str = "", data: Optional[Dict[str, object]] = None) -> str:
+        r"""One SDF record: the MOL block, the ``data`` items as data fields, and
+        the ``$$$$`` terminator.
+
+        >>> import oxidane as ox
+        >>> record = ox.Molecule("CCO").embed(seed=1).to_sdf("ethanol", {"source": "oxidane"})
+        >>> "<source>" in record, record.endswith("$$$$\n")
+        (True, True)
+        """
+    def usr(self) -> List[float]:
+        r"""Ultrafast shape recognition: 12 moments of the atoms' distances to four
+        reference points.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("CCO").embed(seed=1).usr())
+        12
+        """
+    def usrcat(self) -> List[float]:
+        r"""USRCAT: :meth:`usr` repeated for all atoms and four pharmacophore
+        subsets, 60 numbers.
+
+        >>> import oxidane as ox
+        >>> len(ox.Molecule("CCO").embed(seed=1).usrcat())
+        60
+        """
+    def shape_descriptors(self) -> Dict[str, float]:
+        r"""Principal moments of the mass distribution and the descriptors derived
+        from them, as a dict.
+
+        >>> import oxidane as ox
+        >>> sorted(ox.Molecule("CCO").embed(seed=1).shape_descriptors())[:3]
+        ['asphericity', 'eccentricity', 'first_moment']
         """
     def _repr_svg_(self) -> str: ...
 

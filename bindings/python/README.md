@@ -593,6 +593,30 @@ a dict. All take a list or pandas column and use every core. Fingerprint bits
 are oxidane's own and are not comparable with RDKit's. The task pages in
 [docs/](docs/) have timings against RDKit and descriptor agreement rates.
 
+A `Molecule` also gives atom-pair and topological-torsion fingerprints in
+the same packed form, MHFP and MAP4 as lists of minhash values, and its
+Bemis-Murcko scaffold (`murcko_scaffold`, `murcko_framework`,
+`scaffold_key`).
+
+## Conformers and force fields
+
+```python
+import oxidane as ox
+
+conformer = ox.Molecule("CC(=O)Nc1ccc(O)cc1").embed(seed=1)  # Molecule3D
+conformer.force_field()          # 'MMFF94' (UFF where MMFF94 cannot type an atom)
+energy = conformer.minimize()    # kcal/mol, coordinates updated in place
+sdf = conformer.to_sdf("paracetamol", {"energy": energy})
+frames = ox.Molecule3D.read_xyz("trajectory.xyz")  # [(comment, Molecule3D), ...]
+```
+
+`embed` runs distance geometry and minimizes the result; `seed` makes it
+reproducible. `read_xyz` assigns bond orders, formal charges and unpaired
+electrons to every frame by an exact search over Lewis structures, and
+`perceive_bond_orders` does the same for a `Molecule3D` read otherwise.
+`to_xyz`, `to_molblock` and `to_sdf` write conformers; `usr`, `usrcat` and
+`shape_descriptors` describe their shape.
+
 ## Jupyter rendering
 
 ```python

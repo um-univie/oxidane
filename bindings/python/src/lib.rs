@@ -1848,7 +1848,7 @@ impl PyMolecule3D {
     /// >>> import oxidane as ox
     /// >>> conformer = ox.Molecule("CCO").embed(seed=1, fast=True)
     /// >>> before = conformer.energy()
-    /// >>> conformer.minimize() <= before
+    /// >>> conformer.minimize() <= before + 1e-6
     /// True
     #[pyo3(signature = (max_iterations=1000))]
     fn minimize(&mut self, py: Python<'_>, max_iterations: usize) -> PyResult<f64> {

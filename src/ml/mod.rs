@@ -15,7 +15,6 @@
 pub mod batch;
 pub mod dataset;
 pub mod metrics;
-#[cfg(feature = "ml")]
 pub mod aimnet2;
 #[cfg(feature = "ml")]
 pub mod nn;

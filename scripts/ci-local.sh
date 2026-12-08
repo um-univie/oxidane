@@ -9,7 +9,8 @@ usage() {
 usage: scripts/ci-local.sh [options] [stage...]
 
 Stages (default: all):
-  rust      cargo check of every target, cargo test, rustdoc with -D warnings
+  rust      clippy of every target with -D warnings, cargo check with the
+            default features, cargo test, rustdoc with -D warnings
   python    the Python binding tests on Python 3.9 and 3.14
   wheels    abi3 wheels for Linux (glibc and musl, x86-64 and ARM64), macOS
             (Intel and Apple silicon) and Windows x64; the Linux x86-64 one is
@@ -95,7 +96,8 @@ status() {  # status <stage> <state> <description>
 maturin() { uv run --no-project --with 'maturin>=1.9,<2' --with ziglang maturin "$@"; }
 
 stage_rust() {
-  cargo check --locked --all-features --all-targets &&
+  cargo clippy --locked --all-features --all-targets -- -D warnings &&
+  cargo check --locked --all-targets &&
   cargo test --locked --all-features &&
   RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 }

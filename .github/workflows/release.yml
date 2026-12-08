@@ -1,11 +1,9 @@
 name: Test and package the library
 
-# Linux only on pull requests and pushes to main; macOS and Windows too when run
-# by hand, on a tag, or on a pull request labelled full-ci. scripts/ci-local.sh
-# runs the same checks.
+# Tests on Linux (x86-64 and ARM64), macOS and Windows for every pull request,
+# push to main and tag. scripts/ci-local.sh runs the same checks.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
     paths-ignore: ['**.md', 'docs/**', 'assets/**', 'LICENSE']
   push:
     branches: [main]
@@ -28,14 +26,11 @@ defaults:
 jobs:
   test:
     name: Test on ${{ matrix.os }}
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
-          && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     env:
       # Debug info in every example and test binary fills the Linux runner's disk.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -52,10 +47,49 @@ jobs:
       - name: Run library, regression and documentation tests
         run: cargo +stable test --locked --all-features
 
+  lint:
+    name: Lint, document and check the default features
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Lint every target
+        run: cargo +stable clippy --locked --all-features --all-targets -- -D warnings
+      - name: Check the default features
+        run: cargo +stable check --locked --all-targets
+      - name: Build the documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +stable doc --locked --no-deps --all-features
+
+  msrv:
+    name: Check the minimum supported Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the rust-version of Cargo.toml
+        run: |
+          set -euo pipefail
+          msrv=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "oxidane") | .rust_version')
+          rustup toolchain install "$msrv" --profile minimal
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Check every target with every feature
+        run: cargo "+$MSRV" check --locked --all-features --all-targets
+
   release:
     name: Draft a source release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [test, lint, msrv]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -70,7 +70,7 @@ def llms():
 
 
 def fenced(path, language):
-    return f"### {path.relative_to(ROOT)}\n\n```{language}\n{path.read_text(encoding='utf-8').strip()}\n```\n"
+    return f"### {path.relative_to(ROOT).as_posix()}\n\n```{language}\n{path.read_text(encoding='utf-8').strip()}\n```\n"
 
 
 def llms_full():
@@ -78,7 +78,7 @@ def llms_full():
     parts.append(fenced(PY / "python" / "oxidane" / "_oxidane.pyi", "python"))
     parts.append(fenced(PY / "python" / "oxidane" / "_display.pyi", "python"))
     for page in [PY / "COOKBOOK.md", *sorted((PY / "docs").glob("*.md")), ROOT / "docs" / "COOKBOOK.md"]:
-        parts.append(f"\n# {page.relative_to(ROOT)}\n\n" + page.read_text(encoding="utf-8").strip() + "\n")
+        parts.append(f"\n# {page.relative_to(ROOT).as_posix()}\n\n" + page.read_text(encoding="utf-8").strip() + "\n")
     return "\n".join(parts)
 
 
@@ -135,7 +135,7 @@ def main():
     for path, build in OUTPUTS.items():
         content = build()
         if not path.exists() or path.read_text(encoding="utf-8") != content:
-            stale.append(str(path.relative_to(ROOT)))
+            stale.append(path.relative_to(ROOT).as_posix())
             if args.write:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")

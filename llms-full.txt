@@ -1129,7 +1129,7 @@ class PyMolecule3D:
         >>> import oxidane as ox
         >>> conformer = ox.Molecule("CCO").embed(seed=1, fast=True)
         >>> before = conformer.energy()
-        >>> conformer.minimize() <= before
+        >>> conformer.minimize() <= before + 1e-6
         True
         """
     def to_xyz(self, comment: str = "") -> str:

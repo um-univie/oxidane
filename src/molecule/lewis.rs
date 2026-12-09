@@ -1155,6 +1155,12 @@ fn is_metal_centre(atomic_number: u8) -> bool {
     shell(atomic_number).is_none()
 }
 
+/// How a ligand structure ranks in the dative model, smaller first: unpaired
+/// electrons, missing octets, formal charges, isolated cations, size of the
+/// ligand's charge, and whether its sign is the one a metal's ligand should
+/// have.
+type LigandRank = (i64, i64, i64, i64, i32, bool);
+
 /// Positive formal charges with no negative charge within two bonds: the
 /// isolated cations of a structure, as opposed to the adjacent pairs of a
 /// carbonyl ligand, an isocyanide, a nitro group or an N-oxide.
@@ -1269,7 +1275,7 @@ fn assign_with_metal_centres(
             hint.charges_mut()[i] = if metal_degree[atom] > 0 { -1 } else { 0 };
         }
         let hint = touches_metal.then_some(&hint);
-        let mut best: Option<((i64, i64, i64, i64, i32, bool), i32, MolecularGraph)> = None;
+        let mut best: Option<(LigandRank, i32, MolecularGraph)> = None;
         let mut too_complex = false;
         // Smallest charges first, the preferred sign first among equals; once
         // a structure without unpaired electrons or missing octets is in

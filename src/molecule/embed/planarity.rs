@@ -414,7 +414,7 @@ mod tests {
             let (centroid, normal, _) = ring_plane(positions, &ring).unwrap();
             (positions
                 .iter()
-                .map(|&p| normal.dot(&(p - centroid)).powi(2))
+                .map(|&p| normal.dot(&(p - centroid)).powi_portable(2))
                 .sum::<f64>()
                 / 6.0)
                 .sqrt()

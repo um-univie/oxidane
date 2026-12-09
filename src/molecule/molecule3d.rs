@@ -1,3 +1,4 @@
+use crate::portable_math::PortableMath;
 use super::neighbor_grid::NeighborGrid;
 use crate::inline_vec::InlineVec;
 use crate::int_map::{IntMap, IntSet};
@@ -906,7 +907,7 @@ fn bonds_within(positions: &[Vector3D], radii: &[Option<f64>], tolerance: f64) -
                 let Some(other) = radii[neighbor] else {
                     return;
                 };
-                let cutoff_squared = ((own + other) * tolerance).powi(2);
+                let cutoff_squared = ((own + other) * tolerance).powi_portable(2);
                 if !(distance_squared < cutoff_squared) {
                     return;
                 }

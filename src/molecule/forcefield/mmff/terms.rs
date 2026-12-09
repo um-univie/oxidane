@@ -137,7 +137,7 @@ impl NonBonded {
             j: j as u32,
             well,
             minimum,
-            minimum_seventh: minimum.powi(7),
+            minimum_seventh: minimum.powi_portable(7),
             charge_product,
         }
     }

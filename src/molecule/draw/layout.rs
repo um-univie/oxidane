@@ -21,7 +21,7 @@ impl Grid {
                 if let Some(items) = self.0.get(&(x + dx, y + dy)) {
                     for &(i, q) in items {
                         if !exclude(i) {
-                            score += (radius - distance(p, q)).max(0.0).powi(2);
+                            score += (radius - distance(p, q)).max(0.0).powi_portable(2);
                         }
                     }
                 }
@@ -164,7 +164,7 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                         let mut score = 0.0;
                         for (k, &i) in ring.iter().enumerate() {
                             if placed[i] {
-                                score += 1000.0 * distance(trial[k], p[i]).powi(2);
+                                score += 1000.0 * distance(trial[k], p[i]).powi_portable(2);
                             } else {
                                 score += grid.penalty(trial[k], 1.15, |j| ring.contains(&j)) * 10.0;
                             }
@@ -258,7 +258,7 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                     let v = p[b.target()];
                     let cos = ((v.0 - p[i].0) * t.cos_portable() + (v.1 - p[i].1) * t.sin_portable())
                         / distance(v, p[i]).max(1e-6);
-                    score += (cos - if linear { -1.0 } else { -0.5 }).powi(2) * 2.0;
+                    score += (cos - if linear { -1.0 } else { -0.5 }).powi_portable(2) * 2.0;
                 }
                 // Labelled atoms (anything but carbon) need more room than a vertex.
                 let clearance = if m.atomic_numbers()[j] == 6 { 1.1 } else { 1.45 };
@@ -439,10 +439,10 @@ fn place_bridges<M: Molecule>(
                 }
                 for j in 0..path.len() - 1 {
                     let (u, v) = (trial[j], trial[j + 1]);
-                    score += 4.0 * (distance(u, v) - 1.0).powi(2);
+                    score += 4.0 * (distance(u, v) - 1.0).powi_portable(2);
                     for &i in component {
                         if placed[i] && i != path[j] && i != path[j + 1] {
-                            score += 100.0 * (0.3 - segment_distance(p[i], u, v)).max(0.0).powi(2);
+                            score += 100.0 * (0.3 - segment_distance(p[i], u, v)).max(0.0).powi_portable(2);
                         }
                     }
                     for &(x, y) in &edges {
@@ -454,7 +454,7 @@ fn place_bridges<M: Molecule>(
                         }
                         if j > 0 {
                             score +=
-                                50.0 * (0.3 - segment_distance(u, p[x], p[y])).max(0.0).powi(2);
+                                50.0 * (0.3 - segment_distance(u, p[x], p[y])).max(0.0).powi_portable(2);
                         }
                     }
                 }

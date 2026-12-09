@@ -222,7 +222,7 @@ pub(crate) mod slater {
     /// The squared normalisation of an `ns` Slater orbital's charge density.
     fn norm_squared(n: u8, zeta: f64) -> f64 {
         let m = (2 * n) as usize;
-        (2.0 * zeta).powi((m + 1) as i32) / (FACTORIAL[m] * 4.0 * PI)
+        (2.0 * zeta).powi_portable((m + 1) as i32) / (FACTORIAL[m] * 4.0 * PI)
     }
 
     /// The electrostatic potential of one `ns` Slater charge distribution at
@@ -315,7 +315,7 @@ pub(crate) mod slater {
                     * b_values[(a_exponent - k) + (b_exponent - l)];
             }
         }
-        2.0 * PI * rho.powi(pa + pb + 3) * sum
+        2.0 * PI * rho.powi_portable(pa + pb + 3) * sum
     }
 
     /// Both distributions on the same center, where the angular part
@@ -324,7 +324,7 @@ pub(crate) mod slater {
         let (alpha_a, alpha_b) = (2.0 * zeta_a, 2.0 * zeta_b);
         let density_power = (2 * n_a) as usize - 2;
         let self_term =
-            4.0 * PI * FACTORIAL[density_power + 1] / alpha_a.powi((density_power + 2) as i32);
+            4.0 * PI * FACTORIAL[density_power + 1] / alpha_a.powi_portable((density_power + 2) as i32);
 
         let m_b = (2 * n_b) as usize;
         let mut cross_term = 0.0;
@@ -333,7 +333,7 @@ pub(crate) mod slater {
             let total = density_power + k + 1;
             cross_term +=
                 (m_b - k) as f64 / (m_b as f64 * factorial) * alpha_b_power * FACTORIAL[total]
-                    / (alpha_a + alpha_b).powi((total + 1) as i32);
+                    / (alpha_a + alpha_b).powi_portable((total + 1) as i32);
             alpha_b_power *= alpha_b;
         }
         norm_squared(n_a, zeta_a) * (self_term - 4.0 * PI * cross_term)

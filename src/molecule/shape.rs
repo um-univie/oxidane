@@ -350,9 +350,9 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
     // Asphericity is a property of the spread rather than of the moments: zero
     // when the three are equal, one when two of them vanish.
     let asphericity = if trace > 0.0 {
-        ((spreads[0] - spreads[1]).powi(2)
-            + (spreads[0] - spreads[2]).powi(2)
-            + (spreads[1] - spreads[2]).powi(2))
+        ((spreads[0] - spreads[1]).powi_portable(2)
+            + (spreads[0] - spreads[2]).powi_portable(2)
+            + (spreads[1] - spreads[2]).powi_portable(2))
             / (2.0 * trace * trace)
     } else {
         0.0

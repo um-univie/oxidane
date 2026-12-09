@@ -12,9 +12,11 @@
 //!
 //! These methods route through the [`libm`] crate, a pure-Rust port of
 //! musl's maths library, compiled into the binary and so the same everywhere
-//! (`sqrt` and `powi` are left alone: the first is exactly rounded by IEEE 754,
-//! the second compiles to multiplications). Use them in any code whose numbers
-//! feed a result: geometry, force fields, embedding, layout, densities.
+//! (`sqrt` is left alone: IEEE 754 rounds it exactly). `powi` is replaced too:
+//! Rust documents its precision as varying by platform, and on Windows a
+//! pinned conformer came out with other bits until it was. Use these in any
+//! code whose numbers feed a result: geometry, force fields, embedding,
+//! layout, densities.
 //! Cost: within a few per cent of the platform functions.
 
 /// Elementary functions through [`libm`]; see the module documentation.
@@ -39,6 +41,9 @@ pub trait PortableMath: Sized {
     fn cosh_portable(self) -> Self;
     fn sinh_portable(self) -> Self;
     fn sin_cos_portable(self) -> (Self, Self);
+    /// `self` to an integer power by repeated squaring, as a fixed sequence
+    /// of IEEE multiplications (and one division for a negative exponent).
+    fn powi_portable(self, exponent: i32) -> Self;
 }
 
 macro_rules! portable_impl {
@@ -87,6 +92,22 @@ macro_rules! portable_impl {
             fn sinh_portable(self) -> Self { libm::$sinh(self) }
             #[inline]
             fn sin_cos_portable(self) -> (Self, Self) { libm::$sincos(self) }
+            #[inline]
+            fn powi_portable(self, exponent: i32) -> Self {
+                let mut base = self;
+                let mut remaining = exponent.unsigned_abs();
+                let mut result: Self = 1.0;
+                while remaining > 0 {
+                    if remaining & 1 == 1 {
+                        result *= base;
+                    }
+                    remaining >>= 1;
+                    if remaining > 0 {
+                        base *= base;
+                    }
+                }
+                if exponent < 0 { 1.0 / result } else { result }
+            }
         }
     };
 }

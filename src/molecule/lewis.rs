@@ -51,6 +51,7 @@
 //! its symmetry. No step budget decides an answer; the node limit in
 //! [`LewisOptions`] only turns a search that would not finish into an error.
 
+use crate::portable_math::PortableMath;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::prelude::*;
@@ -1096,7 +1097,7 @@ pub fn bonds_from_geometry(
         .unwrap_or_default();
     let distance = |a: usize, b: usize| -> f64 {
         let (p, q) = (positions[a], positions[b]);
-        ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+        ((p[0] - q[0]).powi_portable(2) + (p[1] - q[1]).powi_portable(2) + (p[2] - q[2]).powi_portable(2)).sqrt()
     };
     // Ratio of distance to the radius sum, or None for elements without radii.
     let ratio =
@@ -1463,7 +1464,7 @@ pub fn assign_lewis_structure_from_geometry(
     };
     let ratio = |a: usize, b: usize| -> Option<f64> {
         let (p, q) = (positions.get(a)?, positions.get(b)?);
-        let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+        let d = ((p[0] - q[0]).powi_portable(2) + (p[1] - q[1]).powi_portable(2) + (p[2] - q[2]).powi_portable(2)).sqrt();
         Some(d / (atomic_numbers[a].covalent_radius()? + atomic_numbers[b].covalent_radius()?))
     };
     let mut loose: Vec<(f64, (usize, usize))> = bonds

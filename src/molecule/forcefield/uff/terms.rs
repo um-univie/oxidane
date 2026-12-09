@@ -137,7 +137,7 @@ pub(super) fn rest_length(first: &UffType, second: &UffType, bond_order: f64) ->
 }
 
 pub(super) fn bond_force_constant(rest_length: f64, first: &UffType, second: &UffType) -> f64 {
-    2.0 * COULOMB_PREFACTOR * first.effective_charge * second.effective_charge / rest_length.powi(3)
+    2.0 * COULOMB_PREFACTOR * first.effective_charge * second.effective_charge / rest_length.powi_portable(3)
 }
 
 /// UFF's angle force constant, from the two bond lengths and the effective
@@ -153,7 +153,7 @@ pub(super) fn angle_force_constant(
     let r13_sq = r12 * r12 + r23 * r23 - 2.0 * r12 * r23 * cos_theta0;
     let r13 = r13_sq.sqrt();
     let beta = 2.0 * COULOMB_PREFACTOR / (r12 * r23);
-    let prefactor = beta * first.effective_charge * third.effective_charge / r13.powi(5);
+    let prefactor = beta * first.effective_charge * third.effective_charge / r13.powi_portable(5);
     let inner = 3.0 * r12 * r23 * (1.0 - cos_theta0 * cos_theta0) - r13_sq * cos_theta0;
     prefactor * r12 * r23 * inner
 }

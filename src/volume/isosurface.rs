@@ -284,6 +284,7 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
+    use crate::portable_math::PortableMath;
     use super::*;
     use std::collections::HashMap;
     use std::f64::consts::PI;
@@ -331,7 +332,7 @@ mod tests {
         // Normals point outward and the volume is right to the grid's
         // resolution.
         let volume = mesh.enclosed_volume();
-        let exact = 4.0 / 3.0 * PI * radius.powi(3);
+        let exact = 4.0 / 3.0 * PI * radius.powi_portable(3);
         assert!((volume - exact).abs() < 0.01 * exact, "{volume} vs {exact}");
         let area = mesh.area();
         assert!((area - 4.0 * PI * radius * radius).abs() < 0.01 * area);

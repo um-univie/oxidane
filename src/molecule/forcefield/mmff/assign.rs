@@ -240,7 +240,7 @@ pub(super) fn bond_parameters(
     // from it. Without such a reference, Badger's rule in the
     // Herschbach-Laurie form.
     let force_constant = match params::element_bond(one, two) {
-        Some(reference) => reference.force_constant * (reference.length / length).powi(6),
+        Some(reference) => reference.force_constant * (reference.length / length).powi_portable(6),
         None => {
             let rule = params::herschbach_laurie(
                 periodic_row_herschbach_laurie(one),
@@ -568,7 +568,7 @@ pub(super) fn van_der_waals(types: &[u8], first: usize, second: usize) -> Option
         * two.polarizability
         / ((one.polarizability / one.electrons).sqrt()
             + (two.polarizability / two.electrons).sqrt())
-        / minimum.powi(6);
+        / minimum.powi_portable(6);
 
     // A donor and an acceptor come closer than either would otherwise, and
     // hold each other less tightly once there.

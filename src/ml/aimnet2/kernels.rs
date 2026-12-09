@@ -204,7 +204,7 @@ impl Neighbours {
         let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n];
         for i in 0..n {
             for j in i + 1..n {
-                let d2 = (0..3).map(|k| (positions[i][k] - positions[j][k]).powi(2)).sum::<f64>();
+                let d2 = (0..3).map(|k| (positions[i][k] - positions[j][k]).powi_portable(2)).sum::<f64>();
                 if d2 < cutoff * cutoff {
                     rows[i].push(j as u32);
                     rows[j].push(i as u32);

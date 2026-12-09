@@ -39,6 +39,23 @@
 //! configurations get no descriptor: the digraph and rules handle them, but
 //! the geometry-to-parity step is not written for those cases. Sulfoxides are
 //! labelled when the parser records them as tetrahedral.
+//!
+//! Against the CIP validation suite (Hanson *et al.* 2018, 300 structures)
+//! the labeller gives the agreed descriptors except for these, left for later:
+//!
+//! - Cumulenes with an even number of double bonds, `C/C=C=C=C/C` (VS063,
+//!   VS118, VS135, VS154, VS164): the SMILES reader drops the `/` `\` across
+//!   the cumulated chain, so there is no E/Z to label.
+//! - Odd cumulenes longer than an allene, `C=C=[C@]=C=C` (VS141, VS166):
+//!   [`crate::molecule::chirality::index_sorted_allene_carriers`] only
+//!   gathers the substituents of an allene, so no configuration is built. The
+//!   same carriers serve canonicalisation and the writer.
+//! - Allenes with an end in a ring or told apart only by stereochemistry
+//!   (VS231, VS232, VS243, VS287): the stereo is kept, but the allene
+//!   labeller returns no descriptor and has no pseudo-asymmetric `m`/`p`
+//!   result.
+//! - Atropisomers and helicenes (nine structures), which SMILES cannot
+//!   express.
 
 mod configs;
 mod descriptor;
@@ -581,15 +598,6 @@ pub(crate) fn normalize_tetrahedral_references(
             continue;
         }
         let sorted = index_sorted_neighbors(mol, center);
-        let raw = if crate::molecule::chirality::tetrahedral_ring_closure_inverts(
-            mol,
-            center,
-            order.ring_closures,
-        ) {
-            3 - raw
-        } else {
-            raw
-        };
         let raw = if crate::molecule::chirality::lone_pair_written_inverts(
             written.len(),
             has_from,

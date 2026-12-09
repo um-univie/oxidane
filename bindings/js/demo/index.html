@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oxidane in the browser</title>
+<meta name="description" content="oxidane, a cheminformatics toolkit in Rust, running in your browser through WebAssembly: canonical SMILES, tautomer keys, depiction, substructure search, fingerprints and 3D conformers with MMFF94.">
+<style>
+  :root {
+    --bg: #fbfbfa; --panel: #ffffff; --ink: #1d2327; --muted: #5d6b73; --line: #dfe3e6;
+    --accent: #2f6f9f; --accent-ink: #ffffff; --bad: #b3261e; --good: #2e7d32;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15191c; --panel: #1d2226; --ink: #e6eaed; --muted: #9aa7ae; --line: #2e363b; --accent: #6aa8d8; --accent-ink: #0d1114; --bad: #f2b8b5; --good: #a5d6a7; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header, main, footer { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 28px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  p.lead { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
+  a { color: var(--accent); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text] { flex: 1 1 320px; min-width: 0; padding: 10px 12px; font: 15px var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  button { padding: 9px 14px; font: inherit; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .examples { margin: 10px 0 22px; color: var(--muted); font-size: 14px; }
+  .examples button { padding: 3px 9px; font-size: 13px; margin: 0 4px 4px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+  .depiction { display: flex; justify-content: center; align-items: center; min-height: 260px; }
+  .depiction svg { max-width: 100%; height: auto; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-family: var(--mono); font-size: 13.5px; overflow-wrap: anywhere; }
+  canvas { width: 100%; height: 300px; display: block; border-radius: 6px; background: var(--bg); touch-action: none; cursor: grab; }
+  .error { color: var(--bad); font-family: var(--mono); font-size: 13.5px; min-height: 1.5em; }
+  .ok { color: var(--good); } .no { color: var(--bad); }
+  .small { font-size: 13px; color: var(--muted); }
+  footer { color: var(--muted); font-size: 13px; padding: 10px 16px 36px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>oxidane in the browser</h1>
+  <p class="lead">
+    <a href="https://github.com/um-univie/oxidane">oxidane</a> is a cheminformatics toolkit written in Rust.
+    Everything on this page runs on your machine, compiled to WebAssembly: nothing is sent anywhere.
+    The same library is on <a href="https://crates.io/crates/oxidane">crates.io</a>,
+    <a href="https://pypi.org/project/oxidane/">PyPI</a> and <a href="https://www.npmjs.com/package/oxidane">npm</a>.
+  </p>
+</header>
+<main>
+  <div class="row">
+    <input id="smiles" type="text" value="CC(=O)Nc1ccc(O)cc1" spellcheck="false" aria-label="SMILES">
+    <button id="go" class="primary">Analyse</button>
+  </div>
+  <div class="examples" id="examples">Examples:</div>
+  <div class="error" id="error"></div>
+
+  <div class="grid">
+    <section class="panel"><h2>Structure</h2><div class="depiction" id="depiction"></div></section>
+    <section class="panel">
+      <h2>Identity</h2>
+      <dl>
+        <dt>Canonical SMILES</dt><dd id="canonical"></dd>
+        <dt>Tautomer key</dt><dd id="tautomerKey"></dd>
+        <dt>Normalized tautomer</dt><dd id="normalized"></dd>
+        <dt>Parent compound</dt><dd id="parent"></dd>
+        <dt>Scaffold</dt><dd id="scaffold"></dd>
+      </dl>
+      <p class="small">Write the same molecule another way, with other atom order, Kekulé bonds or another tautomer, and compare.</p>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Properties</h2>
+      <dl id="properties"></dl>
+    </section>
+    <section class="panel">
+      <h2>3D conformer</h2>
+      <canvas id="viewer" aria-label="3D conformer, drag to rotate"></canvas>
+      <div class="row" style="margin-top:10px">
+        <button id="newConformer">Another conformer</button>
+        <button id="minimize">Minimize</button>
+        <button id="xyz">Download XYZ</button>
+        <span class="small" id="energy"></span>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Substructure search</h2>
+      <div class="row"><input id="smarts" type="text" value="c[OH]" spellcheck="false" aria-label="SMARTS"><button id="search">Search</button></div>
+      <p id="searchResult"></p>
+    </section>
+    <section class="panel">
+      <h2>Similarity</h2>
+      <div class="row"><input id="other" type="text" value="CC(=O)Nc1ccc(OCC)cc1" spellcheck="false" aria-label="second SMILES"><button id="compare">Compare</button></div>
+      <p id="similarity"></p>
+    </section>
+  </div>
+</main>
+<footer>
+  oxidane <span id="version"></span>, WebAssembly build. Timings are for your browser and machine.
+  Source and documentation: <a href="https://github.com/um-univie/oxidane">github.com/um-univie/oxidane</a>.
+</footer>
+
+<script type="module">
+import init, { Molecule, tanimoto, version } from './pkg/web/oxidane.js';
+
+const EXAMPLES = [
+  ['paracetamol', 'CC(=O)Nc1ccc(O)cc1'],
+  ['2-pyridone', 'O=c1[nH]cccc1'],
+  ['2-hydroxypyridine', 'Oc1ccccn1'],
+  ['ibuprofen', 'CC(C)Cc1ccc(cc1)[C@@H](C)C(=O)O'],
+  ['caffeine', 'Cn1cnc2c1c(=O)n(C)c(=O)n2C'],
+  ['sodium acetate', 'CC(=O)[O-].[Na+]'],
+  ['morphine', 'CN1CC[C@]23c4c5ccc(O)c4O[C@H]2[C@@H](O)C=C[C@H]3[C@H]1C5'],
+];
+
+const $ = (id) => document.getElementById(id);
+let mol = null, conformer = null, seed = 1;
+
+function setText(id, text) { $(id).textContent = text; }
+
+function analyse() {
+  $('error').textContent = '';
+  try {
+    mol = new Molecule($('smiles').value.trim());
+  } catch (e) {
+    $('error').textContent = String(e.message || e);
+    return;
+  }
+  const t0 = performance.now();
+  $('depiction').innerHTML = mol.toSvg();
+  setText('canonical', mol.toCanonicalSmiles());
+  setText('tautomerKey', mol.tautomerKey());
+  try { setText('normalized', mol.normalizedTautomer().toCanonicalSmiles()); } catch { setText('normalized', '(none)'); }
+  try { setText('parent', mol.parent().toCanonicalSmiles()); } catch (e) { setText('parent', String(e.message || e)); }
+  setText('scaffold', mol.murckoScaffold().toCanonicalSmiles() || '(acyclic)');
+  const rows = [
+    ['Formula', mol.molecularFormula()],
+    ['Monoisotopic mass', mol.monoisotopicMass().toFixed(5) + ' Da'],
+    ['Molecular weight', mol.molecularWeight().toFixed(3) + ' g/mol'],
+    ['Heavy atoms', mol.numHeavyAtoms()],
+    ['logP (Crippen)', mol.crippenLogP().toFixed(2)],
+    ['TPSA', mol.tpsa().toFixed(2) + ' Å²'],
+    ['H-bond donors / acceptors', mol.numHDonors() + ' / ' + mol.numHAcceptors()],
+    ['Rotatable bonds', mol.rotatableBondCount()],
+    ['Rings', mol.ringCount()],
+    ['Fraction sp³ C', mol.fractionCsp3().toFixed(2)],
+    ['Computed in', (performance.now() - t0).toFixed(1) + ' ms'],
+  ];
+  $('properties').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  seed = 1;
+  embed();
+  search();
+  compare();
+}
+
+function embed() {
+  if (!mol) return;
+  const t0 = performance.now();
+  try {
+    conformer = mol.embed(seed);
+    setText('energy', `${conformer.forceField()} ${conformer.energy().toFixed(2)} kcal/mol, embedded in ${(performance.now() - t0).toFixed(0)} ms`);
+    viewer.load(conformer.atomicNumbers(), conformer.coordinates());
+  } catch (e) {
+    conformer = null;
+    setText('energy', String(e.message || e));
+    viewer.clear();
+  }
+}
+
+function search() {
+  if (!mol) return;
+  try {
+    const matches = mol.findMatches($('smarts').value.trim());
+    $('searchResult').innerHTML = matches.length
+      ? `<span class="ok">${matches.length} match${matches.length > 1 ? 'es' : ''}</span>: ` + matches.slice(0, 8).map((m) => '[' + Array.from(m).join(', ') + ']').join(' ')
+      : '<span class="no">no match</span>';
+  } catch (e) { $('searchResult').innerHTML = `<span class="no">${String(e.message || e)}</span>`; }
+}
+
+function compare() {
+  if (!mol) return;
+  try {
+    const other = new Molecule($('other').value.trim());
+    const morgan = tanimoto(mol.morganFingerprint(), other.morganFingerprint());
+    const maccs = tanimoto(mol.maccsKeys(), other.maccsKeys());
+    const same = mol.toCanonicalSmiles() === other.toCanonicalSmiles();
+    const tautomers = !same && mol.tautomerKey() === other.tautomerKey();
+    $('similarity').innerHTML = `Tanimoto, Morgan radius 2: <b>${morgan.toFixed(3)}</b>; MACCS: <b>${maccs.toFixed(3)}</b>` +
+      (same ? '. <span class="ok">Same molecule.</span>' : tautomers ? '. <span class="ok">Tautomers of each other.</span>' : '');
+  } catch (e) { $('similarity').innerHTML = `<span class="no">${String(e.message || e)}</span>`; }
+}
+
+// A small ball-and-stick viewer: orthographic projection, drag to rotate.
+const viewer = (() => {
+  const canvas = $('viewer'), ctx = canvas.getContext('2d');
+  const COLORS = { 1: '#e8e8e8', 6: '#606a70', 7: '#3557c4', 8: '#d23c34', 9: '#5fb85f', 15: '#e08a2c', 16: '#d9c22e', 17: '#3fae54', 35: '#8c3a2a', 53: '#7a3f9a' };
+  const RADIUS = { 1: 0.31, 6: 0.76, 7: 0.71, 8: 0.66, 9: 0.57, 15: 1.07, 16: 1.05, 17: 1.02, 35: 1.2, 53: 1.39 };
+  let atoms = [], bonds = [], rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], scale = 1, dragging = null;
+  function clear() { atoms = []; bonds = []; draw(); }
+  function load(numbers, coords) {
+    atoms = [];
+    for (let i = 0; i < numbers.length; i++) atoms.push({ z: numbers[i], p: [coords[3 * i], coords[3 * i + 1], coords[3 * i + 2]] });
+    const c = [0, 1, 2].map((k) => atoms.reduce((s, a) => s + a.p[k], 0) / atoms.length);
+    atoms.forEach((a) => { a.p = a.p.map((v, k) => v - c[k]); });
+    bonds = [];
+    for (let i = 0; i < atoms.length; i++) for (let j = i + 1; j < atoms.length; j++) {
+      const d = Math.hypot(...[0, 1, 2].map((k) => atoms[i].p[k] - atoms[j].p[k]));
+      if (d < 1.2 * ((RADIUS[atoms[i].z] || 0.8) + (RADIUS[atoms[j].z] || 0.8))) bonds.push([i, j]);
+    }
+    const extent = Math.max(1, ...atoms.map((a) => Math.hypot(...a.p)));
+    scale = extent;
+    draw();
+  }
+  function project(p) { return [0, 1, 2].map((r) => rot[r][0] * p[0] + rot[r][1] * p[1] + rot[r][2] * p[2]); }
+  function draw() {
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = w * dpr; canvas.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!atoms.length) return;
+    const s = 0.42 * Math.min(w, h) / scale, cx = w / 2, cy = h / 2;
+    const q = atoms.map((a) => project(a.p));
+    const items = [];
+    bonds.forEach(([i, j]) => items.push({ depth: (q[i][2] + q[j][2]) / 2 - 0.01, bond: [i, j] }));
+    atoms.forEach((a, i) => items.push({ depth: q[i][2], atom: i }));
+    items.sort((a, b) => a.depth - b.depth);
+    const line = getComputedStyle(document.body).getPropertyValue('--muted');
+    for (const it of items) {
+      if (it.bond) {
+        const [i, j] = it.bond;
+        ctx.strokeStyle = line; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(cx + s * q[i][0], cy - s * q[i][1]); ctx.lineTo(cx + s * q[j][0], cy - s * q[j][1]); ctx.stroke();
+      } else {
+        const a = atoms[it.atom], r = s * 0.35 * (RADIUS[a.z] || 0.8);
+        ctx.fillStyle = COLORS[a.z] || '#c07fd0';
+        ctx.beginPath(); ctx.arc(cx + s * q[it.atom][0], cy - s * q[it.atom][1], Math.max(2.5, r), 0, 2 * Math.PI); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
+  }
+  function rotate(dx, dy) {
+    const ax = dy * 0.01, ay = dx * 0.01;
+    const rx = [[1, 0, 0], [0, Math.cos(ax), -Math.sin(ax)], [0, Math.sin(ax), Math.cos(ax)]];
+    const ry = [[Math.cos(ay), 0, Math.sin(ay)], [0, 1, 0], [-Math.sin(ay), 0, Math.cos(ay)]];
+    const mul = (A, B) => A.map((r) => [0, 1, 2].map((c) => r[0] * B[0][c] + r[1] * B[1][c] + r[2] * B[2][c]));
+    rot = mul(ry, mul(rx, rot));
+    draw();
+  }
+  canvas.addEventListener('pointerdown', (e) => { dragging = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', (e) => { if (!dragging) return; rotate(e.clientX - dragging[0], e.clientY - dragging[1]); dragging = [e.clientX, e.clientY]; });
+  canvas.addEventListener('pointerup', () => { dragging = null; });
+  window.addEventListener('resize', draw);
+  return { load, clear, draw };
+})();
+
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'chemical/x-xyz' }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+
+await init();
+setText('version', version());
+EXAMPLES.forEach(([name, smi]) => {
+  const b = document.createElement('button'); b.textContent = name;
+  b.onclick = () => { $('smiles').value = smi; analyse(); };
+  $('examples').appendChild(b);
+});
+$('go').onclick = analyse;
+$('smiles').addEventListener('keydown', (e) => { if (e.key === 'Enter') analyse(); });
+$('search').onclick = search; $('smarts').addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+$('compare').onclick = compare; $('other').addEventListener('keydown', (e) => { if (e.key === 'Enter') compare(); });
+$('newConformer').onclick = () => { seed += 1; embed(); };
+$('minimize').onclick = () => {
+  if (!conformer) return;
+  const e = conformer.minimize(2000);
+  setText('energy', `${conformer.forceField()} ${e.toFixed(2)} kcal/mol after minimization`);
+  viewer.load(conformer.atomicNumbers(), conformer.coordinates());
+};
+$('xyz').onclick = () => { if (conformer) download('conformer.xyz', conformer.toXyz(mol.toCanonicalSmiles())); };
+analyse();
+</script>
+</body>
+</html>

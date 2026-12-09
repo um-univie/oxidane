@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "oxidane"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "canonaut",
  "chemistry_consts",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "oxidane-js"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "js-sys",
  "oxidane",

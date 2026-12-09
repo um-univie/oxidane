@@ -16,15 +16,27 @@ use std::path::Path;
 /// recorded".
 #[test]
 fn per_atom_vectors_are_sized() {
-    for file in ["tests/pentene.sdf", "tests/cis_2_butene.sdf", "tests/ordered_molecules.sdf"] {
-        let molecules = Molecule3D::from_sdf(Path::new(file))
-            .unwrap_or_else(|e| panic!("{file}: {e:?}"));
+    for file in [
+        "tests/pentene.sdf",
+        "tests/cis_2_butene.sdf",
+        "tests/ordered_molecules.sdf",
+    ] {
+        let molecules =
+            Molecule3D::from_sdf(Path::new(file)).unwrap_or_else(|e| panic!("{file}: {e:?}"));
         assert!(!molecules.is_empty(), "{file}: no molecules");
         for (index, molecule) in molecules.iter().enumerate() {
             let atoms = molecule.atomic_numbers().len();
-            assert_eq!(molecule.radical_states().len(), atoms, "{file} molecule {index}");
+            assert_eq!(
+                molecule.radical_states().len(),
+                atoms,
+                "{file} molecule {index}"
+            );
             assert_eq!(molecule.charges().len(), atoms, "{file} molecule {index}");
-            assert_eq!(molecule.atom_bonds().len(), atoms, "{file} molecule {index}");
+            assert_eq!(
+                molecule.atom_bonds().len(),
+                atoms,
+                "{file} molecule {index}"
+            );
         }
     }
 }
@@ -354,7 +366,11 @@ mod perception {
     fn implicit_hydrogens_are_worked_out() {
         // Ethanol drawn as three heavy atoms.
         let molecule = read(&block(
-            &[&atom(0.0, 0.0, "C"), &atom(1.0, 0.0, "C"), &atom(2.0, 0.0, "O")],
+            &[
+                &atom(0.0, 0.0, "C"),
+                &atom(1.0, 0.0, "C"),
+                &atom(2.0, 0.0, "O"),
+            ],
             &["  1  2  1  0", "  2  3  1  0"],
         ));
         assert_eq!(molecule.molecular_formula().to_string(), "C2H6O");
@@ -376,8 +392,12 @@ mod perception {
             })
             .collect();
         let bonds = [
-            "  1  2  2  0", "  2  3  1  0", "  3  4  2  0",
-            "  4  5  1  0", "  5  6  2  0", "  6  1  1  0",
+            "  1  2  2  0",
+            "  2  3  1  0",
+            "  3  4  2  0",
+            "  4  5  1  0",
+            "  5  6  2  0",
+            "  6  1  1  0",
         ];
         let molecule = read(&block(
             &ring.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -398,14 +418,24 @@ mod perception {
         ];
         let atoms: Vec<&str> = atoms.iter().map(String::as_str).collect();
 
-        let wedge = read(&block(&atoms, &["  1  2  1  1", "  1  3  1  0", "  1  4  1  0"]));
-        let hash = read(&block(&atoms, &["  1  2  1  6", "  1  3  1  0", "  1  4  1  0"]));
+        let wedge = read(&block(
+            &atoms,
+            &["  1  2  1  1", "  1  3  1  0", "  1  4  1  0"],
+        ));
+        let hash = read(&block(
+            &atoms,
+            &["  1  2  1  6", "  1  3  1  0", "  1  4  1  0"],
+        ));
 
         let (wedge_class, hash_class) = (
             wedge.chiral_classes().unwrap()[0],
             hash.chiral_classes().unwrap()[0],
         );
-        assert_ne!(wedge_class, ChiralClass::None, "wedge gave no configuration");
+        assert_ne!(
+            wedge_class,
+            ChiralClass::None,
+            "wedge gave no configuration"
+        );
         assert_ne!(hash_class, ChiralClass::None, "hash gave no configuration");
         assert_ne!(wedge_class, hash_class, "wedge and hash agreed");
         assert_ne!(wedge.to_smiles(), hash.to_smiles());
@@ -422,7 +452,10 @@ mod perception {
             atom(-0.5, -0.9, "Br"),
         ];
         let atoms: Vec<&str> = atoms.iter().map(String::as_str).collect();
-        let molecule = read(&block(&atoms, &["  1  2  1  0", "  1  3  1  0", "  1  4  1  0"]));
+        let molecule = read(&block(
+            &atoms,
+            &["  1  2  1  0", "  1  3  1  0", "  1  4  1  0"],
+        ));
         assert_eq!(molecule.chiral_classes().unwrap()[0], ChiralClass::None);
     }
 
@@ -444,7 +477,12 @@ mod perception {
         let atoms: Vec<&str> = atoms.iter().map(String::as_str).collect();
         let molecule = read(&block(
             &atoms,
-            &["  1  2  1  0", "  1  3  1  0", "  1  4  1  0", "  1  5  1  0"],
+            &[
+                "  1  2  1  0",
+                "  1  3  1  0",
+                "  1  4  1  0",
+                "  1  5  1  0",
+            ],
         ));
         assert_eq!(molecule.chiral_classes().unwrap()[0], ChiralClass::None);
         assert_eq!(molecule.to_smiles(), "C(C)(C)(C)C");
@@ -468,8 +506,14 @@ mod perception {
         ];
         let atoms: Vec<&str> = atoms.iter().map(String::as_str).collect();
 
-        let stated = read(&block(&atoms, &["  1  2  2  0", "  1  3  1  0", "  2  4  1  0"]));
-        let either = read(&block(&atoms, &["  1  2  2  3", "  1  3  1  0", "  2  4  1  0"]));
+        let stated = read(&block(
+            &atoms,
+            &["  1  2  2  0", "  1  3  1  0", "  2  4  1  0"],
+        ));
+        let either = read(&block(
+            &atoms,
+            &["  1  2  2  3", "  1  3  1  0", "  2  4  1  0"],
+        ));
 
         assert_ne!(stated.chiral_classes().unwrap()[0], ChiralClass::None);
         assert_eq!(either.chiral_classes().unwrap()[0], ChiralClass::None);
@@ -486,9 +530,7 @@ mod perception {
     /// heap of loose methanes.
     #[test]
     fn bond_indices_past_ninety_nine_are_read() {
-        let atoms: Vec<String> = (0..101)
-            .map(|index| atom(index as f64, 0.0, "C"))
-            .collect();
+        let atoms: Vec<String> = (0..101).map(|index| atom(index as f64, 0.0, "C")).collect();
         let mut bonds: Vec<String> = (1..100)
             .map(|index| format!("{index:>3}{:>3}  1  0", index + 1))
             .collect();
@@ -498,7 +540,14 @@ mod perception {
             &bonds.iter().map(String::as_str).collect::<Vec<_>>(),
         ));
         // One chain, so every heavy atom is reachable from the first.
-        assert_eq!(molecule.atomic_numbers().iter().filter(|&&n| n == 6).count(), 101);
+        assert_eq!(
+            molecule
+                .atomic_numbers()
+                .iter()
+                .filter(|&&n| n == 6)
+                .count(),
+            101
+        );
         assert_eq!(molecule.to_smiles().matches('.').count(), 0);
     }
 
@@ -528,7 +577,10 @@ fn a_flat_azo_bond_keeps_its_geometry() {
             .iter()
             .zip(symbols)
             .map(|(&(x, y), symbol)| {
-                format!("{x:10.4}{y:10.4}{:10.4} {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n", 0.0)
+                format!(
+                    "{x:10.4}{y:10.4}{:10.4} {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n",
+                    0.0
+                )
             })
             .collect();
         format!(
@@ -536,12 +588,29 @@ fn a_flat_azo_bond_keeps_its_geometry() {
         )
     };
     for (smiles, coordinates) in [
-        ("C/N=N/C", [(-1.9796, -0.1365), (-0.5994, 0.4508), (0.5994, -0.4508), (1.9796, 0.1365)]),
-        ("C/N=N\\C", [(-1.5, -0.6495), (-0.75, 0.6495), (0.75, 0.6495), (1.5, -0.6495)]),
+        (
+            "C/N=N/C",
+            [
+                (-1.9796, -0.1365),
+                (-0.5994, 0.4508),
+                (0.5994, -0.4508),
+                (1.9796, 0.1365),
+            ],
+        ),
+        (
+            "C/N=N\\C",
+            [
+                (-1.5, -0.6495),
+                (-0.75, 0.6495),
+                (0.75, 0.6495),
+                (1.5, -0.6495),
+            ],
+        ),
     ] {
         let entries = parse_sdf_file(Cursor::new(block(coordinates))).unwrap();
         let read = Molecule3D::from_sdf_entries(entries).unwrap().remove(0);
-        let expected = canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+        let expected =
+            canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
         assert_eq!(canonize_mol(&read).to_smiles(), expected, "{smiles}");
     }
 }
@@ -571,10 +640,18 @@ fn query_and_r_group_atoms_read_as_wildcards() {
 }
 
 /// A molfile atom block with one bond list, read as a molecule graph.
-fn read_block(atoms: &[(&str, f64, f64)], bonds: &[(usize, usize, u8, u8)]) -> crate::prelude::MolecularGraph {
-    let mut block = format!("\n  test\n\n{:3}{:3}  0  0  0  0  0  0  0  0999 V2000\n", atoms.len(), bonds.len());
+fn read_block(
+    atoms: &[(&str, f64, f64)],
+    bonds: &[(usize, usize, u8, u8)],
+) -> crate::prelude::MolecularGraph {
+    let mut block = format!(
+        "\n  test\n\n{:3}{:3}  0  0  0  0  0  0  0  0999 V2000\n",
+        atoms.len(),
+        bonds.len()
+    );
     for (symbol, x, y) in atoms {
-        block += &format!("{x:10.4}{y:10.4}    0.0000 {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n");
+        block +=
+            &format!("{x:10.4}{y:10.4}    0.0000 {symbol:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n");
     }
     for (a, b, order, stereo) in bonds {
         block += &format!("{a:3}{b:3}{order:3}{stereo:3}  0  0  0\n");
@@ -594,10 +671,19 @@ fn canonical(smiles: &str) -> String {
 /// the page, C and N vertical and the hydrogen to the left, the centre is S.
 #[test]
 fn a_wedge_beside_two_opposite_bonds_is_read() {
-    let atoms = [("C", 0.0, 0.0), ("C", 0.0, 1.5), ("N", 0.0, -1.5), ("O", 1.3, 0.75)];
+    let atoms = [
+        ("C", 0.0, 0.0),
+        ("C", 0.0, 1.5),
+        ("N", 0.0, -1.5),
+        ("O", 1.3, 0.75),
+    ];
     for (stereo, expected) in [(1, "C[C@@H](N)O"), (6, "C[C@H](N)O")] {
         let mol = read_block(&atoms, &[(1, 2, 1, 0), (1, 3, 1, 0), (1, 4, 1, stereo)]);
-        assert_eq!(canonical(&mol.to_smiles()), canonical(expected), "stereo {stereo}");
+        assert_eq!(
+            canonical(&mol.to_smiles()),
+            canonical(expected),
+            "stereo {stereo}"
+        );
     }
 }
 
@@ -624,9 +710,18 @@ fn a_wavy_bond_beside_a_double_bond_unsets_it() {
 fn a_bond_that_overfills_a_nitrogen_beside_a_metal_is_dative() {
     use crate::molecule::bond::BondOrder;
     // CH2=NH bonded to copper: the nitrogen has four bonds.
-    let atoms = [("C", 0.0, 0.0), ("N", 1.3, 0.75), ("Cu", 2.6, 0.0), ("C", 1.3, 2.25)];
+    let atoms = [
+        ("C", 0.0, 0.0),
+        ("N", 1.3, 0.75),
+        ("Cu", 2.6, 0.0),
+        ("C", 1.3, 2.25),
+    ];
     let mol = read_block(&atoms, &[(1, 2, 2, 0), (2, 3, 1, 0), (2, 4, 1, 0)]);
-    let order = mol.atom_bonds()[1].iter().find(|bond| bond.target() == 2).unwrap().bond_order();
+    let order = mol.atom_bonds()[1]
+        .iter()
+        .find(|bond| bond.target() == 2)
+        .unwrap()
+        .bond_order();
     assert_eq!(order, BondOrder::Coordinate);
     assert_eq!(mol.molecular_formula().to_string(), "C2H5CuN");
 }
@@ -644,12 +739,17 @@ fn the_bridgehead_reading_closes_the_anhydro_bridge() {
             .unwrap()
             .embed_3d()
             .unwrap();
-        ForceField::new(&embedded).unwrap().energy(&embedded.positions)
+        ForceField::new(&embedded)
+            .unwrap()
+            .energy(&embedded.positions)
     };
     let in_page = energy("O[C@@H]2[C@H]3O[C@H](OC3)[C@H](O)[C@H]2O");
     let behind = energy("O[C@@H]2[C@@H]3O[C@H](OC3)[C@H](O)[C@H]2O");
     let levoglucosan = energy("C1[C@@H]2[C@H]([C@@H]([C@H]([C@H](O1)O2)O)O)O");
-    assert!((in_page - levoglucosan).abs() < 30.0, "{in_page} vs {levoglucosan}");
+    assert!(
+        (in_page - levoglucosan).abs() < 30.0,
+        "{in_page} vs {levoglucosan}"
+    );
     assert!(behind > in_page + 80.0, "{behind} vs {in_page}");
 }
 
@@ -661,22 +761,55 @@ fn written_mol_blocks_read_back() {
     use crate::molecule::embed::{Embed3D, EmbedConfig};
     use crate::prelude::MolecularGraph;
 
-    for smiles in ["c1ccncc1", "[NH4+]", "[13CH4]", "[CH3]", "CC(=O)[O-]", "O=C1C=CC(=O)C=C1"] {
+    for smiles in [
+        "c1ccncc1",
+        "[NH4+]",
+        "[13CH4]",
+        "[CH3]",
+        "CC(=O)[O-]",
+        "O=C1C=CC(=O)C=C1",
+    ] {
         let graph = MolecularGraph::from_smiles_single(smiles).expect("should parse");
-        let embedded = graph.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
-        let text = embedded.to_sdf(smiles, &[("origin", "test")]).expect("should write");
+        let embedded = graph
+            .embed_3d_with_config(&EmbedConfig::fast())
+            .expect("should embed");
+        let text = embedded
+            .to_sdf(smiles, &[("origin", "test")])
+            .expect("should write");
         assert!(text.ends_with("$$$$\n"), "{smiles}: no terminator");
-        let entries = parse_sdf_file(Cursor::new(text.clone())).expect("should parse what was written");
+        let entries =
+            parse_sdf_file(Cursor::new(text.clone())).expect("should parse what was written");
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].data_fields.get("origin").map(String::as_str), Some("test"));
-        let read = Molecule3D::from_sdf_entries(entries).expect("should build").remove(0);
-        assert_eq!(read.atomic_numbers(), embedded.atomic_numbers(), "{smiles}: atoms");
+        assert_eq!(
+            entries[0].data_fields.get("origin").map(String::as_str),
+            Some("test")
+        );
+        let read = Molecule3D::from_sdf_entries(entries)
+            .expect("should build")
+            .remove(0);
+        assert_eq!(
+            read.atomic_numbers(),
+            embedded.atomic_numbers(),
+            "{smiles}: atoms"
+        );
         assert_eq!(read.charges(), embedded.charges(), "{smiles}: charges");
-        assert_eq!(read.radical_states(), embedded.radical_states(), "{smiles}: radicals");
+        assert_eq!(
+            read.radical_states(),
+            embedded.radical_states(),
+            "{smiles}: radicals"
+        );
         assert_eq!(read.isotopes(), embedded.isotopes(), "{smiles}: isotopes");
-        assert_eq!(read.to_smiles(), embedded.to_smiles(), "{smiles}: constitution\n{text}");
+        assert_eq!(
+            read.to_smiles(),
+            embedded.to_smiles(),
+            "{smiles}: constitution\n{text}"
+        );
         for (ours, theirs) in read.positions.iter().zip(&embedded.positions) {
-            assert!((ours.x - theirs.x).abs() < 1e-4 && (ours.y - theirs.y).abs() < 1e-4 && (ours.z - theirs.z).abs() < 1e-4);
+            assert!(
+                (ours.x - theirs.x).abs() < 1e-4
+                    && (ours.y - theirs.y).abs() < 1e-4
+                    && (ours.z - theirs.z).abs() < 1e-4
+            );
         }
     }
 }
@@ -690,12 +823,18 @@ fn xyz_frames_round_trip_and_large_mol_blocks_are_refused() {
     use crate::prelude::MolecularGraph;
 
     let water = MolecularGraph::from_smiles_single("O").expect("should parse");
-    let frame = water.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
+    let frame = water
+        .embed_3d_with_config(&EmbedConfig::fast())
+        .expect("should embed");
     let mut shifted = frame.clone();
     for position in &mut shifted.positions {
         position.x += 10.0;
     }
-    let text = format!("{}{}", frame.to_xyz("first"), shifted.to_xyz("second line\nnot this one"));
+    let text = format!(
+        "{}{}",
+        frame.to_xyz("first"),
+        shifted.to_xyz("second line\nnot this one")
+    );
     let path = std::env::temp_dir().join(format!("oxidane-xyz-frames-{}.xyz", std::process::id()));
     std::fs::write(&path, text).expect("should write");
     let frames = Molecule3D::from_xyz_frames(&path).expect("should read");
@@ -716,7 +855,10 @@ fn xyz_frames_round_trip_and_large_mol_blocks_are_refused() {
         atom_bonds: vec![Default::default(); atoms],
         ..Default::default()
     };
-    assert!(matches!(big.to_molfile("too big"), Err(crate::io::MolWriteError::TooManyAtoms(1000))));
+    assert!(matches!(
+        big.to_molfile("too big"),
+        Err(crate::io::MolWriteError::TooManyAtoms(1000))
+    ));
 }
 
 /// Bond orders read from coordinates alone give back the molecule the
@@ -728,13 +870,29 @@ fn bond_orders_are_perceived_from_geometry() {
     use crate::molecule::traits::MoleculeAromaticity;
     use crate::prelude::MolecularGraph;
 
-    for smiles in ["C=C", "C#C", "C=CC=O", "C=C=C", "c1ccccc1", "N#CC#N", "C#CC=C", "c1ccncc1C(=O)N", "O=C=O"] {
+    for smiles in [
+        "C=C",
+        "C#C",
+        "C=CC=O",
+        "C=C=C",
+        "c1ccccc1",
+        "N#CC#N",
+        "C#CC=C",
+        "c1ccncc1C(=O)N",
+        "O=C=O",
+    ] {
         let graph = MolecularGraph::from_smiles_single(smiles).expect("should parse");
-        let embedded = graph.embed_3d_with_config(&EmbedConfig::fast()).expect("should embed");
+        let embedded = graph
+            .embed_3d_with_config(&EmbedConfig::fast())
+            .expect("should embed");
         let mut expected = embedded.clone();
         let _ = expected.aromatize(default_aromaticity_model(), None, false);
         let text = embedded.to_xyz(smiles);
-        let path = std::env::temp_dir().join(format!("oxidane-orders-{}-{}.xyz", std::process::id(), smiles.len()));
+        let path = std::env::temp_dir().join(format!(
+            "oxidane-orders-{}-{}.xyz",
+            std::process::id(),
+            smiles.len()
+        ));
         std::fs::write(&path, text).expect("should write");
         let mut read = Molecule3D::from_xyz(&path).expect("should read").remove(0);
         std::fs::remove_file(&path).ok();

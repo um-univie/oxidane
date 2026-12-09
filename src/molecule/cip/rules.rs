@@ -228,7 +228,9 @@ fn compare_one(g: &mut Digraph, ctx: &mut Ctx, rule: Rule, a: EdgeId, b: EdgeId)
         Rule::R4b(reference) => compare_rule4b(g, ctx, reference, a, b),
         Rule::R5(reference) => compare_rule5(g, ctx, reference, a, b),
         Rule::R6 => {
-            let Some(reference) = g.rule6_ref else { return 0 };
+            let Some(reference) = g.rule6_ref else {
+                return 0;
+            };
             let (a_atom, b_atom) = (g.node(a_end).atom, g.node(b_end).atom);
             if reference == a_atom && reference != b_atom {
                 1
@@ -302,7 +304,15 @@ fn compare_rule4b(
         return 0;
     }
     if a_refs.len() == 1 {
-        return compare_pairs(g, ctx, Rule::R4b(reference), a_end, b_end, a_refs[0], b_refs[0]);
+        return compare_pairs(
+            g,
+            ctx,
+            Rule::R4b(reference),
+            a_end,
+            b_end,
+            a_refs[0],
+            b_refs[0],
+        );
     }
     {
         let mut a_lists: Vec<PairList> = a_refs.iter().map(|&d| PairList::with_ref(d)).collect();
@@ -740,7 +750,10 @@ pub(super) fn prioritize(
         }
     }
 
-    Priority { unique, pseudo_asymmetric: pseudo_asymmetric_count == 1 }
+    Priority {
+        unique,
+        pseudo_asymmetric: pseudo_asymmetric_count == 1,
+    }
 }
 
 /// Orders edges that hang off *different* nodes by decreasing CIP priority.

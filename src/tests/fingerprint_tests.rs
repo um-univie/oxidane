@@ -36,10 +36,7 @@ mod fingerprint_tests {
         assert!((left.tversky(&right, 1.0, 1.0) - left.tanimoto(&right)).abs() < 1e-12);
         assert!((left.tversky(&right, 0.5, 0.5) - left.dice(&right)).abs() < 1e-12);
         assert_eq!(left.tanimoto(&left), 1.0);
-        assert_eq!(
-            left.tanimoto(&Fingerprint::from_ids([100u32, 200])),
-            0.0
-        );
+        assert_eq!(left.tanimoto(&Fingerprint::from_ids([100u32, 200])), 0.0);
         // Nothing said either way is agreement, not disagreement.
         assert_eq!(Fingerprint::new().tanimoto(&Fingerprint::new()), 1.0);
     }
@@ -111,7 +108,6 @@ mod fingerprint_tests {
         let ethane = parse("CC");
         let distances = topological_distances(&ethane);
         assert_eq!(distances.get(0, 1), 1);
-
     }
 
     #[test]
@@ -136,12 +132,7 @@ mod fingerprint_tests {
                 "O=C(O)c1ccccc1OC(C)=O",
             ]
             .as_slice(),
-            [
-                "O=c1cc[nH]c(=O)[nH]1",
-                "O=C1NC(=O)NC=C1",
-                "C1=CNC(=O)NC1=O",
-            ]
-            .as_slice(),
+            ["O=c1cc[nH]c(=O)[nH]1", "O=C1NC(=O)NC=C1", "C1=CNC(=O)NC1=O"].as_slice(),
             // Two atoms can grow environments covering the same atoms and be
             // given different identifiers, and only one may be kept. Choosing
             // by atom index made these fingerprint several different ways,
@@ -343,10 +334,7 @@ mod pair_and_torsion_tests {
         let propane = pairs("CCC");
         assert_eq!(propane.total_count(), 3);
         assert_eq!(propane.len(), 2);
-        assert_eq!(
-            propane.entries().iter().map(|&(_, n)| n).max(),
-            Some(2)
-        );
+        assert_eq!(propane.entries().iter().map(|&(_, n)| n).max(), Some(2));
 
         // The same skeleton with a different element somewhere is a different
         // set of pairs.
@@ -446,7 +434,10 @@ mod pair_and_torsion_tests {
         for writings in [
             ["CC(=O)Oc1ccccc1C(=O)O", "OC(=O)C1=CC=CC=C1OC(C)=O"],
             ["O=c1cc[nH]c(=O)[nH]1", "C1=CNC(=O)NC1=O"],
-            ["CN(C(C[NH2+]CC(c1ccccc1)O)c1occc1)C", "C(C[NH2+]CC(c1ccccc1)O)(N(C)C)c1ccco1"],
+            [
+                "CN(C(C[NH2+]CC(c1ccccc1)O)c1occc1)C",
+                "C(C[NH2+]CC(c1ccccc1)O)(N(C)C)c1ccco1",
+            ],
         ] {
             assert_eq!(pairs(writings[0]), pairs(writings[1]), "{}", writings[1]);
             assert_eq!(
@@ -487,15 +478,15 @@ mod descriptor_tests {
         // Each of these is a sum of Ertl's tabulated contributions, and each
         // agrees with what every other implementation reports.
         for (smiles, expected) in [
-            ("CCO", 20.23),                            // one hydroxyl
-            ("CC(=O)O", 37.30),                        // carbonyl and hydroxyl
-            ("c1ccccc1", 0.0),                         // nothing polar at all
-            ("c1ccncc1", 12.89),                       // pyridine nitrogen
-            ("c1cc[nH]c1", 15.79),                     // pyrrole nitrogen
-            ("CC(=O)Oc1ccccc1C(=O)O", 63.60),          // aspirin
-            ("CN1C=NC2=C1C(=O)N(C)C(=O)N2C", 61.82),   // caffeine
-            ("C[N+](C)(C)C", 0.0),                     // no lone pair left
-            ("CC#N", 23.79),                           // nitrile
+            ("CCO", 20.23),                          // one hydroxyl
+            ("CC(=O)O", 37.30),                      // carbonyl and hydroxyl
+            ("c1ccccc1", 0.0),                       // nothing polar at all
+            ("c1ccncc1", 12.89),                     // pyridine nitrogen
+            ("c1cc[nH]c1", 15.79),                   // pyrrole nitrogen
+            ("CC(=O)Oc1ccccc1C(=O)O", 63.60),        // aspirin
+            ("CN1C=NC2=C1C(=O)N(C)C(=O)N2C", 61.82), // caffeine
+            ("C[N+](C)(C)C", 0.0),                   // no lone pair left
+            ("CC#N", 23.79),                         // nitrile
         ] {
             let found = tpsa(smiles);
             assert!(
@@ -578,17 +569,18 @@ mod descriptor_tests {
             let first = parse(writings[0]);
             let second = parse(writings[1]);
             assert!(
-                (first.topological_polar_surface_area()
-                    - second.topological_polar_surface_area())
-                .abs()
+                (first.topological_polar_surface_area() - second.topological_polar_surface_area())
+                    .abs()
                     < 1e-9,
-                "{}", writings[1]
+                "{}",
+                writings[1]
             );
             assert_eq!(first.ring_count(), second.ring_count());
             assert_eq!(
                 first.rotatable_bond_count(),
                 second.rotatable_bond_count(),
-                "{}", writings[1]
+                "{}",
+                writings[1]
             );
         }
     }
@@ -846,10 +838,8 @@ mod minhash_tests {
         let (glucose_sketch, glucose) = of("OCC1OC(O)C(O)C(O)C1O");
 
         // The sketch estimates the Tanimoto it was made from.
-        for (sketch, fingerprint) in [
-            (&salicylic_sketch, &salicylic),
-            (&glucose_sketch, &glucose),
-        ] {
+        for (sketch, fingerprint) in [(&salicylic_sketch, &salicylic), (&glucose_sketch, &glucose)]
+        {
             let estimate = aspirin_sketch.jaccard(sketch);
             let truth = aspirin.tanimoto(fingerprint);
             assert!(
@@ -858,7 +848,9 @@ mod minhash_tests {
             );
         }
         // And it keeps the ordering that matters.
-        assert!(aspirin_sketch.jaccard(&salicylic_sketch) > aspirin_sketch.jaccard(&glucose_sketch));
+        assert!(
+            aspirin_sketch.jaccard(&salicylic_sketch) > aspirin_sketch.jaccard(&glucose_sketch)
+        );
     }
 
     #[test]
@@ -867,10 +859,7 @@ mod minhash_tests {
             let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
             MinHash::of(&circular_fingerprint(&molecule, 2).fingerprint, 128)
         };
-        assert_eq!(
-            of("CC(=O)Oc1ccccc1C(=O)O"),
-            of("OC(=O)C1=CC=CC=C1OC(C)=O")
-        );
+        assert_eq!(of("CC(=O)Oc1ccccc1C(=O)O"), of("OC(=O)C1=CC=CC=C1OC(C)=O"));
     }
 }
 
@@ -924,7 +913,10 @@ mod shingle_tests {
     #[test]
     fn distant_pairs_and_separate_fragments_are_left_out() {
         let decane = parse("CCCCCCCCCC");
-        assert!(map4_shingles(&decane, 1, 3).total_count() < map4_shingles(&decane, 1, 30).total_count());
+        assert!(
+            map4_shingles(&decane, 1, 3).total_count()
+                < map4_shingles(&decane, 1, 30).total_count()
+        );
 
         // Two ethanes never meet, so they contribute only their own pairs: one
         // per molecule per layer, and none of the four across.
@@ -948,7 +940,10 @@ mod shingle_tests {
             map4_fingerprint(&one, 2, 30, 256),
             map4_fingerprint(&other, 2, 30, 256)
         );
-        assert_eq!(mhfp_fingerprint(&one, 3, 256), mhfp_fingerprint(&other, 3, 256));
+        assert_eq!(
+            mhfp_fingerprint(&one, 3, 256),
+            mhfp_fingerprint(&other, 3, 256)
+        );
     }
 
     #[test]
@@ -965,8 +960,8 @@ mod shingle_tests {
         let aspirin = parse("CC(=O)Oc1ccccc1C(=O)O");
         let salicylic = parse("OC(=O)c1ccccc1O");
         let truth = map4_shingles(&aspirin, 2, 30).tanimoto(&map4_shingles(&salicylic, 2, 30));
-        let estimate =
-            map4_fingerprint(&aspirin, 2, 30, 2048).jaccard(&map4_fingerprint(&salicylic, 2, 30, 2048));
+        let estimate = map4_fingerprint(&aspirin, 2, 30, 2048)
+            .jaccard(&map4_fingerprint(&salicylic, 2, 30, 2048));
         assert!(
             (estimate - truth).abs() < 0.05,
             "estimate {estimate} against truth {truth}"
@@ -982,9 +977,11 @@ mod shingle_tests {
         let left = peptide(&"GAFS".repeat(10));
         let right = peptide(&"GAFG".repeat(10));
 
-        let folded = |molecule: &MolecularGraph| circular_fingerprint(molecule, 2).fingerprint.fold(256);
+        let folded =
+            |molecule: &MolecularGraph| circular_fingerprint(molecule, 2).fingerprint.fold(256);
         let folded_similarity = folded(&left).tanimoto(&folded(&right));
-        let sketched = map4_fingerprint(&left, 2, 30, 1024).jaccard(&map4_fingerprint(&right, 2, 30, 1024));
+        let sketched =
+            map4_fingerprint(&left, 2, 30, 1024).jaccard(&map4_fingerprint(&right, 2, 30, 1024));
         assert!(
             sketched < folded_similarity,
             "folded {folded_similarity}, sketched {sketched}"
@@ -1025,7 +1022,10 @@ mod crippen_tests {
 
     /// How many hydrogens of the molecule were given the named class.
     fn count_of(smiles: &str, label: &str) -> usize {
-        types_of(smiles, 1).into_iter().filter(|&kind| kind == label).count()
+        types_of(smiles, 1)
+            .into_iter()
+            .filter(|&kind| kind == label)
+            .count()
     }
 
     #[test]
@@ -1119,7 +1119,13 @@ mod crippen_tests {
         assert_eq!(types_of("Oc1ccccc1", 6)[0], "C23");
         assert_eq!(types_of("Sc1ccccc1", 6)[0], "C24");
         assert_eq!(types_of("Clc1ccccc1", 6)[0], "C15");
-        assert_eq!(types_of("c1ccccc1-c1ccccc1", 6).iter().filter(|&&kind| kind == "C20").count(), 2);
+        assert_eq!(
+            types_of("c1ccccc1-c1ccccc1", 6)
+                .iter()
+                .filter(|&&kind| kind == "C20")
+                .count(),
+            2
+        );
         // The bridgehead of a fused ring has three ring bonds and no
         // substituent at all.
         assert!(types_of("c1ccc2ccccc2c1", 6).contains(&"C19"));
@@ -1136,7 +1142,11 @@ mod crippen_tests {
         let summed: f64 = contributions.iter().map(|&(_, value)| value).sum();
         assert!((summed - refractivity).abs() < 1e-9);
         // And every one of them is a class, since aspirin has nothing exotic.
-        assert!(crippen_types(&molecule).iter().all(|&kind| kind != CrippenType::None));
+        assert!(
+            crippen_types(&molecule)
+                .iter()
+                .all(|&kind| kind != CrippenType::None)
+        );
     }
 
     #[test]
@@ -1176,7 +1186,9 @@ mod maccs_tests {
         assert_eq!(keys_of("CCC"), vec![74, 114, 149, 155, 160]);
         assert_eq!(
             keys_of("CNO"),
-            vec![24, 68, 69, 71, 93, 94, 102, 124, 131, 139, 151, 158, 160, 161, 164]
+            vec![
+                24, 68, 69, 71, 93, 94, 102, 124, 131, 139, 151, 158, 160, 161, 164
+            ]
         );
         assert_eq!(keys_of("c1ccccc1"), vec![162, 163, 165]);
         assert_eq!(
@@ -1242,16 +1254,14 @@ mod maccs_tests {
         let aspirin = of("CC(=O)Oc1ccccc1C(=O)O");
         assert_eq!(aspirin.len(), MACCS_KEY_COUNT);
         assert_eq!(aspirin.tanimoto(&aspirin), 1.0);
-        assert!(
-            aspirin.tanimoto(&of("OC(=O)c1ccccc1O")) > aspirin.tanimoto(&of("CCCCCCCCCCCC"))
-        );
+        assert!(aspirin.tanimoto(&of("OC(=O)c1ccccc1O")) > aspirin.tanimoto(&of("CCCCCCCCCCCC")));
     }
 }
 
 #[cfg(test)]
 mod shape_tests {
     use crate::molecule::shape::{
-        USRCAT_LENGTH, USR_LENGTH, plane_of_best_fit, principal_moments, shape_descriptors, usr,
+        USR_LENGTH, USRCAT_LENGTH, plane_of_best_fit, principal_moments, shape_descriptors, usr,
         usr_reference_points, usr_score, usrcat, usrcat_score,
     };
     use crate::prelude::*;

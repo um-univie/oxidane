@@ -10,10 +10,17 @@ fn canonical(smiles: &str) -> String {
 
 fn same(pairs: &[(&str, &str)]) {
     for (separated, folded) in pairs {
-        assert_eq!(canonical(separated), canonical(folded), "{separated} vs {folded}");
+        assert_eq!(
+            canonical(separated),
+            canonical(folded),
+            "{separated} vs {folded}"
+        );
         let a = MolecularGraph::from_smiles_single(separated).unwrap();
         let b = MolecularGraph::from_smiles_single(folded).unwrap();
-        assert_eq!(a.molecular_formula().to_string(), b.molecular_formula().to_string());
+        assert_eq!(
+            a.molecular_formula().to_string(),
+            b.molecular_formula().to_string()
+        );
         assert_eq!(a.formal_charge(), b.formal_charge());
     }
 }
@@ -45,7 +52,10 @@ fn ylides_read_with_the_double_bond() {
 
 #[test]
 fn the_positive_charge_goes_to_phosphorus_not_nitrogen() {
-    same(&[("CC(C)(C)NP(C)(=[NH+]C(C)(C)C)c1ccccc1", "CC(C)(C)N[P+](C)(NC(C)(C)C)c1ccccc1")]);
+    same(&[(
+        "CC(C)(C)NP(C)(=[NH+]C(C)(C)C)c1ccccc1",
+        "CC(C)(C)N[P+](C)(NC(C)(C)C)c1ccccc1",
+    )]);
 }
 
 #[test]
@@ -53,7 +63,9 @@ fn second_period_centres_stay_charge_separated() {
     // Nitrogen has no valence of five: these have no uncharged form.
     for smiles in ["C[N+](=O)[O-]", "[O-][n+]1ccccc1", "C[N+](C)(C)[O-]"] {
         let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
-        let charged = (0..molecule.len()).filter(|&atom| molecule.get_atom_charge(atom) != 0).count();
+        let charged = (0..molecule.len())
+            .filter(|&atom| molecule.get_atom_charge(atom) != 0)
+            .count();
         assert_eq!(charged, 2, "{smiles}");
     }
 }
@@ -65,7 +77,6 @@ fn a_sulfoxide_keeps_its_configuration() {
     assert_eq!(separated, folded);
     assert_ne!(folded, canonical("C[S@@](=O)c1ccccc1"));
 }
-
 
 #[test]
 fn a_sulfoxide_with_its_charges_reversed_folds_too() {

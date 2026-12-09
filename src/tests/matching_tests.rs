@@ -18,7 +18,11 @@ mod matching_tests {
     fn assert_consistent(matched: &[Option<usize>], edges: &[(usize, usize)]) {
         for (vertex, partner) in matched.iter().enumerate() {
             let Some(partner) = *partner else { continue };
-            assert_eq!(matched[partner], Some(vertex), "{vertex} and {partner} disagree");
+            assert_eq!(
+                matched[partner],
+                Some(vertex),
+                "{vertex} and {partner} disagree"
+            );
             assert!(
                 edges.contains(&(vertex, partner)) || edges.contains(&(partner, vertex)),
                 "{vertex}-{partner} is not an edge"
@@ -106,8 +110,17 @@ mod matching_tests {
     #[test]
     fn a_fused_bicyclic_matches_perfectly() {
         let edges = [
-            (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0),
-            (4, 6), (6, 7), (7, 8), (8, 9), (9, 3),
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 5),
+            (5, 0),
+            (4, 6),
+            (6, 7),
+            (7, 8),
+            (8, 9),
+            (9, 3),
         ];
         let matched = maximum_matching(10, &edges);
         assert_consistent(&matched, &edges);

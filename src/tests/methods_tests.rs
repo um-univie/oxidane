@@ -14,10 +14,19 @@ use crate::prelude::*;
 fn graph_methods_match_the_free_functions() {
     let mol = MolecularGraph::from_smiles_single("CC(=O)Nc1ccc(O)cc1C1CC1").unwrap();
     assert_eq!(mol.morgan_fingerprint(2), circular_fingerprint(&mol, 2));
-    assert_eq!(mol.atom_pair_fingerprint(30), atom_pair_fingerprint(&mol, 30));
-    assert_eq!(mol.topological_torsion_fingerprint(), topological_torsion_fingerprint(&mol));
+    assert_eq!(
+        mol.atom_pair_fingerprint(30),
+        atom_pair_fingerprint(&mol, 30)
+    );
+    assert_eq!(
+        mol.topological_torsion_fingerprint(),
+        topological_torsion_fingerprint(&mol)
+    );
     assert_eq!(mol.mhfp_fingerprint(3, 64), mhfp_fingerprint(&mol, 3, 64));
-    assert_eq!(mol.map4_fingerprint(2, 10, 64), map4_fingerprint(&mol, 2, 10, 64));
+    assert_eq!(
+        mol.map4_fingerprint(2, 10, 64),
+        map4_fingerprint(&mol, 2, 10, 64)
+    );
     assert_eq!(mol.maccs_keys(), maccs_keys(&mol));
     assert_eq!(
         mol.murcko_scaffold().to_canonical_smiles(),
@@ -28,7 +37,8 @@ fn graph_methods_match_the_free_functions() {
     let rules = TautomerRules::new();
     assert_eq!(mol.tautomer_key(&rules), tautomer_key(&mol, &rules));
     assert_eq!(
-        mol.normalized_tautomer(&rules).map(|m| m.to_canonical_smiles()),
+        mol.normalized_tautomer(&rules)
+            .map(|m| m.to_canonical_smiles()),
         normalize(&mol, &rules).map(|m| m.to_canonical_smiles())
     );
     assert_eq!(mol.smallest_rings().len(), 2);
@@ -39,7 +49,10 @@ fn conformer_methods_match_the_force_field() {
     let mol = MolecularGraph::from_smiles_single("CCO").unwrap();
     let mut conformer = mol.embed_3d().unwrap();
     let field = Field::best_for(&conformer).unwrap();
-    assert_eq!(conformer.energy().unwrap(), field.energy(&conformer.positions));
+    assert_eq!(
+        conformer.energy().unwrap(),
+        field.energy(&conformer.positions)
+    );
     let before = conformer.energy().unwrap();
     let after = conformer.minimize(200).unwrap();
     assert!(after <= before + 1e-9, "{after} > {before}");
@@ -97,7 +110,9 @@ fn bits_hash(values: impl IntoIterator<Item = f64>) -> u64 {
 fn conformers_and_energies_are_the_same_bits_on_every_platform() {
     use crate::molecule::embed::{Embed3D, EmbedConfig};
     let molecule = MolecularGraph::from_smiles_single("CC(C)Cc1ccc(cc1)[C@@H](C)C(=O)O").unwrap();
-    let conformer = molecule.embed_3d_with_config(&EmbedConfig::default()).unwrap();
+    let conformer = molecule
+        .embed_3d_with_config(&EmbedConfig::default())
+        .unwrap();
     let coordinates = bits_hash(conformer.positions.iter().flat_map(|p| [p.x, p.y, p.z]));
     let energy = conformer.energy().unwrap().to_bits();
     assert_eq!(

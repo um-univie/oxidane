@@ -90,9 +90,7 @@ fn main() {
         let parsed = parse_sdf_file(Cursor::new(sdf.as_str()))
             .ok()
             .and_then(|entries| Molecule3D::from_sdf_entries_with(entries, options).ok())
-            .and_then(|mut molecules| {
-                (!molecules.is_empty()).then(|| molecules.remove(0))
-            });
+            .and_then(|mut molecules| (!molecules.is_empty()).then(|| molecules.remove(0)));
 
         total += 1;
         let Some(molecule) = parsed else {

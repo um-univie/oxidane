@@ -326,10 +326,19 @@ fn bonds_to_a_metal_are_dative_and_the_metal_takes_the_remaining_charge() {
     std::fs::remove_file(&path).ok();
     let start = std::time::Instant::now();
     molecule.identify_bond_types_with_charge(0);
-    assert!(start.elapsed().as_secs() < 5, "a few small searches, not one large one");
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "a few small searches, not one large one"
+    );
     assert_eq!(molecule.charges()[0], 2, "iron(II)");
-    let iron_bonds: Vec<BondOrder> = molecule.atom_bonds[0].iter().map(|b| b.bond_order()).collect();
-    assert!(!iron_bonds.is_empty() && iron_bonds.iter().all(|&o| o == BondOrder::CoordinateIn), "every bond to iron is dative, towards it");
+    let iron_bonds: Vec<BondOrder> = molecule.atom_bonds[0]
+        .iter()
+        .map(|b| b.bond_order())
+        .collect();
+    assert!(
+        !iron_bonds.is_empty() && iron_bonds.iter().all(|&o| o == BondOrder::CoordinateIn),
+        "every bond to iron is dative, towards it"
+    );
     let expected = MolecularGraph::from_smiles_single(
         "N#[C-]->[Fe+2]1234(<-[C-]#[O+])(<-[C-]#[O+])<-c5c->1c->2[cH-]->3c->45",
     )

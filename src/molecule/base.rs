@@ -1176,7 +1176,9 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // centre). Each can hand the other something to do, so they run until
         // neither changes the charges or bond orders.
         let state = |molecule: &Self| -> (Vec<i8>, Vec<(usize, usize, BondOrder)>) {
-            let charges = (0..molecule.len()).map(|atom| molecule.get_atom_charge(atom)).collect();
+            let charges = (0..molecule.len())
+                .map(|atom| molecule.get_atom_charge(atom))
+                .collect();
             let bonds = (0..molecule.len())
                 .flat_map(|atom| {
                     molecule.atom_bonds()[atom]
@@ -1412,8 +1414,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 // as `[P@](=[Se])[Se-]` the bond orders tell the two apart,
                 // and moving the double bond by atom index inverted the centre
                 // under renumbering.
-                let mut isotopes: Vec<u16> =
-                    partners.iter().map(|&(atom, _)| isotope(self, atom)).collect();
+                let mut isotopes: Vec<u16> = partners
+                    .iter()
+                    .map(|&(atom, _)| isotope(self, atom))
+                    .collect();
                 isotopes.sort_unstable();
                 let mut held: Vec<u16> = partners
                     .iter()
@@ -1431,7 +1435,11 @@ pub(crate) trait CoreInternals: MoleculeCore {
                         self,
                         centre,
                         atom,
-                        if double { BondOrder::Double } else { BondOrder::Single },
+                        if double {
+                            BondOrder::Double
+                        } else {
+                            BondOrder::Single
+                        },
                     );
                     self.set_atom_charge(atom, if double { 0 } else { -1 });
                 }
@@ -1489,7 +1497,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 _ => u8::MAX,
             }
         }
-        let hypervalent = |atomic_number: u8| matches!(atomic_number, 15 | 16 | 17 | 33 | 34 | 35 | 51 | 52 | 53);
+        let hypervalent =
+            |atomic_number: u8| matches!(atomic_number, 15 | 16 | 17 | 33 | 34 | 35 | 51 | 52 | 53);
         // A centre that may exceed the octet is at a valence it can have when
         // the electrons left after its bonds and charge fill whole lone pairs:
         // chlorine bonded seven times, sulfur four or six, phosphorus three or
@@ -1577,7 +1586,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // Rule 1: fewest formal charges.
             for centre in 0..self.len() {
                 let charge = self.get_atom_charge(centre);
-                if charge <= 0 || !hypervalent(self.get_atomic_number(centre)) || !plain(self, centre) {
+                if charge <= 0
+                    || !hypervalent(self.get_atomic_number(centre))
+                    || !plain(self, centre)
+                {
                     continue;
                 }
                 let mut anions: Vec<usize> = self.atom_bonds()[centre]
@@ -1657,10 +1669,18 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     continue;
                 };
                 let charge = self.get_atom_charge(centre);
-                if !closed_shell(self.get_atomic_number(centre), charge + 1, self.actual_valency(centre) - 1) {
+                if !closed_shell(
+                    self.get_atomic_number(centre),
+                    charge + 1,
+                    self.actual_valency(centre) - 1,
+                ) {
                     continue;
                 }
-                let lower = if order == BondOrder::Triple { BondOrder::Double } else { BondOrder::Single };
+                let lower = if order == BondOrder::Triple {
+                    BondOrder::Double
+                } else {
+                    BondOrder::Single
+                };
                 set_order(self, centre, end, lower);
                 self.set_atom_charge(centre, charge + 1);
                 let end_charge = self.get_atom_charge(end);
@@ -1684,8 +1704,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 // ring: in a phosphinine `P=[NH+]` is a Kekulé bond of the
                 // aromatic ring, and moving the charge broke the ring's
                 // conjugation in one Kekulé structure and not in the other.
-                let partner = self.atom_bonds()[cation].iter().map(|bond| (bond.target(), bond.bond_order())).find(
-                    |&(centre, order)| {
+                let partner = self.atom_bonds()[cation]
+                    .iter()
+                    .map(|bond| (bond.target(), bond.bond_order()))
+                    .find(|&(centre, order)| {
                         order == BondOrder::Double
                             && hypervalent(self.get_atomic_number(centre))
                             && self.get_atom_charge(centre) == 0
@@ -1699,8 +1721,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             // model moves the charges and writes this form.
                             && only_this_multiple_bond(self, centre, cation)
                             && only_this_multiple_bond(self, cation, centre)
-                    },
-                );
+                    });
                 if let Some((centre, _)) = partner {
                     moves.push((cation, centre));
                 }
@@ -2321,7 +2342,11 @@ pub(crate) fn charge_valency_shift(atomic_number: u8, charge: i8) -> i8 {
 /// are left, then down to the number that are.
 fn group_15_to_17_shift(electrons: i8, charge: i8) -> i8 {
     let left = electrons - charge;
-    if left >= 4 { charge } else { left - (8 - electrons) }
+    if left >= 4 {
+        charge
+    } else {
+        left - (8 - electrons)
+    }
 }
 
 /// The valence a bare atom settles on once it already carries `bonded` bonds'

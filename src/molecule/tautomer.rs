@@ -319,7 +319,6 @@ impl TautomerRules {
     }
 }
 
-
 /// The connected component of every atom, numbered by its lowest atom.
 fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
     let atom_count = molecule.atomic_numbers().len();
@@ -2754,9 +2753,8 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     // string it wrote read back as another tautomer, with another key. Such a
     // molecule is left as it was given, which every writing of it reads to.
     let written = normalized.to_smiles();
-    let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
-        read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written
-    });
+    let stable = MolecularGraph::from_smiles(&written)
+        .is_ok_and(|read| read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written);
     if !stable {
         return Ok(canonizer.canonize(molecule));
     }
@@ -5218,4 +5216,3 @@ fn pair_off_salt_protons(components: &mut [MolecularGraph]) {
         components[component].remove_atom(hydrogen);
     }
 }
-

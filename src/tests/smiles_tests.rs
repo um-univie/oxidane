@@ -1821,15 +1821,15 @@ fn ring_closures_across_dots_give_one_molecule_per_component() {
     }
 }
 
-
 /// The semipolar rule moves a negative centre's charge to a terminal partner
 /// only where the centre ends at a valence its element has: `[P-]=O` keeps
 /// its charge, a sulfinate gives it to oxygen.
 #[test]
 fn a_negative_centre_keeps_a_charge_it_needs() {
     use crate::graph_algorithms::mol_canonization::canonize_mol;
-    let canonical =
-        |smiles: &str| canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    let canonical = |smiles: &str| {
+        canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles()
+    };
     assert_eq!(canonical("O=[P-]"), "[P-]=O");
     assert_eq!(canonical("CC[S-](=O)=O"), canonical("CCS(=O)[O-]"));
 }

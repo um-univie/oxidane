@@ -750,8 +750,7 @@ impl<'a> Trainer<'a> {
                     if let Some((loss, count)) = loss
                         && count > 0
                     {
-                        sums[head] +=
-                            loss.to_dtype(DType::F64)?.to_scalar::<f64>()? * count as f64;
+                        sums[head] += loss.to_dtype(DType::F64)?.to_scalar::<f64>()? * count as f64;
                         counts[head] += count;
                     }
                 }
@@ -838,7 +837,15 @@ impl<'a> Trainer<'a> {
         if views > 1 {
             let mut total: Vec<Vec<f32>> = Vec::new();
             for view in 0..views {
-                let one = self.predict_view(dataset, indices, view, stats, class_means, &select, &rows_in)?;
+                let one = self.predict_view(
+                    dataset,
+                    indices,
+                    view,
+                    stats,
+                    class_means,
+                    &select,
+                    &rows_in,
+                )?;
                 if total.is_empty() {
                     total = one;
                 } else {
@@ -862,7 +869,11 @@ impl<'a> Trainer<'a> {
     /// [`Trainer::predict`] once per featurization: `[view][molecule][task]`,
     /// for seeing how far a prediction moves between conformers of the same
     /// molecule. [`Trainer::predict`] is the mean of these.
-    pub fn predict_views(&self, dataset: &Dataset, indices: &[usize]) -> Result<Vec<Vec<Vec<f32>>>> {
+    pub fn predict_views(
+        &self,
+        dataset: &Dataset,
+        indices: &[usize],
+    ) -> Result<Vec<Vec<Vec<f32>>>> {
         (0..dataset.max_views())
             .map(|view| {
                 self.predict_view(
@@ -891,7 +902,10 @@ impl<'a> Trainer<'a> {
         rows_in: &impl Fn(&GraphBatch) -> usize,
     ) -> Result<Vec<Vec<f32>>> {
         let mut out = Vec::with_capacity(indices.len());
-        for batch in dataset.epoch_of(indices, self.config.batch_size, 0).with_view(view) {
+        for batch in dataset
+            .epoch_of(indices, self.config.batch_size, 0)
+            .with_view(view)
+        {
             let graph = self.upload(&batch)?;
             let predictions = self.model.forward(&graph, false)?;
             let Some(values) = select(&predictions) else {

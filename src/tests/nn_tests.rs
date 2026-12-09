@@ -2874,7 +2874,8 @@ fn a_prediction_over_views_is_the_mean_of_the_views() {
         let features = graph_features(&parse(one));
         let mut other = features.clone();
         for edge in 0..other.edge_count {
-            other.bond_features[edge * BOND_FEATURE_WIDTH + BOND_FEATURE_WIDTH - 2] = 1.0 + index as f32;
+            other.bond_features[edge * BOND_FEATURE_WIDTH + BOND_FEATURE_WIDTH - 2] =
+                1.0 + index as f32;
         }
         dataset.push_features(features, &[Some(index as f64)], &[], &[]);
         dataset.add_view(index, other);
@@ -2889,16 +2890,29 @@ fn a_prediction_over_views_is_the_mean_of_the_views() {
     let varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
     let model = MolecularNet::new(
-        ModelConfig { encoder: small_encoder(), graph_head: vec![16, 1], ..Default::default() },
+        ModelConfig {
+            encoder: small_encoder(),
+            graph_head: vec![16, 1],
+            ..Default::default()
+        },
         vb,
     )
     .unwrap();
     seed_variables(&varmap, 4).unwrap();
-    let split = Split { train: (0..smiles.len()).collect(), ..Default::default() };
+    let split = Split {
+        train: (0..smiles.len()).collect(),
+        ..Default::default()
+    };
     let mut trainer = Trainer::new(
         &model,
         &varmap,
-        TrainConfig { epochs: 3, batch_size: 2, patience: None, average: Some(0.9), ..Default::default() },
+        TrainConfig {
+            epochs: 3,
+            batch_size: 2,
+            patience: None,
+            average: Some(0.9),
+            ..Default::default()
+        },
         &device,
     )
     .unwrap();
@@ -2911,9 +2925,16 @@ fn a_prediction_over_views_is_the_mean_of_the_views() {
     assert_eq!(views.len(), 2);
     for molecule in 0..smiles.len() {
         let want = (views[0][molecule][0] + views[1][molecule][0]) / 2.0;
-        assert!((mean[molecule][0] - want).abs() < 1e-5, "{} against {want}", mean[molecule][0]);
+        assert!(
+            (mean[molecule][0] - want).abs() < 1e-5,
+            "{} against {want}",
+            mean[molecule][0]
+        );
     }
-    assert!(views[0][0][0] != views[1][0][0], "the views were featurized alike");
+    assert!(
+        views[0][0][0] != views[1][0][0],
+        "the views were featurized alike"
+    );
 }
 
 #[test]
@@ -2929,13 +2950,26 @@ fn a_view_of_another_graph_is_refused() {
 fn a_classifier_keeps_the_epoch_with_the_best_validation_roc_auc() {
     use crate::ml::nn::Selection;
     let smiles = [
-        "CCO", "CCN", "c1ccccc1", "c1ccncc1", "CC(=O)O", "CC(=O)N", "CCCl", "CCBr",
-        "OCC(O)CO", "NCCN", "c1ccc(O)cc1", "c1ccc(N)cc1",
+        "CCO",
+        "CCN",
+        "c1ccccc1",
+        "c1ccncc1",
+        "CC(=O)O",
+        "CC(=O)N",
+        "CCCl",
+        "CCBr",
+        "OCC(O)CO",
+        "NCCN",
+        "c1ccc(O)cc1",
+        "c1ccc(N)cc1",
     ];
     let mut dataset = Dataset::new(1);
     for one in smiles {
         // Nitrogen-bearing molecules are the positives.
-        dataset.push(&parse(one), &[Some(f64::from(one.contains('N') || one.contains('n')))]);
+        dataset.push(
+            &parse(one),
+            &[Some(f64::from(one.contains('N') || one.contains('n')))],
+        );
     }
     let split = Split {
         train: (0..8).collect(),
@@ -2947,7 +2981,11 @@ fn a_classifier_keeps_the_epoch_with_the_best_validation_roc_auc() {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
         let model = MolecularNet::new(
-            ModelConfig { encoder: small_encoder(), graph_head: vec![16, 1], ..Default::default() },
+            ModelConfig {
+                encoder: small_encoder(),
+                graph_head: vec![16, 1],
+                ..Default::default()
+            },
             vb,
         )
         .unwrap();
@@ -2960,15 +2998,26 @@ fn a_classifier_keeps_the_epoch_with_the_best_validation_roc_auc() {
             selection,
             ..Default::default()
         };
-        Trainer::new(&model, &varmap, config, &device).unwrap().fit(&dataset, &split).unwrap()
+        Trainer::new(&model, &varmap, config, &device)
+            .unwrap()
+            .fit(&dataset, &split)
+            .unwrap()
     };
 
     let by_metric = fit(Selection::Metric);
     assert_eq!(by_metric.valid_metric.len(), 6);
     let best = by_metric.valid_metric[by_metric.best_epoch];
-    assert!(by_metric.valid_metric.iter().all(|&auc| auc <= best), "{:?}", by_metric.valid_metric);
+    assert!(
+        by_metric.valid_metric.iter().all(|&auc| auc <= best),
+        "{:?}",
+        by_metric.valid_metric
+    );
     // Ties go to the earliest epoch that reached the best.
-    assert!(by_metric.valid_metric[..by_metric.best_epoch].iter().all(|&auc| auc < best));
+    assert!(
+        by_metric.valid_metric[..by_metric.best_epoch]
+            .iter()
+            .all(|&auc| auc < best)
+    );
 
     let by_loss = fit(Selection::Loss);
     assert!(by_loss.valid_metric.is_empty());

@@ -89,22 +89,20 @@ use candle_core::{DType, Device};
 use candle_nn::{VarBuilder, VarMap};
 
 use oxidane::ml::dataset::Dataset;
+use oxidane::ml::metrics::roc_auc;
 use oxidane::ml::nn::train::Objective;
 use oxidane::ml::nn::{
-    Aggregation, EncoderConfig, EncoderKind, ModelConfig, MolecularNet, Pooling, Schedule, Selection,
-    TrainConfig, Trainer,
-    load_prefixed, seed_variables, variables_outside,
+    Aggregation, EncoderConfig, EncoderKind, ModelConfig, MolecularNet, Pooling, Schedule,
+    Selection, TrainConfig, Trainer, load_prefixed, seed_variables, variables_outside,
 };
 use oxidane::ml::normalize::{
     BondFeatureStats, ClassMeans, FeatureStats, GlobalStats, TargetStats,
 };
-use oxidane::ml::metrics::roc_auc;
 use oxidane::ml::split::{Fractions, Side, Split, random_split, scaffold_split_balanced};
 use oxidane::molecule::embed::{Embed3D, EmbedConfig};
 use oxidane::molecule::featurize::{
     GraphFeatures, add_spatial_edges, graph_features, graph_features_heavy,
-    graph_features_heavy_with_geometry,
-    graph_features_with_geometry, molecule_features,
+    graph_features_heavy_with_geometry, graph_features_with_geometry, molecule_features,
 };
 use oxidane::molecule::scaffold::scaffold_key;
 use oxidane::prelude::*;
@@ -433,7 +431,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if options.conformers > 1 && options.spatial.is_some() {
-        eprintln!("--conformers cannot be combined with --spatial: each conformer would be a different graph");
+        eprintln!(
+            "--conformers cannot be combined with --spatial: each conformer would be a different graph"
+        );
         return Ok(());
     }
     let cache = match &options.conformer_cache {
@@ -458,7 +458,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         parsed
             .iter()
-            .map(|entry| featurize(&entry.molecule, &entry.smiles, None, false, options.heavy, None, 1))
+            .map(|entry| {
+                featurize(
+                    &entry.molecule,
+                    &entry.smiles,
+                    None,
+                    false,
+                    options.heavy,
+                    None,
+                    1,
+                )
+            })
             .collect()
     };
     if let Some(cache) = &cache {
@@ -758,7 +768,9 @@ fn featurize(
 /// runs sharing a cache leave one complete file or the other.
 struct ConformerCache {
     path: std::path::PathBuf,
-    entries: std::sync::Mutex<std::collections::HashMap<(String, usize), Vec<oxidane::vector::Vector3D>>>,
+    entries: std::sync::Mutex<
+        std::collections::HashMap<(String, usize), Vec<oxidane::vector::Vector3D>>,
+    >,
     added: std::sync::atomic::AtomicUsize,
 }
 
@@ -779,13 +791,20 @@ impl ConformerCache {
                         }
                     }
                 } else {
-                    eprintln!("{}: not a cache from this version, embedding afresh", path.display());
+                    eprintln!(
+                        "{}: not a cache from this version, embedding afresh",
+                        path.display()
+                    );
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        eprintln!("{} conformers in the cache at {}", entries.len(), path.display());
+        eprintln!(
+            "{} conformers in the cache at {}",
+            entries.len(),
+            path.display()
+        );
         Ok(Self {
             path: path.to_path_buf(),
             entries: std::sync::Mutex::new(entries),
@@ -826,7 +845,8 @@ impl ConformerCache {
             .lock()
             .unwrap()
             .insert((smiles.to_string(), conformer), positions);
-        self.added.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.added
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Writes the cache back if this run embedded anything it lacked.
@@ -848,10 +868,15 @@ impl ConformerCache {
                 .collect();
             text.push_str(&format!("{}\t{}\t{}\n", key.0, key.1, numbers.join(" ")));
         }
-        let temporary = self.path.with_extension(format!("tmp{}", std::process::id()));
+        let temporary = self
+            .path
+            .with_extension(format!("tmp{}", std::process::id()));
         std::fs::write(&temporary, text)?;
         std::fs::rename(&temporary, &self.path)?;
-        eprintln!("{added} conformers added to the cache at {}", self.path.display());
+        eprintln!(
+            "{added} conformers added to the cache at {}",
+            self.path.display()
+        );
         Ok(())
     }
 }
@@ -1040,7 +1065,11 @@ fn run(
                 average: options.average,
                 average_from: options.average_from,
                 draw_views: !options.first_conformer,
-                selection: if options.select_by_loss { Selection::Loss } else { Selection::Metric },
+                selection: if options.select_by_loss {
+                    Selection::Loss
+                } else {
+                    Selection::Metric
+                },
                 ..Default::default()
             },
             device,
@@ -1088,7 +1117,11 @@ fn run(
                     average: options.average,
                     average_from: options.average_from,
                     draw_views: !options.first_conformer,
-                    selection: if options.select_by_loss { Selection::Loss } else { Selection::Metric },
+                    selection: if options.select_by_loss {
+                        Selection::Loss
+                    } else {
+                        Selection::Metric
+                    },
                     ..Default::default()
                 },
                 device,
@@ -1155,14 +1188,19 @@ fn run(
         if dataset.max_views() > 1 && options.level == Level::Graph {
             let views = trainer.predict_views(dataset, &split.test)?;
             let value = |prediction: &Vec<f32>| {
-                if options.classify { sigmoid(prediction[0] as f64) } else { prediction[0] as f64 }
+                if options.classify {
+                    sigmoid(prediction[0] as f64)
+                } else {
+                    prediction[0] as f64
+                }
             };
             let molecules = split.test.len();
             let spread = (0..molecules)
                 .map(|row| {
                     let values: Vec<f64> = views.iter().map(|view| value(&view[row])).collect();
                     let mean = values.iter().sum::<f64>() / values.len() as f64;
-                    (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+                    (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64)
+                        .sqrt()
                 })
                 .sum::<f64>()
                 / molecules.max(1) as f64;
@@ -1372,4 +1410,3 @@ fn mean_absolute_error(predicted: &[f64], truth: &[f64]) -> f64 {
         .sum();
     total / predicted.len() as f64
 }
-

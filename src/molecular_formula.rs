@@ -1,3 +1,4 @@
+use crate::molecule::forcefield::lanes::{self, LANES, Lanes, LanesOp};
 use crate::molecule::traits::*;
 use chemistry_consts::ElementProperties;
 use core::{
@@ -5,7 +6,6 @@ use core::{
     str::FromStr,
 };
 use std::collections::BTreeMap;
-use crate::molecule::forcefield::lanes::{self, LANES, Lanes, LanesOp};
 
 // TODO: make this a parameter
 const PRECISION: f64 = 1000.0;
@@ -180,7 +180,9 @@ impl FromStr for MolecularFormula {
                 cursor += 1;
             }
             // Only ASCII bytes have been consumed, so these are UTF-8 boundaries.
-            let atomic_number = (&s[start..cursor]).atomic_number().ok_or(ParseFormulaError)?;
+            let atomic_number = (&s[start..cursor])
+                .atomic_number()
+                .ok_or(ParseFormulaError)?;
             if bracketed {
                 if bytes.get(cursor) != Some(&b']') {
                     return Err(ParseFormulaError);
@@ -675,7 +677,11 @@ impl MolecularFormula {
                 };
                 isotopes.push((mass, 1.0));
             }
-            let Some(lightest) = isotopes.iter().map(|&(mass, _)| mass).min_by(f64::total_cmp) else {
+            let Some(lightest) = isotopes
+                .iter()
+                .map(|&(mass, _)| mass)
+                .min_by(f64::total_cmp)
+            else {
                 continue;
             };
             lightest_mass += lightest * count as f64;
@@ -740,12 +746,20 @@ impl MolecularFormula {
 /// allows, and has no FFT round-off floor under the small peaks.
 fn convolve(left: &[f64], right: &[f64], length: usize) -> Vec<f64> {
     let length = length.min((left.len() + right.len()).saturating_sub(1));
-    let (short, long) = if left.len() <= right.len() { (left, right) } else { (right, left) };
+    let (short, long) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
     let mut out = vec![0.0; length];
     for (shift, &scale) in short.iter().enumerate().take(length) {
         if scale != 0.0 {
             let span = (length - shift).min(long.len());
-            lanes::dispatch(Axpy { scale, x: &long[..span], y: &mut out[shift..shift + span] });
+            lanes::dispatch(Axpy {
+                scale,
+                x: &long[..span],
+                y: &mut out[shift..shift + span],
+            });
         }
     }
     out
@@ -797,11 +811,17 @@ mod isotope_tests {
     use super::*;
 
     fn assert_pattern(formula: &str, window: usize, first_mass: f64, expected: &[f64]) {
-        let pattern = formula.parse::<MolecularFormula>().unwrap().isotopic_pattern(window, 1);
+        let pattern = formula
+            .parse::<MolecularFormula>()
+            .unwrap()
+            .isotopic_pattern(window, 1);
         assert_eq!(pattern.len(), expected.len());
         for (index, (&(mass, abundance), &reference)) in pattern.iter().zip(expected).enumerate() {
             assert_eq!(mass, first_mass + index as f64);
-            assert!((abundance - reference).abs() < 1e-12, "{formula} +{index}: {abundance} vs {reference}");
+            assert!(
+                (abundance - reference).abs() < 1e-12,
+                "{formula} +{index}: {abundance} vs {reference}"
+            );
         }
     }
 
@@ -813,7 +833,13 @@ mod isotope_tests {
             "CH2Cl2",
             5,
             84.0,
-            &[0.5680505538965057, 0.006274547101542067, 0.3635057878877905, 0.004015180169481112, 0.05815393094468063],
+            &[
+                0.5680505538965057,
+                0.006274547101542067,
+                0.3635057878877905,
+                0.004015180169481112,
+                0.05815393094468063,
+            ],
         );
     }
 
@@ -838,7 +864,10 @@ mod isotope_tests {
 
     #[test]
     fn a_window_past_the_heaviest_mass_is_padded_with_zeros() {
-        let pattern = "H2".parse::<MolecularFormula>().unwrap().isotopic_pattern(10, 1);
+        let pattern = "H2"
+            .parse::<MolecularFormula>()
+            .unwrap()
+            .isotopic_pattern(10, 1);
         assert_eq!(pattern.len(), 10);
         assert!(pattern[5..].iter().all(|&(_, abundance)| abundance == 0.0));
         assert!((pattern.iter().map(|p| p.1).sum::<f64>() - 1.0).abs() < 1e-12);
@@ -846,9 +875,17 @@ mod isotope_tests {
 
     #[test]
     fn convolve_truncates_and_power_matches_repeated_products() {
-        assert_eq!(convolve(&[1.0, 2.0], &[3.0, 4.0, 5.0], 3), vec![3.0, 10.0, 13.0]);
-        assert_eq!(convolve(&[1.0, 2.0], &[3.0, 4.0, 5.0], 10), vec![3.0, 10.0, 13.0, 10.0]);
-        let base = vec![0.5, 0.25, 0.25, 0.0, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125];
+        assert_eq!(
+            convolve(&[1.0, 2.0], &[3.0, 4.0, 5.0], 3),
+            vec![3.0, 10.0, 13.0]
+        );
+        assert_eq!(
+            convolve(&[1.0, 2.0], &[3.0, 4.0, 5.0], 10),
+            vec![3.0, 10.0, 13.0, 10.0]
+        );
+        let base = vec![
+            0.5, 0.25, 0.25, 0.0, 0.125, 0.0625, 0.03125, 0.015625, 0.0078125,
+        ];
         let mut product = vec![1.0];
         for _ in 0..7 {
             product = convolve(&product, &base, 20);

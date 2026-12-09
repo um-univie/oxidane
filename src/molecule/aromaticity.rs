@@ -1772,7 +1772,13 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             return;
         }
         let weight: Vec<usize> = (0..n)
-            .map(|a| if candidate(a) { aromaticity_flags[a] as usize } else { 0 })
+            .map(|a| {
+                if candidate(a) {
+                    aromaticity_flags[a] as usize
+                } else {
+                    0
+                }
+            })
             .collect();
         let pi: Vec<bool> = (0..n)
             .map(|a| aromaticity_flags[a] == AromaticityFlag::PotentiallyAromaticOneElectron)
@@ -1970,9 +1976,8 @@ impl CycleSearch<'_> {
     /// Whether some state in `mask` completes `sum` (mod 4) and `seen_pi` to
     /// an aromatic count.
     fn completes(mask: u8, sum: usize, seen_pi: bool) -> bool {
-        (0..8).any(|bit| {
-            mask >> bit & 1 == 1 && (sum + (bit & 3)) & 3 == 2 && (seen_pi || bit >= 4)
-        })
+        (0..8)
+            .any(|bit| mask >> bit & 1 == 1 && (sum + (bit & 3)) & 3 == 2 && (seen_pi || bit >= 4))
     }
 
     fn find(&mut self, u: usize, v: usize, limit: usize) -> bool {

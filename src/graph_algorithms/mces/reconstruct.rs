@@ -32,7 +32,10 @@ pub(super) struct Resolved {
 /// found, the ambiguous vertex combinations are split out into separate
 /// (each internally-consistent) subgraphs rather than reporting one
 /// self-contradictory mapping.
-pub(super) fn induced_subgraph(clique: &Clique, graph: &ModularProductGraph) -> Vec<ModularProductGraph> {
+pub(super) fn induced_subgraph(
+    clique: &Clique,
+    graph: &ModularProductGraph,
+) -> Vec<ModularProductGraph> {
     let mut subgraph = ModularProductGraph::new(graph.g1.clone(), graph.g2.clone());
     let max_nodes = graph.graph.node_count();
     let mut vertex_map: Vec<Option<NodeIndex>> = vec![None; max_nodes];
@@ -137,7 +140,11 @@ pub(super) fn induced_subgraph(clique: &Clique, graph: &ModularProductGraph) -> 
 /// (line-graph bond endpoints), from molecule A's line graph if `from_g1` else
 /// molecule B's. Used only to compare how many distinct atoms a candidate
 /// "bad triangle" touches on each side.
-fn original_atoms_of(subgraph: &ModularProductGraph, from_g1: bool, vertices: &[NodeIndex]) -> Vec<usize> {
+fn original_atoms_of(
+    subgraph: &ModularProductGraph,
+    from_g1: bool,
+    vertices: &[NodeIndex],
+) -> Vec<usize> {
     let mut atoms = Vec::with_capacity(vertices.len() * 2);
     for &vertex in vertices {
         let Some(&(g1_node, g2_node)) = subgraph.node_mapping.get(&vertex) else {
@@ -177,7 +184,10 @@ fn cartesian(sets: &mut [Vec<NodeIndex>]) -> Vec<BitSet> {
     combinations
 }
 
-fn delete_set_of_vertices(graph: &ModularProductGraph, delete_vertices: &BitSet) -> ModularProductGraph {
+fn delete_set_of_vertices(
+    graph: &ModularProductGraph,
+    delete_vertices: &BitSet,
+) -> ModularProductGraph {
     let mut subgraph = ModularProductGraph::new(graph.g1.clone(), graph.g2.clone());
     let mut vertex_map: FxHashMap<NodeIndex, NodeIndex> = FxHashMap::default();
 
@@ -259,7 +269,13 @@ pub(super) fn resolve(subgraph: &ModularProductGraph) -> Resolved {
             let &(line_g1, line_g2) = subgraph.node_mapping.get(&vertex)?;
             let &(a1, a2) = g1.edge_map.get(&line_g1)?;
             let &(b1, b2) = g2.edge_map.get(&line_g2)?;
-            Some(VertexInfo { vertex, a1, a2, b1, b2 })
+            Some(VertexInfo {
+                vertex,
+                a1,
+                a2,
+                b1,
+                b2,
+            })
         })
         .collect();
 
@@ -360,7 +376,12 @@ pub(super) fn resolve(subgraph: &ModularProductGraph) -> Resolved {
 
     let mut atom_pairs: Vec<(usize, usize)> = atom_map
         .iter()
-        .map(|(&a, &b)| (orig_a.original_index[a.index()], orig_b.original_index[b.index()]))
+        .map(|(&a, &b)| {
+            (
+                orig_a.original_index[a.index()],
+                orig_b.original_index[b.index()],
+            )
+        })
         .collect();
     atom_pairs.sort_unstable();
 

@@ -45,7 +45,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<HashMap<String, TensorData>, String>
     let header = std::str::from_utf8(&bytes[8..header_end]).map_err(|_| "header is not UTF-8")?;
     let data = &bytes[header_end..];
 
-    let mut parser = Parser { text: header.as_bytes(), at: 0 };
+    let mut parser = Parser {
+        text: header.as_bytes(),
+        at: 0,
+    };
     let Json::Object(entries) = parser.value()? else {
         return Err("header is not a JSON object".into());
     };
@@ -59,7 +62,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<HashMap<String, TensorData>, String>
         if name == "__metadata__" {
             continue;
         }
-        let tensor = tensor(&entry, data).map_err(|message| format!("tensor {name:?}: {message}"))?;
+        let tensor =
+            tensor(&entry, data).map_err(|message| format!("tensor {name:?}: {message}"))?;
         tensors.insert(name, tensor);
     }
     Ok(tensors)
@@ -69,7 +73,13 @@ fn tensor(entry: &Json, data: &[u8]) -> Result<TensorData, String> {
     let Json::Object(fields) = entry else {
         return Err("entry is not an object".into());
     };
-    let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v).ok_or(format!("no {key:?}"));
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
+            .ok_or(format!("no {key:?}"))
+    };
     let Json::String(dtype) = field("dtype")? else {
         return Err("dtype is not a string".into());
     };
@@ -79,7 +89,10 @@ fn tensor(entry: &Json, data: &[u8]) -> Result<TensorData, String> {
         return Err("data_offsets is not a pair".into());
     };
     if start > end || end > data.len() {
-        return Err(format!("byte range {start}..{end} outside the {} data bytes", data.len()));
+        return Err(format!(
+            "byte range {start}..{end} outside the {} data bytes",
+            data.len()
+        ));
     }
     let count = shape
         .iter()
@@ -91,17 +104,32 @@ fn tensor(entry: &Json, data: &[u8]) -> Result<TensorData, String> {
             if raw.len() != count * 4 {
                 return Err(format!("{} bytes for {count} F32 values", raw.len()));
             }
-            raw.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c) as f64).collect()
+            raw.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&c| f32::from_le_bytes(c) as f64)
+                .collect()
         }
         "F64" => {
             if raw.len() != count * 8 {
                 return Err(format!("{} bytes for {count} F64 values", raw.len()));
             }
-            raw.as_chunks::<8>().0.iter().map(|&c| f64::from_le_bytes(c)).collect()
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|&c| f64::from_le_bytes(c))
+                .collect()
         }
-        other => return Err(format!("dtype {other} is not supported; the export writes F32")),
+        other => {
+            return Err(format!(
+                "dtype {other} is not supported; the export writes F32"
+            ));
+        }
     };
-    Ok(TensorData { shape, data: values })
+    Ok(TensorData {
+        shape,
+        data: values,
+    })
 }
 
 fn integers(value: &Json) -> Result<Vec<usize>, String> {
@@ -111,7 +139,9 @@ fn integers(value: &Json) -> Result<Vec<usize>, String> {
     items
         .iter()
         .map(|item| match item {
-            Json::Number(v) if *v >= 0.0 && v.fract() == 0.0 && *v <= usize::MAX as f64 => Ok(*v as usize),
+            Json::Number(v) if *v >= 0.0 && v.fract() == 0.0 && *v <= usize::MAX as f64 => {
+                Ok(*v as usize)
+            }
             _ => Err("expected a non-negative integer".to_string()),
         })
         .collect()
@@ -228,7 +258,10 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Result<Json, String> {
         let start = self.at;
-        while matches!(self.text.get(self.at), Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) {
+        while matches!(
+            self.text.get(self.at),
+            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+        ) {
             self.at += 1;
         }
         let text = std::str::from_utf8(&self.text[start..self.at]).expect("ASCII digits");
@@ -293,7 +326,10 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> Result<u32, String> {
-        let digits = self.text.get(self.at..self.at + 4).ok_or("short \\u escape")?;
+        let digits = self
+            .text
+            .get(self.at..self.at + 4)
+            .ok_or("short \\u escape")?;
         let text = std::str::from_utf8(digits).map_err(|_| "bad \\u escape")?;
         self.at += 4;
         u32::from_str_radix(text, 16).map_err(|_| "bad \\u escape".into())
@@ -350,14 +386,23 @@ mod tests {
 
     #[test]
     fn decodes_string_escapes() {
-        let mut parser = Parser { text: br#""a\"b\\c\u00e9\ud83d\ude00""#, at: 0 };
-        assert_eq!(parser.value().unwrap(), Json::String("a\"b\\c\u{e9}\u{1F600}".into()));
+        let mut parser = Parser {
+            text: br#""a\"b\\c\u00e9\ud83d\ude00""#,
+            at: 0,
+        };
+        assert_eq!(
+            parser.value().unwrap(),
+            Json::String("a\"b\\c\u{e9}\u{1F600}".into())
+        );
     }
 
     #[test]
     fn refuses_deep_nesting() {
         let text = "[".repeat(100) + &"]".repeat(100);
-        let mut parser = Parser { text: text.as_bytes(), at: 0 };
+        let mut parser = Parser {
+            text: text.as_bytes(),
+            at: 0,
+        };
         assert!(parser.value().is_err());
     }
 }

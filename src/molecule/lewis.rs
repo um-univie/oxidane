@@ -51,9 +51,9 @@
 //! its symmetry. No step budget decides an answer; the node limit in
 //! [`LewisOptions`] only turns a search that would not finish into an error.
 
-use crate::portable_math::PortableMath;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::molecular_graph::MolecularGraph;
+use crate::portable_math::PortableMath;
 use crate::prelude::*;
 use chemistry_consts::ElementProperties;
 use rustc_hash::FxHashMap;
@@ -1097,7 +1097,10 @@ pub fn bonds_from_geometry(
         .unwrap_or_default();
     let distance = |a: usize, b: usize| -> f64 {
         let (p, q) = (positions[a], positions[b]);
-        ((p[0] - q[0]).powi_portable(2) + (p[1] - q[1]).powi_portable(2) + (p[2] - q[2]).powi_portable(2)).sqrt()
+        ((p[0] - q[0]).powi_portable(2)
+            + (p[1] - q[1]).powi_portable(2)
+            + (p[2] - q[2]).powi_portable(2))
+        .sqrt()
     };
     // Ratio of distance to the radius sum, or None for elements without radii.
     let ratio =
@@ -1174,7 +1177,9 @@ fn isolated_cations(structure: &MolecularGraph) -> i64 {
         }
         let near_anion = structure.atom_bonds()[atom].iter().any(|b| {
             charges[b.target()] < 0
-                || structure.atom_bonds()[b.target()].iter().any(|c| charges[c.target()] < 0)
+                || structure.atom_bonds()[b.target()]
+                    .iter()
+                    .any(|c| charges[c.target()] < 0)
         });
         if !near_anion {
             count += i64::from(q);
@@ -1253,13 +1258,20 @@ fn assign_with_metal_centres(
     }
 
     let mut out = MolecularGraph::from_atoms(
-        &atomic_numbers.iter().map(|&z| crate::atom::Atom::new(z)).collect::<Vec<_>>(),
+        &atomic_numbers
+            .iter()
+            .map(|&z| crate::atom::Atom::new(z))
+            .collect::<Vec<_>>(),
     );
     let mut ligand_charge = 0;
     for atoms in &ligands {
-        let local: FxHashMap<usize, usize> = atoms.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        let local: FxHashMap<usize, usize> =
+            atoms.iter().enumerate().map(|(i, &a)| (a, i)).collect();
         let mut piece = MolecularGraph::from_atoms(
-            &atoms.iter().map(|&a| crate::atom::Atom::new(atomic_numbers[a])).collect::<Vec<_>>(),
+            &atoms
+                .iter()
+                .map(|&a| crate::atom::Atom::new(atomic_numbers[a]))
+                .collect::<Vec<_>>(),
         );
         for &(a, b) in bonds {
             if let (Some(&i), Some(&j)) = (local.get(&a), local.get(&b)) {
@@ -1285,9 +1297,19 @@ fn assign_with_metal_centres(
         // A charge that leaves an odd number of electrons forces an unpaired
         // one, and searching where it could sit in a large aromatic ligand is
         // slow; those charges come after all the others.
-        let electrons: i32 = atoms.iter().filter_map(|&a| shell(atomic_numbers[a])).map(|(v, _)| v).sum();
+        let electrons: i32 = atoms
+            .iter()
+            .filter_map(|&a| shell(atomic_numbers[a]))
+            .map(|(v, _)| v)
+            .sum();
         let mut order: Vec<i32> = LIGAND_CHARGES.collect();
-        order.sort_by_key(|&q| ((electrons - q) % 2 != 0, q.abs(), if touches_metal { q > 0 } else { q < 0 }));
+        order.sort_by_key(|&q| {
+            (
+                (electrons - q) % 2 != 0,
+                q.abs(),
+                if touches_metal { q > 0 } else { q < 0 },
+            )
+        });
         for charge in order {
             // The order is the preference among structures without unpaired
             // electrons or missing octets, so the first such one wins.
@@ -1295,23 +1317,31 @@ fn assign_with_metal_centres(
             // structure carries, so once one without unpaired electrons,
             // missing octets or isolated cations is in hand, a charge of at
             // least that many cannot beat it.
-            if best.as_ref().is_some_and(|((u, m, total, isolated, _, _), _, _)| {
-                *u == 0 && *m == 0 && *isolated == 0 && i64::from(charge.abs()) >= *total
-            }) {
+            if best
+                .as_ref()
+                .is_some_and(|((u, m, total, isolated, _, _), _, _)| {
+                    *u == 0 && *m == 0 && *isolated == 0 && i64::from(charge.abs()) >= *total
+                })
+            {
                 break;
             }
-            let structure = match assign_lewis_structure(&piece, &ChargeSpec::Total(charge), hint, options) {
-                Ok(s) => s,
-                Err(LewisError::Infeasible) => continue,
-                Err(LewisError::TooComplex) => {
-                    too_complex = true;
-                    continue;
-                }
-                Err(other) => return Err(other),
-            };
+            let structure =
+                match assign_lewis_structure(&piece, &ChargeSpec::Total(charge), hint, options) {
+                    Ok(s) => s,
+                    Err(LewisError::Infeasible) => continue,
+                    Err(LewisError::TooComplex) => {
+                        too_complex = true;
+                        continue;
+                    }
+                    Err(other) => return Err(other),
+                };
             let mut unpaired = 0i64;
             let mut short = 0i64;
-            let charges_total: i64 = structure.charges().iter().map(|&q| i64::from(q.unsigned_abs())).sum();
+            let charges_total: i64 = structure
+                .charges()
+                .iter()
+                .map(|&q| i64::from(q.unsigned_abs()))
+                .sum();
             let isolated = isolated_cations(&structure);
             for (i, &atom) in atoms.iter().enumerate() {
                 let z = atomic_numbers[atom];
@@ -1319,7 +1349,9 @@ fn assign_with_metal_centres(
                 if !wants_octet(z) {
                     continue;
                 }
-                let Some((valence, _)) = shell(z) else { continue };
+                let Some((valence, _)) = shell(z) else {
+                    continue;
+                };
                 let bonding: i32 = structure.atom_bonds()[i]
                     .iter()
                     .map(|b| match b.bond_order() {
@@ -1348,14 +1380,22 @@ fn assign_with_metal_centres(
                 charges_total,
                 isolated,
                 charge.abs(),
-                if touches_metal { charge > 0 } else { charge < 0 },
+                if touches_metal {
+                    charge > 0
+                } else {
+                    charge < 0
+                },
             );
             if best.as_ref().is_none_or(|(k, _, _)| key < *k) {
                 best = Some((key, charge, structure));
             }
         }
         let Some((_, charge, structure)) = best else {
-            return Err(if too_complex { LewisError::TooComplex } else { LewisError::Infeasible });
+            return Err(if too_complex {
+                LewisError::TooComplex
+            } else {
+                LewisError::Infeasible
+            });
         };
         ligand_charge += charge;
         for (i, &atom) in atoms.iter().enumerate() {
@@ -1447,9 +1487,9 @@ pub fn assign_lewis_structure_from_geometry(
     // Bonds to a metal outside the electron model are dative; see
     // `assign_with_metal_centres`.
     let solve = |kept: &[(usize, usize)]| -> Result<MolecularGraph, LewisError> {
-        let metal_bonded = kept
-            .iter()
-            .any(|&(a, b)| is_metal_centre(atomic_numbers[a]) || is_metal_centre(atomic_numbers[b]));
+        let metal_bonded = kept.iter().any(|&(a, b)| {
+            is_metal_centre(atomic_numbers[a]) || is_metal_centre(atomic_numbers[b])
+        });
         match charges {
             ChargeSpec::Total(total) if metal_bonded => {
                 assign_with_metal_centres(atomic_numbers, kept, *total, options)
@@ -1464,7 +1504,10 @@ pub fn assign_lewis_structure_from_geometry(
     };
     let ratio = |a: usize, b: usize| -> Option<f64> {
         let (p, q) = (positions.get(a)?, positions.get(b)?);
-        let d = ((p[0] - q[0]).powi_portable(2) + (p[1] - q[1]).powi_portable(2) + (p[2] - q[2]).powi_portable(2)).sqrt();
+        let d = ((p[0] - q[0]).powi_portable(2)
+            + (p[1] - q[1]).powi_portable(2)
+            + (p[2] - q[2]).powi_portable(2))
+        .sqrt();
         Some(d / (atomic_numbers[a].covalent_radius()? + atomic_numbers[b].covalent_radius()?))
     };
     let mut loose: Vec<(f64, (usize, usize))> = bonds

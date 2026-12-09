@@ -54,7 +54,9 @@ pub(super) fn find_blue_connected_components(
         for &vertex in curr_vertices {
             let bond_order = *graph.graph.node_weight(vertex).unwrap();
             let v = new_product.graph.add_node(bond_order);
-            new_product.node_mapping.insert(v, graph.node_mapping[&vertex]);
+            new_product
+                .node_mapping
+                .insert(v, graph.node_mapping[&vertex]);
             if let Some(&clique_val) = graph.clique_mapping.get(&vertex) {
                 new_product.clique_mapping.insert(v, clique_val);
             }

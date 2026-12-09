@@ -49,7 +49,12 @@ macro_rules! matmul_impl {
         impl $kernel<'_> {
             /// One `MR`-row by `NR`-register tile at row `i0` and column `j0`.
             #[inline(always)]
-            fn tile<S: pulp::Simd, const MR: usize, const NR: usize>(&mut self, simd: S, i0: usize, j0: usize) {
+            fn tile<S: pulp::Simd, const MR: usize, const NR: usize>(
+                &mut self,
+                simd: S,
+                i0: usize,
+                j0: usize,
+            ) {
                 let width = NR * S::$lanes;
                 let mut acc = [[simd.$splat(0.0); NR]; MR];
                 if self.k0 > 0 {
@@ -68,7 +73,8 @@ macro_rules! matmul_impl {
                     }
                 }
                 for (r, acc) in acc.iter().enumerate() {
-                    let (out, _) = S::$as_mut_simd(&mut self.out[(i0 + r) * self.p + j0..][..width]);
+                    let (out, _) =
+                        S::$as_mut_simd(&mut self.out[(i0 + r) * self.p + j0..][..width]);
                     out.copy_from_slice(acc);
                 }
             }
@@ -134,27 +140,66 @@ macro_rules! matmul_impl {
         /// `out` is `(m, p)` and overwritten. Large products split their
         /// rows over the rayon pool.
         pub(super) fn $name(a: &[$t], b: &[$t], m: usize, k: usize, p: usize, out: &mut [$t]) {
-            assert!(a.len() >= m * k && b.len() >= k * p && out.len() >= m * p, "matrix sizes disagree");
+            assert!(
+                a.len() >= m * k && b.len() >= k * p && out.len() >= m * p,
+                "matrix sizes disagree"
+            );
             if p == 0 || m == 0 {
                 return;
             }
             let out = &mut out[..m * p];
             if m * k * p < PARALLEL_WORK || m <= PARALLEL_ROWS {
-                pulp::Arch::new().dispatch($kernel { a, b, m, k, p, out, k0: 0, k1: 0 });
+                pulp::Arch::new().dispatch($kernel {
+                    a,
+                    b,
+                    m,
+                    k,
+                    p,
+                    out,
+                    k0: 0,
+                    k1: 0,
+                });
                 return;
             }
             out.par_chunks_mut(PARALLEL_ROWS * p)
                 .zip(a[..m * k].par_chunks(PARALLEL_ROWS * k))
                 .for_each(|(out, a)| {
                     let m = out.len() / p;
-                    pulp::Arch::new().dispatch($kernel { a, b, m, k, p, out, k0: 0, k1: 0 });
+                    pulp::Arch::new().dispatch($kernel {
+                        a,
+                        b,
+                        m,
+                        k,
+                        p,
+                        out,
+                        k0: 0,
+                        k1: 0,
+                    });
                 });
         }
     };
 }
 
-matmul_impl!(matmul_f32, MatMulF32, f32, F32_LANES, splat_f32s, mul_add_f32s, as_simd_f32s, as_mut_simd_f32s);
-matmul_impl!(matmul_f64, MatMulF64, f64, F64_LANES, splat_f64s, mul_add_f64s, as_simd_f64s, as_mut_simd_f64s);
+matmul_impl!(
+    matmul_f32,
+    MatMulF32,
+    f32,
+    F32_LANES,
+    splat_f32s,
+    mul_add_f32s,
+    as_simd_f32s,
+    as_mut_simd_f32s
+);
+matmul_impl!(
+    matmul_f64,
+    MatMulF64,
+    f64,
+    F64_LANES,
+    splat_f64s,
+    mul_add_f64s,
+    as_simd_f64s,
+    as_mut_simd_f64s
+);
 
 #[cfg(test)]
 mod tests {
@@ -179,7 +224,9 @@ mod tests {
         let mut state = seed;
         (0..len)
             .map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 ((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5
             })
             .collect()
@@ -187,7 +234,16 @@ mod tests {
 
     #[test]
     fn every_shape_matches_the_scalar_order_bit_for_bit() {
-        for &(m, k, p) in &[(1, 1, 1), (3, 5, 7), (4, 8, 16), (5, 17, 33), (13, 31, 65), (37, 9, 3), (0, 4, 4), (4, 0, 4)] {
+        for &(m, k, p) in &[
+            (1, 1, 1),
+            (3, 5, 7),
+            (4, 8, 16),
+            (5, 17, 33),
+            (13, 31, 65),
+            (37, 9, 3),
+            (0, 4, 4),
+            (4, 0, 4),
+        ] {
             let a = values(m * k, 1);
             let b = values(k * p, 2);
             let mut out = vec![f64::NAN; m * p];
@@ -221,4 +277,3 @@ mod tests {
         assert_eq!(out, reference(&a, &b, m, k, p));
     }
 }
-

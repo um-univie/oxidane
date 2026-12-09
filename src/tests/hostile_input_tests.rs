@@ -293,7 +293,10 @@ mod fuzzing_finds {
         for group in [
             &["CC[S-](=O)=O", "CCS(=O)[O-]", "CC[S+]([O-])[O-]"][..],
             &["CS(=[18O])(=[18O])[O-]", "CS(=[18O])(=O)[18O-]"][..],
-            &["Cc1ccc(cc1)S(=O)(=O)[N-]", "Cc1ccc(cc1)[S+2]([N-])([O-])[O-]"][..],
+            &[
+                "Cc1ccc(cc1)S(=O)(=O)[N-]",
+                "Cc1ccc(cc1)[S+2]([N-])([O-])[O-]",
+            ][..],
             &["C[C@H]1CCC[S@@+]1[O-]", "C[C@H]1CCC[S@@+]1[O-]"][..],
         ] {
             let first = canon(group[0]);
@@ -308,8 +311,17 @@ mod fuzzing_finds {
     fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
         let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
         for group in [
-            &["O=S1c2ccccc2-c2ccccc12", "[O-][s+]1c2ccccc2c2ccccc12", "[O-][S+]1c2ccccc2-c2ccccc12"][..],
-            &["O=s1cccc1", "[O-][s+]1cccc1", "O=S1C=CC=C1", "[O+]#[S-]1C=CC=C1"][..],
+            &[
+                "O=S1c2ccccc2-c2ccccc12",
+                "[O-][s+]1c2ccccc2c2ccccc12",
+                "[O-][S+]1c2ccccc2-c2ccccc12",
+            ][..],
+            &[
+                "O=s1cccc1",
+                "[O-][s+]1cccc1",
+                "O=S1C=CC=C1",
+                "[O+]#[S-]1C=CC=C1",
+            ][..],
             &["CS(C)(=O)=NC", "C[S+](C)([O-])=NC"][..],
             &["O=n1ccccc1", "[O-][n+]1ccccc1"][..],
         ] {

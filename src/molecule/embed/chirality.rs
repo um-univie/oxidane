@@ -4,11 +4,7 @@
 //! extra parameter, and so a future stereo class (allene, square-planar, ...)
 //! only needs a new field here, not another signature change downstream.
 
-use crate::molecule::{
-    base::MoleculeCore,
-    bond::BondOrder,
-    chirality::ChiralClass,
-};
+use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
 use crate::vector::Vector3D;
 
 /// Bundles every stereo constraint extracted from a molecule's stored
@@ -171,8 +167,10 @@ fn collect_tetrahedral_centers<T: MoleculeCore>(mol: &T) -> Vec<StereoCenter> {
             ChiralClass::TH(2) => 1.0,
             _ => continue,
         };
-        let mut neighbors: Vec<usize> =
-            mol.atom_bonds()[centre].iter().map(|b| b.target()).collect();
+        let mut neighbors: Vec<usize> = mol.atom_bonds()[centre]
+            .iter()
+            .map(|b| b.target())
+            .collect();
         neighbors.sort_unstable();
         let (n1, n2, n3, pyramidal) = match neighbors[..] {
             [_, a, b, c] => (a, b, c, false),
@@ -359,7 +357,11 @@ pub(super) struct CisTransBond {
 /// planar sp2 double bond at equilibrium bond lengths.
 const CIS_TRANS_MARGIN: f64 = 1.0;
 
-fn first_non_double_neighbor<T: MoleculeCore>(mol: &T, atom: usize, exclude: usize) -> Option<usize> {
+fn first_non_double_neighbor<T: MoleculeCore>(
+    mol: &T,
+    atom: usize,
+    exclude: usize,
+) -> Option<usize> {
     mol.atom_bonds()[atom]
         .iter()
         .find(|b| b.bond_order() != BondOrder::Double && b.target() != exclude)
@@ -386,8 +388,16 @@ pub(super) fn stereo_double_bond_reference<T: MoleculeCore>(
     let chiral_classes = mol.chiral_classes()?;
     let reference_b = first_non_double_neighbor(mol, b, c)?;
     let reference_c = first_non_double_neighbor(mol, c, b)?;
-    let target_sign = if chiral_classes[b] == chiral_classes[c] { 1.0 } else { -1.0 };
-    Some(StereoDoubleBondReference { reference_b, reference_c, target_sign })
+    let target_sign = if chiral_classes[b] == chiral_classes[c] {
+        1.0
+    } else {
+        -1.0
+    };
+    Some(StereoDoubleBondReference {
+        reference_b,
+        reference_c,
+        target_sign,
+    })
 }
 
 fn collect_cis_trans_bonds<T: MoleculeCore>(mol: &T) -> Vec<CisTransBond> {
@@ -395,7 +405,10 @@ fn collect_cis_trans_bonds<T: MoleculeCore>(mol: &T) -> Vec<CisTransBond> {
         return Vec::new();
     };
     let is_cis_trans_tag = |class: ChiralClass| {
-        matches!(class, ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise)
+        matches!(
+            class,
+            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+        )
     };
 
     let mut bonds = Vec::new();
@@ -419,8 +432,18 @@ fn collect_cis_trans_bonds<T: MoleculeCore>(mol: &T) -> Vec<CisTransBond> {
         ) else {
             continue;
         };
-        let target_sign = if chiral_classes[a] == chiral_classes[b] { 1.0 } else { -1.0 };
-        bonds.push(CisTransBond { a, b, sub_a0, sub_b0, target_sign });
+        let target_sign = if chiral_classes[a] == chiral_classes[b] {
+            1.0
+        } else {
+            -1.0
+        };
+        bonds.push(CisTransBond {
+            a,
+            b,
+            sub_a0,
+            sub_b0,
+            target_sign,
+        });
     }
     bonds
 }
@@ -583,17 +606,27 @@ fn collect_allene_centers<T: MoleculeCore>(mol: &T) -> Vec<AllenCenter> {
         }
         ends.sort_unstable();
         let (l, r) = (ends[0], ends[1]);
-        let (Some(sub_l), Some(sub_r)) =
-            (first_non_double_neighbor(mol, l, centre), first_non_double_neighbor(mol, r, centre))
-        else {
+        let (Some(sub_l), Some(sub_r)) = (
+            first_non_double_neighbor(mol, l, centre),
+            first_non_double_neighbor(mol, r, centre),
+        ) else {
             continue;
         };
-        centers.push(AllenCenter { sub_l, l, r, sub_r, target_sign });
+        centers.push(AllenCenter {
+            sub_l,
+            l,
+            r,
+            sub_r,
+            target_sign,
+        });
     }
     centers
 }
 
-fn allene_signed_volume(positions: &[Vector3D], c: &AllenCenter) -> (f64, Vector3D, Vector3D, Vector3D) {
+fn allene_signed_volume(
+    positions: &[Vector3D],
+    c: &AllenCenter,
+) -> (f64, Vector3D, Vector3D, Vector3D) {
     let v0 = positions[c.sub_l] - positions[c.l];
     let v1 = positions[c.r] - positions[c.l];
     let v2 = positions[c.sub_r] - positions[c.l];
@@ -706,8 +739,8 @@ mod tests {
 
         let (four_point, ..) = signed_volume(&positions, centre);
         let from_centre = |atom: usize| positions[atom] - positions[centre.centre];
-        let triple_product = from_centre(centre.n0)
-            .dot(&from_centre(centre.n1).cross(&from_centre(centre.n2)));
+        let triple_product =
+            from_centre(centre.n0).dot(&from_centre(centre.n1).cross(&from_centre(centre.n2)));
 
         assert!(
             triple_product * four_point < 0.0,
@@ -726,21 +759,33 @@ mod tests {
     fn cis_trans_scalar_sign_matches_known_geometry() {
         // Planar trans (E) arrangement around a=b on the x axis:
         // sub_a0 at +y off `a`, sub_b0 at -y off `b` -> opposite sides -> S<0.
-        let bond = CisTransBond { a: 1, b: 2, sub_a0: 0, sub_b0: 3, target_sign: -1.0 };
+        let bond = CisTransBond {
+            a: 1,
+            b: 2,
+            sub_a0: 0,
+            sub_b0: 3,
+            target_sign: -1.0,
+        };
         let positions = vec![
-            Vector3D::new(-1.0, 1.0, 0.0),  // sub_a0
-            Vector3D::new(0.0, 0.0, 0.0),   // a
-            Vector3D::new(1.3, 0.0, 0.0),   // b
-            Vector3D::new(2.3, -1.0, 0.0),  // sub_b0
+            Vector3D::new(-1.0, 1.0, 0.0), // sub_a0
+            Vector3D::new(0.0, 0.0, 0.0),  // a
+            Vector3D::new(1.3, 0.0, 0.0),  // b
+            Vector3D::new(2.3, -1.0, 0.0), // sub_b0
         ];
         let (s, ..) = cis_trans_scalar(&positions, &bond);
-        assert!(s < 0.0, "expected trans (opposite-side) geometry to give S<0, got {s}");
+        assert!(
+            s < 0.0,
+            "expected trans (opposite-side) geometry to give S<0, got {s}"
+        );
 
         // Mirror sub_b0 to the same side as sub_a0 -> cis -> S>0.
         let mut cis_positions = positions.clone();
         cis_positions[3] = Vector3D::new(2.3, 1.0, 0.0);
         let (s_cis, ..) = cis_trans_scalar(&cis_positions, &bond);
-        assert!(s_cis > 0.0, "expected cis (same-side) geometry to give S>0, got {s_cis}");
+        assert!(
+            s_cis > 0.0,
+            "expected cis (same-side) geometry to give S>0, got {s_cis}"
+        );
     }
 
     /// Absolute AL(1)/AL(2) handedness is unverified (see [`AllenCenter`]'s
@@ -761,8 +806,14 @@ mod tests {
         let embedded2 = mol2.embed_3d().unwrap();
         let (v1, ..) = allene_signed_volume(&embedded1.positions, &centers1[0]);
         let (v2, ..) = allene_signed_volume(&embedded2.positions, &centers2[0]);
-        assert!(v1 * centers1[0].target_sign > 0.0, "AL(1)/AL(2) input should embed matching its own target sign");
-        assert!(v2 * centers2[0].target_sign > 0.0, "AL(1)/AL(2) input should embed matching its own target sign");
+        assert!(
+            v1 * centers1[0].target_sign > 0.0,
+            "AL(1)/AL(2) input should embed matching its own target sign"
+        );
+        assert!(
+            v2 * centers2[0].target_sign > 0.0,
+            "AL(1)/AL(2) input should embed matching its own target sign"
+        );
         assert!(
             v1.signum() != v2.signum(),
             "the two allene tags should embed as geometric mirror images, got v1={v1} v2={v2}"

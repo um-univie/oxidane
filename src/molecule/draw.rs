@@ -8,8 +8,8 @@
 //! cis/trans tags constrain alkene geometry. Extended stereo classes (allene,
 //! square planar, etc.) are not depicted. Complex bridged cages and macrocycles
 //! use a best-effort projection.
-use crate::portable_math::PortableMath;
 use crate::molecule::{base::Molecule, bond::BondOrder};
+use crate::portable_math::PortableMath;
 use std::fmt::Write;
 mod cleanup;
 mod layout;
@@ -401,9 +401,11 @@ fn render_highlighted<M: Molecule>(
     };
     let (mut p, rings) = layout::depiction_with_cleanup(m, o.cleanup);
     if let Some(given) = &o.coordinates
-        && given.len() == m.len() && given.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
-            p.clone_from(given);
-        }
+        && given.len() == m.len()
+        && given.iter().all(|(x, y)| x.is_finite() && y.is_finite())
+    {
+        p.clone_from(given);
+    }
     let mut visible = visibility(m);
     let mut folded = vec![false; m.len()];
     if o.fold_stereo_hydrogens {
@@ -420,7 +422,10 @@ fn render_highlighted<M: Molecule>(
                 continue;
             }
             let c = m.atom_bonds()[i][0].target();
-            if !m.chiral_classes().is_some_and(|k| stereo::tetrahedral(k[c])) {
+            if !m
+                .chiral_classes()
+                .is_some_and(|k| stereo::tetrahedral(k[c]))
+            {
                 continue;
             }
             let heavy: Vec<_> = m.atom_bonds()[c]
@@ -444,9 +449,18 @@ fn render_highlighted<M: Molecule>(
         if !visible[i] {
             continue;
         }
-        if let Some((_, text)) = h.atom_labels.iter().rev().find(|(j, t)| *j == i && !t.is_empty()) {
+        if let Some((_, text)) = h
+            .atom_labels
+            .iter()
+            .rev()
+            .find(|(j, t)| *j == i && !t.is_empty())
+        {
             labels[i] = label_markup(text);
-            let plain = text.replace("<sub>", "").replace("</sub>", "").replace("<sup>", "").replace("</sup>", "");
+            let plain = text
+                .replace("<sub>", "")
+                .replace("</sub>", "")
+                .replace("<sup>", "")
+                .replace("</sup>", "");
             label_widths[i] = plain.chars().count() as f64 * 0.62;
             continue;
         }
@@ -520,11 +534,18 @@ fn render_highlighted<M: Molecule>(
         if i >= m.len() || !visible[i] {
             continue;
         }
-        let first = text.chars().find(|c| c.is_alphanumeric()).map_or(1.0, |_| 0.62);
+        let first = text
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map_or(1.0, |_| 0.62);
         if label_widths[i] <= 2.0 * 0.62 + 1e-9 {
             continue;
         }
-        let ns: Vec<_> = m.atom_bonds()[i].iter().map(|b| b.target()).filter(|&j| visible[j]).collect();
+        let ns: Vec<_> = m.atom_bonds()[i]
+            .iter()
+            .map(|b| b.target())
+            .filter(|&j| visible[j])
+            .collect();
         if ns.len() != 1 {
             continue;
         }
@@ -881,8 +902,14 @@ fn highlight_layer<M: Molecule>(
 /// Escape a custom atom label, keeping `<sub>`/`<sup>` as sub- and superscripts.
 fn label_markup(text: &str) -> String {
     escape(text)
-        .replace("&lt;sub&gt;", "<tspan baseline-shift=\"sub\" font-size=\"70%\">")
-        .replace("&lt;sup&gt;", "<tspan baseline-shift=\"super\" font-size=\"70%\">")
+        .replace(
+            "&lt;sub&gt;",
+            "<tspan baseline-shift=\"sub\" font-size=\"70%\">",
+        )
+        .replace(
+            "&lt;sup&gt;",
+            "<tspan baseline-shift=\"super\" font-size=\"70%\">",
+        )
         .replace("&lt;/sub&gt;", "</tspan>")
         .replace("&lt;/sup&gt;", "</tspan>")
 }
@@ -919,7 +946,12 @@ fn note_layer<M: Molecule>(
     if notes.is_empty() {
         return;
     }
-    let note_size = fs * if h.note_scale.is_finite() && h.note_scale > 0.0 { h.note_scale } else { 0.6 };
+    let note_size = fs
+        * if h.note_scale.is_finite() && h.note_scale > 0.0 {
+            h.note_scale
+        } else {
+            0.6
+        };
     write!(svg, "<g font-family=\"Arial, Helvetica, sans-serif\" font-size=\"{note_size:.2}\" fill=\"#5b6474\" text-anchor=\"middle\" dominant-baseline=\"central\">").unwrap();
     for (i, text) in notes {
         let i = *i;
@@ -1221,17 +1253,31 @@ mod tests {
         for p in &mut points {
             p.0 = -p.0;
         }
-        let o = DrawOptions { coordinates: Some(points.clone()), ..Default::default() };
-        let h = Highlights { atom_labels: vec![(0, "R".into()), (1, "<C>".into())], ..Default::default() };
+        let o = DrawOptions {
+            coordinates: Some(points.clone()),
+            ..Default::default()
+        };
+        let h = Highlights {
+            atom_labels: vec![(0, "R".into()), (1, "<C>".into())],
+            ..Default::default()
+        };
         let (svg, drawn) = m.to_svg_with_positions(&o, &h);
-        assert!(svg.contains(">R</text>") && svg.contains("&lt;C&gt;") && !svg.contains(">*</text>"));
-        let h = Highlights { atom_labels: vec![(0, "R<sub>1</sub>".into())], ..Default::default() };
+        assert!(
+            svg.contains(">R</text>") && svg.contains("&lt;C&gt;") && !svg.contains(">*</text>")
+        );
+        let h = Highlights {
+            atom_labels: vec![(0, "R<sub>1</sub>".into())],
+            ..Default::default()
+        };
         let svg = m.to_svg_with_highlights(&DrawOptions::default(), &h);
         assert!(svg.contains("R<tspan baseline-shift=\"sub\" font-size=\"70%\">1</tspan>"));
         // Mirrored input stays mirrored: atom 0 now lies right of atom 1.
         assert!(drawn[0].0 > drawn[1].0);
         // A wrong-length list falls back to the generated layout.
-        let bad = DrawOptions { coordinates: Some(vec![(0.0, 0.0)]), ..Default::default() };
+        let bad = DrawOptions {
+            coordinates: Some(vec![(0.0, 0.0)]),
+            ..Default::default()
+        };
         assert_eq!(m.to_svg_with_options(&bad), m.to_svg());
     }
 
@@ -1239,11 +1285,16 @@ mod tests {
     fn mirrored_coordinates_keep_configuration() {
         let m = mol("C[C@H](N)O");
         let mut points = m.get_2d_coordinates();
-        let plain = m.to_svg_with_positions(&DrawOptions::default(), &Highlights::default()).0;
+        let plain = m
+            .to_svg_with_positions(&DrawOptions::default(), &Highlights::default())
+            .0;
         for p in &mut points {
             p.0 = -p.0;
         }
-        let o = DrawOptions { coordinates: Some(points), ..Default::default() };
+        let o = DrawOptions {
+            coordinates: Some(points),
+            ..Default::default()
+        };
         let mirrored = m.to_svg_with_options(&o);
         // The same bond is wedged and its kind flips with the mirror, so the
         // depicted configuration is unchanged.
@@ -1269,7 +1320,10 @@ mod tests {
         // C12-like centre: two ring bonds and an exocyclic OH; C9-like ring
         // fusion centre: three ring bonds. Only the first loses its hydrogen.
         let m = mol("O[C@@H]1CC[C@H]2CCCC[C@@H]2C1");
-        let o = DrawOptions { fold_stereo_hydrogens: true, ..Default::default() };
+        let o = DrawOptions {
+            fold_stereo_hydrogens: true,
+            ..Default::default()
+        };
         let plain = m.to_svg();
         let folded = m.to_svg_with_options(&o);
         let hs = |s: &str| s.matches(">H</text>").count();
@@ -1286,7 +1340,10 @@ mod tests {
         // Atom 1 is assigned; atom 3 is stereogenic but unassigned. Without
         // guidance the wedge on 1 may end at 3; listing 3 moves it elsewhere.
         let m = mol("C[C@H](N)C(O)CC");
-        let o = DrawOptions { avoid_wedge_targets: vec![3], ..Default::default() };
+        let o = DrawOptions {
+            avoid_wedge_targets: vec![3],
+            ..Default::default()
+        };
         let svg = m.to_svg_with_options(&o);
         assert_eq!(svg.matches("<g data-stereo=").count(), 1);
         assert!(!svg.contains("data-center=\"1\" data-target=\"3\""));
@@ -1295,7 +1352,10 @@ mod tests {
     #[test]
     fn long_terminal_labels_run_away_from_the_bond() {
         let m = mol("CC(=O)[O-]");
-        let h = Highlights { atom_labels: vec![(3, "OH/O<sup>-</sup>".into())], ..Default::default() };
+        let h = Highlights {
+            atom_labels: vec![(3, "OH/O<sup>-</sup>".into())],
+            ..Default::default()
+        };
         let (svg, p) = m.to_svg_with_positions(&DrawOptions::default(), &h);
         let k = svg.find("data-atom=\"3\" x=\"").unwrap() + 17;
         let x: f64 = svg[k..k + svg[k..].find('"').unwrap()].parse().unwrap();
@@ -1303,5 +1363,4 @@ mod tests {
         assert!((x - p[3].0).abs() > 5.0);
         assert_eq!((x - p[3].0).signum(), (p[3].0 - p[1].0).signum());
     }
-
 }

@@ -3,8 +3,8 @@
 use oxidane::molecule::descriptors::MolecularDescriptors;
 use oxidane::molecule::featurize::graph_features;
 use oxidane::molecule::fingerprint::{
-    DEFAULT_MAX_DISTANCE, MinHash, atom_pair_fingerprint, circular_fingerprint,
-    map4_fingerprint, maccs_keys, standard_invariants, topological_torsion_fingerprint,
+    DEFAULT_MAX_DISTANCE, MinHash, atom_pair_fingerprint, circular_fingerprint, maccs_keys,
+    map4_fingerprint, standard_invariants, topological_torsion_fingerprint,
 };
 use oxidane::molecule::shape::{shape_descriptors, usr, usrcat};
 use oxidane::prelude::*;
@@ -25,7 +25,9 @@ fn main() {
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| {
             let fragments = MolecularGraph::from_smiles(line.trim()).ok()?;
-            Some(MolecularGraph::combine(&fragments.iter().collect::<Vec<_>>()))
+            Some(MolecularGraph::combine(
+                &fragments.iter().collect::<Vec<_>>(),
+            ))
         })
         .collect();
     let atoms: usize = molecules.iter().map(|molecule| molecule.len()).sum();

@@ -41,7 +41,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chemistry_consts::ELECTRON_VOLT_KCAL_PER_MOL;
-use kernels::{Convolution, Coulomb, D3Tables, Dispersion, Environment, Neighbours, Real, swap_last_two};
+use kernels::{
+    Convolution, Coulomb, D3Tables, Dispersion, Environment, Neighbours, Real, swap_last_two,
+};
 use safetensors::TensorData;
 
 use crate::molecule::minimize::Energy;
@@ -60,7 +62,8 @@ const MAX_D3_REFERENCES: usize = 8;
 /// the public oxidane repository, written by `scripts/export_aimnet2.py`
 /// from the checkpoints the AIMNet2 authors publish (MIT licence). The
 /// environment variable `OXIDANE_AIMNET2_URL` names a mirror instead.
-pub const WEIGHTS_URL: &str = "https://github.com/um-univie/oxidane/releases/download/aimnet2-weights-1";
+pub const WEIGHTS_URL: &str =
+    "https://github.com/um-univie/oxidane/releases/download/aimnet2-weights-1";
 
 /// One published weights file: its name, SHA-256 digest and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +138,10 @@ pub struct Evaluation {
 #[derive(Debug)]
 pub enum Aimnet2Error {
     /// A weights file could not be read.
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     /// A weights file was read but does not hold a model this code can run.
     Format(String),
     /// [`Aimnet2::load_named`] was given a name it does not know.
@@ -159,9 +165,15 @@ impl std::fmt::Display for Aimnet2Error {
             Self::Io { path, source } => write!(f, "could not read {}: {source}", path.display()),
             Self::Format(message) => write!(f, "malformed AIMNet2 weights: {message}"),
             Self::UnknownModel(name) => {
-                write!(f, "unknown AIMNet2 model {name:?}; use aimnet2, aimnet2-nse or aimnet2-rxn")
+                write!(
+                    f,
+                    "unknown AIMNet2 model {name:?}; use aimnet2, aimnet2-nse or aimnet2-rxn"
+                )
             }
-            Self::NoWeightsDirectory => write!(f, "set OXIDANE_AIMNET2_DIR or HOME to find the AIMNet2 weights"),
+            Self::NoWeightsDirectory => write!(
+                f,
+                "set OXIDANE_AIMNET2_DIR or HOME to find the AIMNet2 weights"
+            ),
             Self::MissingWeights { path } => write!(
                 f,
                 "{} is missing; Aimnet2::load_or_fetch downloads it from {WEIGHTS_URL}, \
@@ -221,7 +233,11 @@ impl<T: Real> Linear<T> {
         };
         let bias = match bias {
             Some(b) if b.shape == [outputs] => b.data.iter().map(|&v| T::from_f64(v)).collect(),
-            Some(_) => return Err(format_error(format!("{name}.bias does not match {outputs} outputs"))),
+            Some(_) => {
+                return Err(format_error(format!(
+                    "{name}.bias does not match {outputs} outputs"
+                )));
+            }
             None => vec![T::default(); outputs],
         };
         let weight: Vec<T> = weight.data.iter().map(|&v| T::from_f64(v)).collect();
@@ -260,13 +276,25 @@ impl<T: Real> Linear<T> {
     /// `g W`, the gradient for the input.
     fn backward(&self, grad: &[T], rows: usize) -> Vec<T> {
         let mut out = vec![T::default(); rows * self.inputs];
-        T::matmul(grad, &self.weight, rows, self.outputs, self.inputs, &mut out);
+        T::matmul(
+            grad,
+            &self.weight,
+            rows,
+            self.outputs,
+            self.inputs,
+            &mut out,
+        );
         out
     }
 }
 
 /// `(b, r, c)` to `(b, c, r)`.
-fn transpose_last_two<T: Copy + Default>(x: &[T], batches: usize, rows: usize, columns: usize) -> Vec<T> {
+fn transpose_last_two<T: Copy + Default>(
+    x: &[T],
+    batches: usize,
+    rows: usize,
+    columns: usize,
+) -> Vec<T> {
     x.chunks_exact(rows * columns)
         .take(batches)
         .flat_map(|block| transpose(block, rows, columns))
@@ -297,7 +325,11 @@ type MlpCache<T> = Vec<Option<Vec<T>>>;
 impl<T: Real> Mlp<T> {
     /// Reads `prefix.0`, `prefix.2`, ... until a layer is missing: the
     /// reference stores the activations at the odd indices of a `Sequential`.
-    fn load(weights: &HashMap<String, TensorData>, prefix: &str, last_linear: bool) -> Result<Self> {
+    fn load(
+        weights: &HashMap<String, TensorData>,
+        prefix: &str,
+        last_linear: bool,
+    ) -> Result<Self> {
         let mut layers: Vec<Linear<T>> = Vec::new();
         let mut index = 0;
         while let Some(weight) = weights.get(&format!("{prefix}.{index}.weight")) {
@@ -317,7 +349,10 @@ impl<T: Real> Mlp<T> {
         if layers.is_empty() {
             return Err(format_error(format!("no layers found under {prefix:?}")));
         }
-        Ok(Self { layers, last_linear })
+        Ok(Self {
+            layers,
+            last_linear,
+        })
     }
 
     fn cast<U: Real>(&self) -> Mlp<U> {
@@ -430,7 +465,9 @@ pub struct Aimnet2 {
 }
 
 fn get<'a>(weights: &'a HashMap<String, TensorData>, key: &str) -> Result<&'a TensorData> {
-    weights.get(key).ok_or_else(|| format_error(format!("{key:?} missing")))
+    weights
+        .get(key)
+        .ok_or_else(|| format_error(format!("{key:?} missing")))
 }
 
 fn scalar(weights: &HashMap<String, TensorData>, key: &str) -> Result<f64> {
@@ -442,11 +479,12 @@ fn scalar(weights: &HashMap<String, TensorData>, key: &str) -> Result<f64> {
 }
 
 fn dims<const N: usize>(tensor: &TensorData, key: &str) -> Result<[usize; N]> {
-    tensor
-        .shape
-        .as_slice()
-        .try_into()
-        .map_err(|_| format_error(format!("{key:?} has shape {:?}, expected {N} dimensions", tensor.shape)))
+    tensor.shape.as_slice().try_into().map_err(|_| {
+        format_error(format!(
+            "{key:?} has shape {:?}, expected {N} dimensions",
+            tensor.shape
+        ))
+    })
 }
 
 fn widen<T: Real>(data: &[f64]) -> Vec<T> {
@@ -498,7 +536,12 @@ impl Aimnet2 {
             return Some(PathBuf::from(dir));
         }
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-        Some(PathBuf::from(home).join(".cache").join("oxidane").join("aimnet2"))
+        Some(
+            PathBuf::from(home)
+                .join(".cache")
+                .join("oxidane")
+                .join("aimnet2"),
+        )
     }
 
     /// The published weights file of a model in [`MODEL_NAMES`]; every model
@@ -603,34 +646,53 @@ impl Aimnet2 {
         let [features, radial, combinations] = dims(mixing_a, "conv_a.agh")?;
         let [channels, radial_q, combinations_q] = dims(mixing_q, "conv_q.agh")?;
         if channels != 1 && channels != 2 {
-            return Err(format_error(format!("{channels} charge channels; expected 1 or 2")));
+            return Err(format_error(format!(
+                "{channels} charge channels; expected 1 or 2"
+            )));
         }
         if (radial_q, combinations_q) != (radial, combinations) {
-            return Err(format_error("conv_q.agh and conv_a.agh disagree in their radial or mixed channels"));
+            return Err(format_error(
+                "conv_q.agh and conv_a.agh disagree in their radial or mixed channels",
+            ));
         }
         let shifts = get(&w, "aev.shifts_s")?.data.clone();
         if shifts.len() != radial {
-            return Err(format_error(format!("{} radial shifts for {radial} radial channels", shifts.len())));
+            return Err(format_error(format!(
+                "{} radial shifts for {radial} radial channels",
+                shifts.len()
+            )));
         }
 
         let afv = get(&w, "afv.weight")?;
         let [elements, width] = dims(afv, "afv.weight")?;
         if width != features * radial {
-            return Err(format_error(format!("afv.weight rows hold {width} values, not {}", features * radial)));
+            return Err(format_error(format!(
+                "afv.weight rows hold {width} values, not {}",
+                features * radial
+            )));
         }
         let shift = get(&w, "outputs.atomic_shift.shifts.weight")?;
         if shift.data.len() != elements {
-            return Err(format_error("outputs.atomic_shift has a different element count from afv.weight"));
+            return Err(format_error(
+                "outputs.atomic_shift has a different element count from afv.weight",
+            ));
         }
 
         let mut passes: Vec<Mlp<f32>> = Vec::new();
         while w.contains_key(&format!("mlps.{}.0.weight", passes.len())) {
             // The first pass ends in a linear layer; the others in GELU.
             let last_linear = passes.is_empty();
-            passes.push(Mlp::load(&w, &format!("mlps.{}", passes.len()), last_linear)?);
+            passes.push(Mlp::load(
+                &w,
+                &format!("mlps.{}", passes.len()),
+                last_linear,
+            )?);
         }
         if passes.len() < 2 {
-            return Err(format_error(format!("{} passes; expected at least 2", passes.len())));
+            return Err(format_error(format!(
+                "{} passes; expected at least 2",
+                passes.len()
+            )));
         }
         let energy_mlp: Mlp<f32> = Mlp::load(&w, "outputs.energy_mlp.mlp", true)?;
 
@@ -638,9 +700,16 @@ impl Aimnet2 {
         let later_inputs = first_inputs + channels + channels * radial + channels * combinations;
         let update_width = 2 * channels + features * radial;
         for (index, pass) in passes.iter().enumerate() {
-            let expected = if index == 0 { first_inputs } else { later_inputs };
+            let expected = if index == 0 {
+                first_inputs
+            } else {
+                later_inputs
+            };
             if pass.inputs() != expected {
-                return Err(format_error(format!("pass {index} takes {} inputs, expected {expected}", pass.inputs())));
+                return Err(format_error(format!(
+                    "pass {index} takes {} inputs, expected {expected}",
+                    pass.inputs()
+                )));
             }
             let expected = if index + 1 == passes.len() {
                 energy_mlp.inputs()
@@ -648,11 +717,16 @@ impl Aimnet2 {
                 update_width
             };
             if pass.outputs() != expected {
-                return Err(format_error(format!("pass {index} gives {} outputs, expected {expected}", pass.outputs())));
+                return Err(format_error(format!(
+                    "pass {index} gives {} outputs, expected {expected}",
+                    pass.outputs()
+                )));
             }
         }
         if energy_mlp.outputs() != 1 {
-            return Err(format_error("the energy head does not give one value per atom"));
+            return Err(format_error(
+                "the energy head does not give one value per atom",
+            ));
         }
 
         let d3_values = &get(&w, "meta.d3")?.data;
@@ -668,14 +742,19 @@ impl Aimnet2 {
         let cn_ref = get(&d3, "cn_ref")?;
         let rcov = get(&d3, "rcov")?;
         let r4r2 = get(&d3, "r4r2")?;
-        if cn_ref.shape != c6.shape || rcov.data.len() != d3_elements || r4r2.data.len() != d3_elements {
+        if cn_ref.shape != c6.shape
+            || rcov.data.len() != d3_elements
+            || r4r2.data.len() != d3_elements
+        {
             return Err(format_error("the D3 tables disagree in shape"));
         }
 
         let mut species = Vec::new();
         for &z in &get(&w, "meta.implemented_species")?.data {
             if z.fract() != 0.0 || z < 1.0 || z as usize >= elements.min(d3_elements) {
-                return Err(format_error(format!("species {z} outside the element tables")));
+                return Err(format_error(format!(
+                    "species {z} outside the element tables"
+                )));
             }
             species.push(z as u8);
         }
@@ -683,15 +762,26 @@ impl Aimnet2 {
         // Files exported before the rxn model existed lack the flag; every
         // model they can hold handles charged systems.
         let charged_key = "meta.supports_charged_systems";
-        let supports_charged_systems = !w.contains_key(charged_key) || scalar(&w, charged_key)? != 0.0;
+        let supports_charged_systems =
+            !w.contains_key(charged_key) || scalar(&w, charged_key)? != 0.0;
 
         Ok(Self {
             weights: Weights::Single(Network {
                 element_features: widen(&afv.data),
                 mixing_a: widen(&mixing_a.data),
                 mixing_q: widen(&mixing_q.data),
-                mixing_a_t: widen(&transpose_last_two(&mixing_a.data, features, radial, combinations)),
-                mixing_q_t: widen(&transpose_last_two(&mixing_q.data, channels, radial, combinations)),
+                mixing_a_t: widen(&transpose_last_two(
+                    &mixing_a.data,
+                    features,
+                    radial,
+                    combinations,
+                )),
+                mixing_q_t: widen(&transpose_last_two(
+                    &mixing_q.data,
+                    channels,
+                    radial,
+                    combinations,
+                )),
                 passes,
                 energy_mlp,
                 atomic_shift: widen(&shift.data),
@@ -770,16 +860,28 @@ impl Aimnet2 {
     /// among [`Self::species`], the multiplicity is below one for the NSE
     /// model, or the charge is nonzero for a model that takes neutral
     /// molecules only.
-    pub fn evaluate(&self, numbers: &[u8], positions: &[[f64; 3]], charge: f64, multiplicity: f64) -> Result<Evaluation> {
+    pub fn evaluate(
+        &self,
+        numbers: &[u8],
+        positions: &[[f64; 3]],
+        charge: f64,
+        multiplicity: f64,
+    ) -> Result<Evaluation> {
         let n = numbers.len();
         if n != positions.len() {
-            return Err(input_error(format!("{n} atomic numbers but {} positions", positions.len())));
+            return Err(input_error(format!(
+                "{n} atomic numbers but {} positions",
+                positions.len()
+            )));
         }
         if n == 0 {
             return Err(input_error("AIMNet2 needs at least one atom"));
         }
         if let Some(z) = numbers.iter().find(|z| !self.supports(**z)) {
-            return Err(input_error(format!("element {z} is not among the model's species {:?}", self.species)));
+            return Err(input_error(format!(
+                "element {z} is not among the model's species {:?}",
+                self.species
+            )));
         }
         if positions.iter().flatten().any(|v| !v.is_finite()) {
             return Err(input_error("positions must be finite"));
@@ -788,7 +890,9 @@ impl Aimnet2 {
             return Err(input_error("the total charge must be finite"));
         }
         if self.has_spin() && !(multiplicity >= 1.0 && multiplicity.is_finite()) {
-            return Err(input_error(format!("multiplicity {multiplicity} is below one")));
+            return Err(input_error(format!(
+                "multiplicity {multiplicity} is below one"
+            )));
         }
         if charge != 0.0 && !self.supports_charged_systems {
             return Err(input_error(format!(
@@ -799,8 +903,12 @@ impl Aimnet2 {
         let flat: Vec<f64> = positions.iter().flat_map(|p| p.iter().copied()).collect();
         let neighbours = Neighbours::within(positions, self.cutoff);
         let result = match &self.weights {
-            Weights::Single(net) => self.run(net, numbers, &flat, &neighbours, charge, multiplicity),
-            Weights::Double(net) => self.run(net, numbers, &flat, &neighbours, charge, multiplicity),
+            Weights::Single(net) => {
+                self.run(net, numbers, &flat, &neighbours, charge, multiplicity)
+            }
+            Weights::Double(net) => {
+                self.run(net, numbers, &flat, &neighbours, charge, multiplicity)
+            }
         };
 
         let mut gradient = result.gradient;
@@ -813,7 +921,12 @@ impl Aimnet2 {
 
         Ok(Evaluation {
             energy: result.network + result.coulomb + dispersion,
-            forces: gradient.as_chunks::<3>().0.iter().map(|g| [-g[0], -g[1], -g[2]]).collect(),
+            forces: gradient
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|g| [-g[0], -g[1], -g[2]])
+                .collect(),
             charges: result.charges,
             spin_charges: result.spin_charges,
             network_energy: result.network,
@@ -887,7 +1000,8 @@ impl Aimnet2 {
         for (pass, mlp) in net.passes.iter().enumerate() {
             let swapped = swap_last_two(&features, n, a, s);
             let product = T::convolve(&convolution, &swapped, &env, n, a, s);
-            let (finished, mixed_features) = finish_convolution(&product, &net.mixing_a, n, s, a, h);
+            let (finished, mixed_features) =
+                finish_convolution(&product, &net.mixing_a, n, s, a, h);
             let charge_parts = charges.as_ref().map(|q| {
                 // The charges carry no radial channel; they are repeated
                 // across it so the same convolution serves.
@@ -971,8 +1085,11 @@ impl Aimnet2 {
             }
             *total = sum.to_f64();
         }
-        let spin_charges =
-            (c == 2).then(|| (0..n).map(|i| (charges[2 * i] - charges[2 * i + 1]).to_f64()).collect());
+        let spin_charges = (c == 2).then(|| {
+            (0..n)
+                .map(|i| (charges[2 * i] - charges[2 * i + 1]).to_f64())
+                .collect()
+        });
 
         let mut gradient = vec![0.0; 3 * n];
         let mut d_total_charge = vec![0.0; n];
@@ -984,9 +1101,14 @@ impl Aimnet2 {
 
         // The reverse pass. `d_charges` and `d_features` hold the gradient
         // for the charges and features the current pass produced.
-        let mut d_aim = Some(net.energy_mlp.backward(&energy_cache, vec![T::from_f64(1.0); n], n));
+        let mut d_aim = Some(
+            net.energy_mlp
+                .backward(&energy_cache, vec![T::from_f64(1.0); n], n),
+        );
         let two = T::from_f64(2.0);
-        let mut d_charges: Vec<T> = (0..n * c).map(|k| T::from_f64(d_total_charge[k / c])).collect();
+        let mut d_charges: Vec<T> = (0..n * c)
+            .map(|k| T::from_f64(d_total_charge[k / c]))
+            .collect();
         let mut d_features: Vec<T> = Vec::new();
         let mut d_env = vec![T::default(); env.len()];
         for (pass, (mlp, cache)) in net.passes.iter().zip(&caches).enumerate().rev() {
@@ -1014,7 +1136,8 @@ impl Aimnet2 {
                         }
                     }
                     for i in 0..n {
-                        d_output[i * width + 2 * c..][..a * s].copy_from_slice(&d_features[i * a * s..][..a * s]);
+                        d_output[i * width + 2 * c..][..a * s]
+                            .copy_from_slice(&d_features[i * a * s..][..a * s]);
                     }
                     (d_output, Some(d_unscaled))
                 }
@@ -1039,8 +1162,17 @@ impl Aimnet2 {
                 }
             }
 
-            let d_product = finish_convolution_backward(&d_finished, &cache.mixed_features, &net.mixing_a_t, n, s, a, h);
-            let (d_swapped, d_env_part) = T::convolve_backward(&convolution, &cache.features, &env, &d_product, n, a, s);
+            let d_product = finish_convolution_backward(
+                &d_finished,
+                &cache.mixed_features,
+                &net.mixing_a_t,
+                n,
+                s,
+                a,
+                h,
+            );
+            let (d_swapped, d_env_part) =
+                T::convolve_backward(&convolution, &cache.features, &env, &d_product, n, a, s);
             accumulate(&mut d_env, &d_env_part);
             accumulate(&mut d_pass_features, &swap_last_two(&d_swapped, n, s, a));
             if pass < last {
@@ -1049,8 +1181,10 @@ impl Aimnet2 {
             }
 
             if let Some((spread, mixed)) = &cache.charges {
-                let d_product = finish_convolution_backward(&d_finished_q, mixed, &net.mixing_q_t, n, s, c, h);
-                let (d_spread, d_env_part) = T::convolve_backward(&convolution, spread, &env, &d_product, n, c, s);
+                let d_product =
+                    finish_convolution_backward(&d_finished_q, mixed, &net.mixing_q_t, n, s, c, h);
+                let (d_spread, d_env_part) =
+                    T::convolve_backward(&convolution, spread, &env, &d_product, n, c, s);
                 accumulate(&mut d_env, &d_env_part);
                 for i in 0..n {
                     for g in 0..s {
@@ -1094,7 +1228,13 @@ fn download(file: &WeightFile, dir: &Path, base_url: &str) -> Result<()> {
     })?;
     let partial = dir.join(format!("{}.partial-{}", file.file, std::process::id()));
     let output = std::process::Command::new("curl")
-        .args(["--fail", "--location", "--silent", "--show-error", "--output"])
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--output",
+        ])
         .arg(&partial)
         .arg(&url)
         .output();
@@ -1117,7 +1257,10 @@ fn download(file: &WeightFile, dir: &Path, base_url: &str) -> Result<()> {
                 path: partial.clone(),
                 source,
             })
-            .and_then(|bytes| verify(file, &bytes).map_err(|message| Aimnet2Error::Download(format!("{url}: {message}")))),
+            .and_then(|bytes| {
+                verify(file, &bytes)
+                    .map_err(|message| Aimnet2Error::Download(format!("{url}: {message}")))
+            }),
     };
     if let Err(error) = checked {
         // The partial file may not exist if curl failed before writing.
@@ -1133,11 +1276,18 @@ fn download(file: &WeightFile, dir: &Path, base_url: &str) -> Result<()> {
 /// Whether `bytes` are the published file: its size, then its digest.
 fn verify(file: &WeightFile, bytes: &[u8]) -> std::result::Result<(), String> {
     if bytes.len() as u64 != file.bytes {
-        return Err(format!("{} bytes, but the published file has {}", bytes.len(), file.bytes));
+        return Err(format!(
+            "{} bytes, but the published file has {}",
+            bytes.len(),
+            file.bytes
+        ));
     }
     let digest = sha256::hex_digest(bytes);
     if digest != file.sha256 {
-        return Err(format!("SHA-256 {digest}, but the published file has {}", file.sha256));
+        return Err(format!(
+            "SHA-256 {digest}, but the published file has {}",
+            file.sha256
+        ));
     }
     Ok(())
 }
@@ -1166,7 +1316,14 @@ fn spread_over_radial<T: Real>(q: &[T], n: usize, c: usize, s: usize) -> Vec<T> 
 /// `(a, s, h)`. Also returns the mixed vector parts, `(n, a, 3, h)`, for the
 /// backward pass. The innermost loops run over the mixed channels, which
 /// are contiguous in the mixing, so they vectorise.
-fn finish_convolution<T: Real>(product: &[T], mixing: &[T], n: usize, s: usize, a: usize, h: usize) -> (Vec<T>, Vec<T>) {
+fn finish_convolution<T: Real>(
+    product: &[T],
+    mixing: &[T],
+    n: usize,
+    s: usize,
+    a: usize,
+    h: usize,
+) -> (Vec<T>, Vec<T>) {
     let row = a * (s + h);
     let mut out = vec![T::default(); n * row];
     let mut mixed = vec![T::default(); n * a * 3 * h];
@@ -1247,7 +1404,13 @@ fn finish_convolution_backward<T: Real>(
 /// deficit is spread in proportion to the per-atom weights the network
 /// predicts alongside. Returns the charges and, per channel, the guarded
 /// weight sum and the deficit.
-fn equilibrate<T: Real>(unscaled: &[T], weights: &[T], totals: &[T], n: usize, c: usize) -> (Vec<T>, Vec<T>, Vec<T>) {
+fn equilibrate<T: Real>(
+    unscaled: &[T],
+    weights: &[T],
+    totals: &[T],
+    n: usize,
+    c: usize,
+) -> (Vec<T>, Vec<T>, Vec<T>) {
     let mut weight_sum = vec![T::default(); c];
     let mut charge_sum = vec![T::default(); c];
     for i in 0..n {
@@ -1260,7 +1423,11 @@ fn equilibrate<T: Real>(unscaled: &[T], weights: &[T], totals: &[T], n: usize, c
     for w in &mut weight_sum {
         *w += guard;
     }
-    let deficit: Vec<T> = totals.iter().zip(&charge_sum).map(|(&t, &q)| t - q).collect();
+    let deficit: Vec<T> = totals
+        .iter()
+        .zip(&charge_sum)
+        .map(|(&t, &q)| t - q)
+        .collect();
     let mut charges = unscaled.to_vec();
     for i in 0..n {
         for ch in 0..c {
@@ -1291,7 +1458,8 @@ impl Aimnet2System<'_> {
     /// Those of [`Aimnet2::evaluate`].
     pub fn evaluate(&self, positions: &[Vector3D]) -> Result<Evaluation> {
         let positions: Vec<[f64; 3]> = positions.iter().map(|p| [p.x, p.y, p.z]).collect();
-        self.model.evaluate(&self.numbers, &positions, self.charge, self.multiplicity)
+        self.model
+            .evaluate(&self.numbers, &positions, self.charge, self.multiplicity)
     }
 }
 

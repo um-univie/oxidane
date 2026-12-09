@@ -16,11 +16,11 @@ const MIN_ANGULAR_COMPONENT: f64 = 1e-8;
 /// Separate floor for squared sine factors in the out-of-plane derivative.
 const MIN_ANGULAR_COMPONENT_SQUARED: f64 = 1e-8;
 
-use crate::portable_math::PortableMath;
 use super::assign::DEGREES_TO_RADIANS;
 #[cfg(test)]
 use crate::molecule::forcefield::lanes::PORTABLE;
 use crate::molecule::forcefield::lanes::{LANES, Lanes, horizontal_sum};
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 
 pub(super) use chemistry_consts::mmff::ELECTROSTATIC_ONE_FOUR_SCALE as ONE_FOUR_SCALE;
@@ -799,7 +799,11 @@ mod tests {
         let positions: Vec<Vector3D> = (0..6)
             .map(|index| {
                 let t = index as f64 * 0.9;
-                Vector3D::new(t.sin_portable() * 3.0, t.cos_portable() * 3.0, index as f64 * 0.7)
+                Vector3D::new(
+                    t.sin_portable() * 3.0,
+                    t.cos_portable() * 3.0,
+                    index as f64 * 0.7,
+                )
             })
             .collect();
         let mut pairs = NonBondedPairs::default();
@@ -865,7 +869,11 @@ mod tests {
         let mut positions: Vec<Vector3D> = (0..23)
             .map(|index| {
                 let t = index as f64 * 0.77;
-                Vector3D::new(t.sin_portable() * 4.0, t.cos_portable() * 3.0, index as f64 * 0.31)
+                Vector3D::new(
+                    t.sin_portable() * 4.0,
+                    t.cos_portable() * 3.0,
+                    index as f64 * 0.31,
+                )
             })
             .collect();
         positions[7] = positions[3];

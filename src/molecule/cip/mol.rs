@@ -25,16 +25,25 @@ pub(super) struct Frac {
 impl Frac {
     pub(super) fn new(numerator: i32, denominator: i32) -> Self {
         if denominator == 0 {
-            return Frac { numerator: 0, denominator: 1 };
+            return Frac {
+                numerator: 0,
+                denominator: 1,
+            };
         }
         let sign = if denominator < 0 { -1 } else { 1 };
         let (numerator, denominator) = (numerator * sign, denominator * sign);
         let divisor = gcd(numerator.unsigned_abs(), denominator.unsigned_abs()).max(1) as i32;
-        Frac { numerator: numerator / divisor, denominator: denominator / divisor }
+        Frac {
+            numerator: numerator / divisor,
+            denominator: denominator / divisor,
+        }
     }
 
     pub(super) fn whole(value: i32) -> Self {
-        Frac { numerator: value, denominator: 1 }
+        Frac {
+            numerator: value,
+            denominator: 1,
+        }
     }
 
     pub(super) fn denominator(self) -> i32 {
@@ -122,9 +131,7 @@ impl CipMol {
 
         let atomic_numbers = kekulized.atomic_numbers().to_vec();
         let n = atomic_numbers.len();
-        let isotopes = kekulized
-            .isotopes().cloned()
-            .unwrap_or_else(|| vec![0; n]);
+        let isotopes = kekulized.isotopes().cloned().unwrap_or_else(|| vec![0; n]);
         let charges = kekulized.charges().to_vec();
 
         let ring_bonds = ring_bond_set(&kekulized);
@@ -271,7 +278,9 @@ fn ring_bond_set(mol: &MolecularGraph) -> std::collections::HashSet<(usize, usiz
 /// placement of the double bonds cannot leak into the ranking.
 fn calc_frac_atom_nums(mol: &CipMol) -> Vec<Frac> {
     let n = mol.len();
-    let mut fractions: Vec<Frac> = (0..n).map(|i| Frac::whole(mol.atomic_number(i) as i32)).collect();
+    let mut fractions: Vec<Frac> = (0..n)
+        .map(|i| Frac::whole(mol.atomic_number(i) as i32))
+        .collect();
 
     let mut types = vec![MancudeType::Other; n];
     if !seed_types(&mut types, mol) {
@@ -291,8 +300,10 @@ fn calc_frac_atom_nums(mol: &CipMol) -> Vec<Frac> {
         if parts[atom] == 0 {
             continue;
         }
-        if matches!(types[atom], MancudeType::Cv3D3Minus | MancudeType::Nv2D2Minus)
-            && !charge_parts.contains(&parts[atom])
+        if matches!(
+            types[atom],
+            MancudeType::Cv3D3Minus | MancudeType::Nv2D2Minus
+        ) && !charge_parts.contains(&parts[atom])
         {
             charge_parts.push(parts[atom]);
         }

@@ -17,12 +17,13 @@
 //! assert!(conformer.energy().unwrap().is_finite());
 //! ```
 
+use crate::io::ToSMILES;
 use crate::molecule::MolecularGraph;
 use crate::molecule::Molecule3D;
 use crate::molecule::base::{Molecule, MoleculeCore};
 use crate::molecule::fingerprint::{
     BitFingerprint, CircularFingerprint, Fingerprint, MinHash, atom_pair_fingerprint,
-    circular_fingerprint, map4_fingerprint, maccs_keys, mhfp_fingerprint,
+    circular_fingerprint, maccs_keys, map4_fingerprint, mhfp_fingerprint,
     topological_torsion_fingerprint,
 };
 use crate::molecule::forcefield::{Field, UntypedAtom};
@@ -31,7 +32,6 @@ use crate::molecule::scaffold::{framework_key, murcko_framework, murcko_scaffold
 use crate::molecule::shape::{ShapeDescriptors, shape_descriptors, usr, usrcat};
 use crate::molecule::tautomer::{TautomerRules, normalize, tautomer_key};
 use crate::molecule::topology::{DistanceMatrix, smallest_rings, topological_distances};
-use crate::io::ToSMILES;
 
 /// Fingerprints, as methods. See [`crate::molecule::fingerprint`].
 pub trait MoleculeFingerprints: MoleculeCore {

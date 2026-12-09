@@ -1,6 +1,6 @@
 {
   "name": "oxidane",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Cheminformatics in WebAssembly: SMILES, InChI and MOL reading, canonical SMILES and tautomer keys, substructure search, fingerprints, descriptors, depiction, 3D conformers and MMFF94/UFF force fields.",
   "license": "MIT AND Apache-2.0",
   "repository": {

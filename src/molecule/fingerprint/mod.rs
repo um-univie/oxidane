@@ -33,6 +33,7 @@ mod heavy;
 mod maccs;
 mod minhash;
 mod pairs;
+mod screen;
 mod shingles;
 
 pub use maccs::{MACCS_KEY_COUNT, maccs_keys};
@@ -45,6 +46,11 @@ pub use shingles::{
 pub use pairs::{
     DEFAULT_MAX_DISTANCE, atom_pair_fingerprint, atom_pair_types, pair_id,
     topological_torsion_fingerprint, torsion_id,
+};
+
+pub use screen::{
+    SCREEN_DEFAULT_BITS, SCREEN_MAX_PATH_ATOMS, SCREEN_MAX_PATHS, substructure_screen,
+    substructure_screen_query,
 };
 
 pub use circular::{
@@ -350,9 +356,44 @@ impl BitFingerprint {
         bit < self.length && self.words[bit / 64] & (1u64 << (bit % 64)) != 0
     }
 
+    /// The bits as 64-bit words, bit `i` at `words[i / 64] >> (i % 64)`.
+    /// Bits past [`len`](Self::len) in the last word are always clear.
+    pub fn words(&self) -> &[u64] {
+        &self.words
+    }
+
+    /// A vector of `length` bits from words laid out as [`words`](Self::words)
+    /// returns them. Missing words read as zero; bits past `length` are
+    /// cleared.
+    pub fn from_words(words: &[u64], length: usize) -> Self {
+        let mut out = Self::new(length);
+        for (target, &word) in out.words.iter_mut().zip(words) {
+            *target = word;
+        }
+        if !length.is_multiple_of(64)
+            && let Some(last) = out.words.last_mut()
+        {
+            *last &= (1u64 << (length % 64)) - 1;
+        }
+        out
+    }
+
+    /// Whether every bit set here is also set in `other`, the test a
+    /// substructure screen asks. Vectors of different length compare over
+    /// the shorter one, with bits beyond it in `self` counting as missing.
+    pub fn is_subset_of(&self, other: &Self) -> bool {
+        self.words
+            .iter()
+            .enumerate()
+            .all(|(i, &word)| word & !other.words.get(i).copied().unwrap_or(0) == 0)
+    }
+
     /// How many bits are set.
     pub fn count_ones(&self) -> usize {
-        self.words.iter().map(|word| word.count_ones() as usize).sum()
+        self.words
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
     }
 
     /// Every set bit, in order.

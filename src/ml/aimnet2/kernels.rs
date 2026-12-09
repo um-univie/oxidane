@@ -3,9 +3,9 @@
 //! backward pass, and the [`Real`] trait that lets the network run in single
 //! or double precision.
 
-use crate::portable_math::PortableMath;
 use super::D3Params;
 use super::gemm;
+use crate::portable_math::PortableMath;
 use chemistry_consts::{BOHR_RADIUS_ANGSTROM, HARTREE_EV};
 
 /// The steepness of the D3 coordination-number counting function, 1/Bohr.
@@ -41,7 +41,14 @@ pub(super) trait Real:
     /// `grad · GELU'(x)`, element by element.
     fn gelu_backward(x: &[Self], grad: &[Self], out: &mut [Self]);
     /// [`Convolution`] with `features` laid out `(n, s, a)`.
-    fn convolve(op: &Convolution, features: &[Self], env: &[Self], n: usize, a: usize, s: usize) -> Vec<Self>;
+    fn convolve(
+        op: &Convolution,
+        features: &[Self],
+        env: &[Self],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> Vec<Self>;
     /// Its backward pass: the gradients for `features`, `(n, s, a)`, and for
     /// `env`.
     #[allow(clippy::too_many_arguments)]
@@ -70,9 +77,20 @@ impl Real for f32 {
         pulp::Arch::new().dispatch(GeluKernel { x, grad: None, out });
     }
     fn gelu_backward(x: &[f32], grad: &[f32], out: &mut [f32]) {
-        pulp::Arch::new().dispatch(GeluKernel { x, grad: Some(grad), out });
+        pulp::Arch::new().dispatch(GeluKernel {
+            x,
+            grad: Some(grad),
+            out,
+        });
     }
-    fn convolve(op: &Convolution, features: &[f32], env: &[f32], n: usize, a: usize, s: usize) -> Vec<f32> {
+    fn convolve(
+        op: &Convolution,
+        features: &[f32],
+        env: &[f32],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> Vec<f32> {
         op.forward_f32(features, env, n, a, s)
     }
     fn convolve_backward(
@@ -104,13 +122,21 @@ impl Real for f64 {
         }
     }
     fn gelu_backward(x: &[f64], grad: &[f64], out: &mut [f64]) {
-        let inverse_sqrt_two_pi = 0.5 * std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
+        let inverse_sqrt_two_pi =
+            0.5 * std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
         for ((o, &x), &g) in out.iter_mut().zip(x).zip(grad) {
             let phi = 0.5 * (1.0 + erf(x * std::f64::consts::FRAC_1_SQRT_2));
             *o = g * (phi + x * inverse_sqrt_two_pi * (-0.5 * x * x).exp_portable());
         }
     }
-    fn convolve(op: &Convolution, features: &[f64], env: &[f64], n: usize, a: usize, s: usize) -> Vec<f64> {
+    fn convolve(
+        op: &Convolution,
+        features: &[f64],
+        env: &[f64],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> Vec<f64> {
         op.forward_scalar(features, env, n, a, s)
     }
     fn convolve_backward(
@@ -204,7 +230,9 @@ impl Neighbours {
         let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n];
         for i in 0..n {
             for j in i + 1..n {
-                let d2 = (0..3).map(|k| (positions[i][k] - positions[j][k]).powi_portable(2)).sum::<f64>();
+                let d2 = (0..3)
+                    .map(|k| (positions[i][k] - positions[j][k]).powi_portable(2))
+                    .sum::<f64>();
                 if d2 < cutoff * cutoff {
                     rows[i].push(j as u32);
                     rows[j].push(i as u32);
@@ -216,10 +244,7 @@ impl Neighbours {
         for (i, row) in rows.iter().enumerate() {
             list[i * width..i * width + row.len()].copy_from_slice(row);
         }
-        Self {
-            list,
-            width,
-        }
+        Self { list, width }
     }
 }
 
@@ -244,7 +269,11 @@ impl Environment<'_> {
             return None;
         }
         let j = j as usize;
-        let r = [x[3 * j] - x[3 * i], x[3 * j + 1] - x[3 * i + 1], x[3 * j + 2] - x[3 * i + 2]];
+        let r = [
+            x[3 * j] - x[3 * i],
+            x[3 * j + 1] - x[3 * i + 1],
+            x[3 * j + 2] - x[3 * i + 2],
+        ];
         let d = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
         if d >= self.cutoff {
             return None;
@@ -259,7 +288,9 @@ impl Environment<'_> {
         let mut out = vec![0.0; n * w * s * 4];
         for i in 0..n {
             for m in 0..w {
-                let Some((d, u, fc)) = self.pair(x, i, self.neighbours[i * w + m]) else { continue };
+                let Some((d, u, fc)) = self.pair(x, i, self.neighbours[i * w + m]) else {
+                    continue;
+                };
                 for (k, shift) in self.shifts.iter().enumerate() {
                     let g = (-self.eta * (d - shift) * (d - shift)).exp_portable() * fc;
                     let base = ((i * w + m) * s + k) * 4;
@@ -280,9 +311,12 @@ impl Environment<'_> {
         for i in 0..n {
             for m in 0..w {
                 let j = self.neighbours[i * w + m];
-                let Some((d, u, fc)) = self.pair(x, i, j) else { continue };
+                let Some((d, u, fc)) = self.pair(x, i, j) else {
+                    continue;
+                };
                 let j = j as usize;
-                let dfc = -0.5 * (std::f64::consts::PI / self.cutoff)
+                let dfc = -0.5
+                    * (std::f64::consts::PI / self.cutoff)
                     * (std::f64::consts::PI * d / self.cutoff).sin_portable();
                 let mut dl_dd = 0.0;
                 let mut dl_du = [0.0; 3];
@@ -328,7 +362,10 @@ pub(super) struct Convolution<'a> {
 }
 
 /// What the scalar loops need of a number.
-pub(super) trait Scalar: Copy + Default + std::ops::Mul<Output = Self> + std::ops::AddAssign {}
+pub(super) trait Scalar:
+    Copy + Default + std::ops::Mul<Output = Self> + std::ops::AddAssign
+{
+}
 impl Scalar for f32 {}
 impl Scalar for f64 {}
 
@@ -347,7 +384,14 @@ pub(super) fn swap_last_two<T: Copy + Default>(x: &[T], n: usize, a: usize, s: u
 
 impl Convolution<'_> {
     /// The scalar loops, for double precision: `features` as `(n, s, a)`.
-    pub(super) fn forward_scalar<T: Scalar>(&self, features: &[T], env: &[T], n: usize, a: usize, s: usize) -> Vec<T> {
+    pub(super) fn forward_scalar<T: Scalar>(
+        &self,
+        features: &[T],
+        env: &[T],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> Vec<T> {
         let w = self.width;
         let mut out = vec![T::default(); n * s * 4 * a];
         for i in 0..n {
@@ -372,7 +416,15 @@ impl Convolution<'_> {
         out
     }
 
-    pub(super) fn backward_scalar<T: Scalar>(&self, features: &[T], env: &[T], grad: &[T], n: usize, a: usize, s: usize) -> (Vec<T>, Vec<T>) {
+    pub(super) fn backward_scalar<T: Scalar>(
+        &self,
+        features: &[T],
+        env: &[T],
+        grad: &[T],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> (Vec<T>, Vec<T>) {
         let w = self.width;
         let mut d_features = vec![T::default(); n * s * a];
         let mut d_env = vec![T::default(); n * w * s * 4];
@@ -431,7 +483,14 @@ impl<const A: usize> pulp::WithSimd for ConvolutionForward<'_, A> {
             return self.with_simd(pulp::Scalar::new());
         }
         let regs = A / S::F32_LANES;
-        let Self { op, features, env, n, s, out } = self;
+        let Self {
+            op,
+            features,
+            env,
+            n,
+            s,
+            out,
+        } = self;
         let w = op.width;
         let (f_regs, _) = S::as_simd_f32s(features);
         let (o_regs, _) = S::as_mut_simd_f32s(out);
@@ -484,7 +543,16 @@ impl<const A: usize> pulp::WithSimd for ConvolutionBackward<'_, A> {
             return self.with_simd(pulp::Scalar::new());
         }
         let regs = A / S::F32_LANES;
-        let Self { op, features, env, grad, n, s, d_features, d_env } = self;
+        let Self {
+            op,
+            features,
+            env,
+            grad,
+            n,
+            s,
+            d_features,
+            d_env,
+        } = self;
         let w = op.width;
         let (f_regs, _) = S::as_simd_f32s(features);
         let (g_regs, _) = S::as_simd_f32s(grad);
@@ -521,24 +589,87 @@ impl<const A: usize> pulp::WithSimd for ConvolutionBackward<'_, A> {
 }
 
 impl Convolution<'_> {
-    pub(super) fn forward_f32(&self, features: &[f32], env: &[f32], n: usize, a: usize, s: usize) -> Vec<f32> {
+    pub(super) fn forward_f32(
+        &self,
+        features: &[f32],
+        env: &[f32],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> Vec<f32> {
         let mut out = vec![0.0f32; n * s * 4 * a];
         match a {
-            16 => pulp::Arch::new().dispatch(ConvolutionForward::<16> { op: self, features, env, n, s, out: &mut out }),
-            2 => pulp::Arch::new().dispatch(ConvolutionForward::<2> { op: self, features, env, n, s, out: &mut out }),
-            1 => pulp::Arch::new().dispatch(ConvolutionForward::<1> { op: self, features, env, n, s, out: &mut out }),
+            16 => pulp::Arch::new().dispatch(ConvolutionForward::<16> {
+                op: self,
+                features,
+                env,
+                n,
+                s,
+                out: &mut out,
+            }),
+            2 => pulp::Arch::new().dispatch(ConvolutionForward::<2> {
+                op: self,
+                features,
+                env,
+                n,
+                s,
+                out: &mut out,
+            }),
+            1 => pulp::Arch::new().dispatch(ConvolutionForward::<1> {
+                op: self,
+                features,
+                env,
+                n,
+                s,
+                out: &mut out,
+            }),
             _ => out = self.forward_scalar(features, env, n, a, s),
         }
         out
     }
 
-    pub(super) fn backward_f32(&self, features: &[f32], env: &[f32], grad: &[f32], n: usize, a: usize, s: usize) -> (Vec<f32>, Vec<f32>) {
+    pub(super) fn backward_f32(
+        &self,
+        features: &[f32],
+        env: &[f32],
+        grad: &[f32],
+        n: usize,
+        a: usize,
+        s: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
         let mut d_features = vec![0.0f32; n * s * a];
         let mut d_env = vec![0.0f32; env.len()];
         match a {
-            16 => pulp::Arch::new().dispatch(ConvolutionBackward::<16> { op: self, features, env, grad, n, s, d_features: &mut d_features, d_env: &mut d_env }),
-            2 => pulp::Arch::new().dispatch(ConvolutionBackward::<2> { op: self, features, env, grad, n, s, d_features: &mut d_features, d_env: &mut d_env }),
-            1 => pulp::Arch::new().dispatch(ConvolutionBackward::<1> { op: self, features, env, grad, n, s, d_features: &mut d_features, d_env: &mut d_env }),
+            16 => pulp::Arch::new().dispatch(ConvolutionBackward::<16> {
+                op: self,
+                features,
+                env,
+                grad,
+                n,
+                s,
+                d_features: &mut d_features,
+                d_env: &mut d_env,
+            }),
+            2 => pulp::Arch::new().dispatch(ConvolutionBackward::<2> {
+                op: self,
+                features,
+                env,
+                grad,
+                n,
+                s,
+                d_features: &mut d_features,
+                d_env: &mut d_env,
+            }),
+            1 => pulp::Arch::new().dispatch(ConvolutionBackward::<1> {
+                op: self,
+                features,
+                env,
+                grad,
+                n,
+                s,
+                d_features: &mut d_features,
+                d_env: &mut d_env,
+            }),
             _ => return self.backward_scalar(features, env, grad, n, a, s),
         }
         (d_features, d_env)
@@ -565,11 +696,18 @@ impl Coulomb {
             let x = (d / self.cutoff).min(1.0 - 1e-6);
             let one_minus = 1.0 - x * x;
             let fc = (-1.0 / one_minus).exp_portable() / 0.36787944117144233;
-            let dfc = if d / self.cutoff < 1.0 - 1e-6 { fc * (-2.0 * x / (one_minus * one_minus)) / self.cutoff } else { 0.0 };
+            let dfc = if d / self.cutoff < 1.0 - 1e-6 {
+                fc * (-2.0 * x / (one_minus * one_minus)) / self.cutoff
+            } else {
+                0.0
+            };
             (fc, dfc)
         } else if d < self.cutoff {
             let arg = std::f64::consts::PI * d.max(1e-6) / self.cutoff;
-            (0.5 * (arg.cos_portable() + 1.0), -0.5 * (std::f64::consts::PI / self.cutoff) * arg.sin_portable())
+            (
+                0.5 * (arg.cos_portable() + 1.0),
+                -0.5 * (std::f64::consts::PI / self.cutoff) * arg.sin_portable(),
+            )
         } else {
             (0.0, 0.0)
         }
@@ -577,13 +715,22 @@ impl Coulomb {
 
     /// Energy in eV; the gradients in eV per charge and eV/Å are added into
     /// `gradients` when given.
-    pub(super) fn compute(&self, q: &[f64], x: &[f64], mut gradients: Option<(&mut [f64], &mut [f64])>) -> f64 {
+    pub(super) fn compute(
+        &self,
+        q: &[f64],
+        x: &[f64],
+        mut gradients: Option<(&mut [f64], &mut [f64])>,
+    ) -> f64 {
         let n = q.len();
         let factor = HARTREE_EV * BOHR_RADIUS_ANGSTROM;
         let mut energy = 0.0;
         for i in 0..n {
             for j in i + 1..n {
-                let r = [x[3 * j] - x[3 * i], x[3 * j + 1] - x[3 * i + 1], x[3 * j + 2] - x[3 * i + 2]];
+                let r = [
+                    x[3 * j] - x[3 * i],
+                    x[3 * j + 1] - x[3 * i + 1],
+                    x[3 * j + 2] - x[3 * i + 2],
+                ];
                 let d = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
                 let (fc, dfc) = self.envelope(d);
                 let weight = (1.0 - fc) / d;
@@ -610,7 +757,10 @@ impl Coulomb {
 /// needed, so every pulp backend has it.
 #[inline(always)]
 fn exp_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
-    let x = simd.min_f32s(simd.max_f32s(x, simd.splat_f32s(-87.0)), simd.splat_f32s(88.0));
+    let x = simd.min_f32s(
+        simd.max_f32s(x, simd.splat_f32s(-87.0)),
+        simd.splat_f32s(88.0),
+    );
     let magic = simd.splat_f32s(12_582_912.0);
     let shifted = simd.mul_add_f32s(x, simd.splat_f32s(std::f32::consts::LOG2_E), magic);
     let n = simd.sub_f32s(shifted, magic);
@@ -622,9 +772,14 @@ fn exp_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
     }
     let r2 = simd.mul_f32s(r, r);
     let p = simd.mul_add_f32s(p, r2, simd.add_f32s(r, simd.splat_f32s(1.0)));
-    let bits = simd.sub_u32s(simd.transmute_u32s_f32s(shifted), simd.transmute_u32s_f32s(magic));
+    let bits = simd.sub_u32s(
+        simd.transmute_u32s_f32s(shifted),
+        simd.transmute_u32s_f32s(magic),
+    );
     let one = simd.transmute_u32s_f32s(simd.splat_f32s(1.0));
-    let scale = simd.transmute_f32s_u32s(simd.add_u32s(simd.wrapping_dyn_shl_u32s(bits, simd.splat_u32s(23)), one));
+    let scale = simd.transmute_f32s_u32s(
+        simd.add_u32s(simd.wrapping_dyn_shl_u32s(bits, simd.splat_u32s(23)), one),
+    );
     simd.mul_f32s(p, scale)
 }
 
@@ -634,7 +789,10 @@ fn exp_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
 fn erf_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
     let sign = simd.and_f32s(x, simd.splat_f32s(-0.0));
     let x = simd.abs_f32s(x);
-    let t = simd.div_f32s(simd.splat_f32s(1.0), simd.mul_add_f32s(x, simd.splat_f32s(0.327_591_1), simd.splat_f32s(1.0)));
+    let t = simd.div_f32s(
+        simd.splat_f32s(1.0),
+        simd.mul_add_f32s(x, simd.splat_f32s(0.327_591_1), simd.splat_f32s(1.0)),
+    );
     let mut p = simd.splat_f32s(1.061_405_4);
     for c in [-1.453_152, 1.421_413_7, -0.284_496_74, 0.254_829_6] {
         p = simd.mul_add_f32s(p, t, simd.splat_f32s(c));
@@ -648,15 +806,32 @@ fn erf_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
 /// `½ x (1 + erf(x/√2))`.
 #[inline(always)]
 fn gelu_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
-    let phi = simd.mul_add_f32s(erf_f32s(simd, simd.mul_f32s(x, simd.splat_f32s(std::f32::consts::FRAC_1_SQRT_2))), simd.splat_f32s(0.5), simd.splat_f32s(0.5));
+    let phi = simd.mul_add_f32s(
+        erf_f32s(
+            simd,
+            simd.mul_f32s(x, simd.splat_f32s(std::f32::consts::FRAC_1_SQRT_2)),
+        ),
+        simd.splat_f32s(0.5),
+        simd.splat_f32s(0.5),
+    );
     simd.mul_f32s(x, phi)
 }
 
 /// Its derivative, `½ (1 + erf(x/√2)) + x φ(x)`.
 #[inline(always)]
 fn gelu_derivative_f32s<S: pulp::Simd>(simd: S, x: S::f32s) -> S::f32s {
-    let phi = simd.mul_add_f32s(erf_f32s(simd, simd.mul_f32s(x, simd.splat_f32s(std::f32::consts::FRAC_1_SQRT_2))), simd.splat_f32s(0.5), simd.splat_f32s(0.5));
-    let density = exp_f32s(simd, simd.mul_f32s(simd.mul_f32s(x, x), simd.splat_f32s(-0.5)));
+    let phi = simd.mul_add_f32s(
+        erf_f32s(
+            simd,
+            simd.mul_f32s(x, simd.splat_f32s(std::f32::consts::FRAC_1_SQRT_2)),
+        ),
+        simd.splat_f32s(0.5),
+        simd.splat_f32s(0.5),
+    );
+    let density = exp_f32s(
+        simd,
+        simd.mul_f32s(simd.mul_f32s(x, x), simd.splat_f32s(-0.5)),
+    );
     simd.mul_add_f32s(simd.mul_f32s(x, density), simd.splat_f32s(0.398_942_3), phi)
 }
 
@@ -727,7 +902,11 @@ pub(super) struct Dispersion<'a> {
 impl Dispersion<'_> {
     /// Distance and unit vector of a pair within the cutoff.
     fn pair(x: &[f64], i: usize, j: usize, cutoff: f64) -> Option<(f64, [f64; 3])> {
-        let r = [x[3 * j] - x[3 * i], x[3 * j + 1] - x[3 * i + 1], x[3 * j + 2] - x[3 * i + 2]];
+        let r = [
+            x[3 * j] - x[3 * i],
+            x[3 * j + 1] - x[3 * i + 1],
+            x[3 * j + 2] - x[3 * i + 2],
+        ];
         let d = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
         if d >= cutoff || d < 1e-12 {
             return None;
@@ -814,7 +993,8 @@ impl Dispersion<'_> {
                 if peak == f64::NEG_INFINITY {
                     continue;
                 }
-                let (mut w, mut z, mut w_i, mut w_j, mut z_i, mut z_j) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                let (mut w, mut z, mut w_i, mut w_j, mut z_i, mut z_j) =
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 for p in 0..refs {
                     for q in 0..refs {
                         let exponent = exponents[p * refs + q] - peak;
@@ -848,7 +1028,8 @@ impl Dispersion<'_> {
                 energy -= c6 * damping * sw;
 
                 if let Some(gradient) = gradient.as_deref_mut() {
-                    let ddamping = -6.0 * s6 * d2 * d2 * d / (den6 * den6) - 8.0 * s8 * r4r2 * d6 * d / (den8 * den8);
+                    let ddamping = -6.0 * s6 * d2 * d2 * d / (den6 * den6)
+                        - 8.0 * s8 * r4r2 * d6 * d / (den8 * den8);
                     let g = -c6 * (ddamping * sw + damping * dsw);
                     for axis in 0..3 {
                         gradient[3 * j + axis] += g * unit[axis];
@@ -916,7 +1097,10 @@ mod tests {
         ];
         for (x, want) in table {
             let got = erf(x);
-            assert!((got - want).abs() <= 4.0 * f64::EPSILON, "erf({x}) = {got}, expected {want}");
+            assert!(
+                (got - want).abs() <= 4.0 * f64::EPSILON,
+                "erf({x}) = {got}, expected {want}"
+            );
             assert_eq!(erf(-x), -got, "erf is odd");
         }
     }
@@ -934,13 +1118,22 @@ mod tests {
         let step = 1e-6;
         let plus: Vec<f64> = xs.iter().map(|x| x + step).collect();
         let minus: Vec<f64> = xs.iter().map(|x| x - step).collect();
-        let (mut up, mut down, mut slope) = (vec![0.0; xs.len()], vec![0.0; xs.len()], vec![0.0; xs.len()]);
+        let (mut up, mut down, mut slope) = (
+            vec![0.0; xs.len()],
+            vec![0.0; xs.len()],
+            vec![0.0; xs.len()],
+        );
         f64::gelu(&plus, &mut up);
         f64::gelu(&minus, &mut down);
         f64::gelu_backward(&xs, &vec![1.0; xs.len()], &mut slope);
         for i in 0..xs.len() {
             let numeric = (up[i] - down[i]) / (2.0 * step);
-            assert!((numeric - slope[i]).abs() < 1e-8, "at {}: {numeric} vs {}", xs[i], slope[i]);
+            assert!(
+                (numeric - slope[i]).abs() < 1e-8,
+                "at {}: {numeric} vs {}",
+                xs[i],
+                slope[i]
+            );
         }
         let mut single = vec![0.0f32; xs.len()];
         let xs32: Vec<f32> = xs.iter().map(|&x| x as f32).collect();
@@ -948,7 +1141,11 @@ mod tests {
         let mut double = vec![0.0; xs.len()];
         f64::gelu(&xs, &mut double);
         for i in 0..xs.len() {
-            assert!((single[i] as f64 - double[i]).abs() < 1e-6, "single and double GELU differ at {}", xs[i]);
+            assert!(
+                (single[i] as f64 - double[i]).abs() < 1e-6,
+                "single and double GELU differ at {}",
+                xs[i]
+            );
         }
     }
 }

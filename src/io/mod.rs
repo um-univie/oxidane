@@ -6,10 +6,10 @@ mod inchi;
 mod molfile;
 mod rxn;
 mod sdf;
-mod smarts_stereo;
+pub(crate) mod smarts_stereo;
 mod smarts_write;
 mod smiles;
-mod subgraph_matching;
+pub(crate) mod subgraph_matching;
 
 pub use cxsmarts::*;
 pub use dot::*;

@@ -288,16 +288,16 @@ fn parse_property_line(line: &str) -> Option<PropertyLine> {
     }
 
     match kind {
-        "CHG" => Some(PropertyLine::Charges(
-            decoded!(|v: &str| v.parse::<i8>().ok()),
-        )),
+        "CHG" => Some(PropertyLine::Charges(decoded!(|v: &str| v
+            .parse::<i8>()
+            .ok()))),
         "RAD" => Some(PropertyLine::Radicals(decoded!(|v: &str| v
             .parse::<u8>()
             .ok()
             .map(radical_electrons_from_code)))),
-        "ISO" => Some(PropertyLine::Isotopes(
-            decoded!(|v: &str| v.parse::<u16>().ok()),
-        )),
+        "ISO" => Some(PropertyLine::Isotopes(decoded!(|v: &str| v
+            .parse::<u16>()
+            .ok()))),
         _ => None,
     }
 }
@@ -597,7 +597,9 @@ where
         }
     }
     let mut required = |stage| {
-        lines.next().ok_or(MOLParseError::TruncatedRecord(stage))?
+        lines
+            .next()
+            .ok_or(MOLParseError::TruncatedRecord(stage))?
             .map_err(MOLParseError::IoError)
     };
     let counts = &mol_file.counts_line;
@@ -608,12 +610,18 @@ where
     if version != "V2000" {
         return Err(MOLParseError::UnsupportedVersion(version.to_string()));
     }
-    let atom_count: usize = counts[0..3].trim().parse()
+    let atom_count: usize = counts[0..3]
+        .trim()
+        .parse()
         .map_err(|_| MOLParseError::InvalidCounts(counts.clone()))?;
-    let bond_count: usize = counts[3..6].trim().parse()
+    let bond_count: usize = counts[3..6]
+        .trim()
+        .parse()
         .map_err(|_| MOLParseError::InvalidCounts(counts.clone()))?;
     for _ in 0..atom_count {
-        mol_file.atoms.push(AtomV2000::from_str(&required("atoms")?)?);
+        mol_file
+            .atoms
+            .push(AtomV2000::from_str(&required("atoms")?)?);
     }
     for _ in 0..bond_count {
         let (bond, stereo) = Bond::from_mol_line_with_stereo(&required("bonds")?)
@@ -662,8 +670,12 @@ pub enum MolWriteError {
 impl std::fmt::Display for MolWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MolWriteError::TooManyAtoms(n) => write!(f, "{n} atoms, but a V2000 MOL block holds at most 999"),
-            MolWriteError::TooManyBonds(n) => write!(f, "{n} bonds, but a V2000 MOL block holds at most 999"),
+            MolWriteError::TooManyAtoms(n) => {
+                write!(f, "{n} atoms, but a V2000 MOL block holds at most 999")
+            }
+            MolWriteError::TooManyBonds(n) => {
+                write!(f, "{n} bonds, but a V2000 MOL block holds at most 999")
+            }
         }
     }
 }
@@ -729,7 +741,10 @@ impl crate::molecule::Molecule3D {
         text.push_str(name.lines().next().unwrap_or(""));
         text.push('\n');
         text.push_str("  oxidane\n\n");
-        text.push_str(&format!("{atoms:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n", bonds.len()));
+        text.push_str(&format!(
+            "{atoms:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n",
+            bonds.len()
+        ));
         for (index, number) in self.atomic_numbers().iter().enumerate() {
             let position = self.positions[index];
             let symbol = number.atomic_symbol().unwrap_or("R");
@@ -753,7 +768,9 @@ impl crate::molecule::Molecule3D {
             .radical_states()
             .iter()
             .enumerate()
-            .filter_map(|(index, &electrons)| radical_code_from_electrons(electrons).map(|code| (index, code)))
+            .filter_map(|(index, &electrons)| {
+                radical_code_from_electrons(electrons).map(|code| (index, code))
+            })
             .collect();
         let isotopes: Vec<(usize, u16)> = self
             .isotopes()
@@ -768,9 +785,21 @@ impl crate::molecule::Molecule3D {
             .unwrap_or_default();
         // Eight entries per line, as the format allows.
         for (kind, entries) in [
-            ("CHG", charged.iter().map(|&(i, v)| (i, v as i64)).collect::<Vec<_>>()),
-            ("RAD", radicals.iter().map(|&(i, v)| (i, v as i64)).collect()),
-            ("ISO", isotopes.iter().map(|&(i, v)| (i, v as i64)).collect()),
+            (
+                "CHG",
+                charged
+                    .iter()
+                    .map(|&(i, v)| (i, v as i64))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "RAD",
+                radicals.iter().map(|&(i, v)| (i, v as i64)).collect(),
+            ),
+            (
+                "ISO",
+                isotopes.iter().map(|&(i, v)| (i, v as i64)).collect(),
+            ),
         ] {
             for chunk in entries.chunks(8) {
                 text.push_str(&format!("M  {kind}{:>3}", chunk.len()));

@@ -176,7 +176,11 @@ where
                     back_edges.push((edge_index, other, node_is_first));
                 }
                 placed[node] = true;
-                Step { node, anchor, back_edges }
+                Step {
+                    node,
+                    anchor,
+                    back_edges,
+                }
             })
             .collect()
     }
@@ -241,14 +245,18 @@ where
             if self.used[target] || !(self.problem.node_match)(step.node, target) {
                 continue;
             }
-            if !step.back_edges.iter().all(|&(edge_index, other, node_is_first)| {
-                let placed = self.assignment[other];
-                if node_is_first {
-                    (self.problem.edge_match)(edge_index, target, placed)
-                } else {
-                    (self.problem.edge_match)(edge_index, placed, target)
-                }
-            }) {
+            if !step
+                .back_edges
+                .iter()
+                .all(|&(edge_index, other, node_is_first)| {
+                    let placed = self.assignment[other];
+                    if node_is_first {
+                        (self.problem.edge_match)(edge_index, target, placed)
+                    } else {
+                        (self.problem.edge_match)(edge_index, placed, target)
+                    }
+                })
+            {
                 continue;
             }
             self.assignment[step.node] = target;

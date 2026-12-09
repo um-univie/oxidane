@@ -1,5 +1,5 @@
-use oxidane::prelude::*;
 use oxidane::molecule::descriptors::MolecularDescriptors;
+use oxidane::prelude::*;
 
 #[test]
 fn acceptor_counts_match_typed_reference_cases() {

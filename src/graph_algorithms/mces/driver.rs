@@ -1,7 +1,9 @@
 use super::line_graph::molecular_graph_to_line_graph;
 use super::modular_product::modular_graph_product;
-use super::reconstruct::{induced_subgraph, resolve, Resolved};
-use super::search::{find_blue_connected_components, greedy_clique_lower_bound, is_subset, CliqueIterator};
+use super::reconstruct::{Resolved, induced_subgraph, resolve};
+use super::search::{
+    CliqueIterator, find_blue_connected_components, greedy_clique_lower_bound, is_subset,
+};
 use super::types::{AlgorithmState, Clique, LineGraph, ModularProductGraph};
 use std::rc::Rc;
 
@@ -187,7 +189,11 @@ struct MCSIterator {
 }
 
 impl MCSIterator {
-    fn new(subgraph: &ModularProductGraph, clique: Clique, state: &mut AlgorithmState) -> Option<Self> {
+    fn new(
+        subgraph: &ModularProductGraph,
+        clique: Clique,
+        state: &mut AlgorithmState,
+    ) -> Option<Self> {
         state.num_cliques_found += 1;
 
         if clique.len() < state.maximum {
@@ -201,9 +207,10 @@ impl MCSIterator {
                 clique_set.push(id1);
             }
             if let Some(&(_, g2_node)) = subgraph.node_mapping.get(&vertex)
-                && let Some(&id2) = subgraph.g2.clique_map.get(&g2_node) {
-                    clique_set2.push(id2);
-                }
+                && let Some(&id2) = subgraph.g2.clique_map.get(&g2_node)
+            {
+                clique_set2.push(id2);
+            }
         }
         clique_set.sort_unstable();
         clique_set2.sort_unstable();
@@ -216,9 +223,7 @@ impl MCSIterator {
         let covered_pair = state.clique_vectors[0]
             .iter()
             .zip(&state.clique_vectors[g2_num])
-            .any(|(left, right)| {
-                is_subset(&clique_set, left) && is_subset(&clique_set2, right)
-            });
+            .any(|(left, right)| is_subset(&clique_set, left) && is_subset(&clique_set2, right));
         if !state.enumerate_all && covered_pair {
             return None;
         }

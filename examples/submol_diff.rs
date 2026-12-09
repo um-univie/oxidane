@@ -20,11 +20,17 @@ fn main() {
             continue;
         };
         total += 1;
-        let got = target.match_submolecule(&pattern).map(|m| m.len()).unwrap_or(0);
+        let got = target
+            .match_submolecule(&pattern)
+            .map(|m| m.len())
+            .unwrap_or(0);
         if got == want {
             agree += 1;
         } else if rows.len() < 25 {
-            rows.push(format!("  {:14} in {:16} ours {got:5}  rdkit {want:5}", parts[0], parts[1]));
+            rows.push(format!(
+                "  {:14} in {:16} ours {got:5}  rdkit {want:5}",
+                parts[0], parts[1]
+            ));
         }
     }
     println!("{agree}/{total} agree with RDKit");

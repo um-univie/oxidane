@@ -296,7 +296,7 @@ fn parents_with(
             } else {
                 plain
             };
-            
+
             read_back(canonizer, &plain)
         })
         .collect();
@@ -944,7 +944,9 @@ fn remove_removable_charges(canonizer: &mut Canonizer, molecule: &mut MolecularG
             *molecule = protonated;
             return true;
         }
-        gain.retain(|&atom| !(molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom)));
+        gain.retain(|&atom| {
+            !(molecule.atomic_numbers()[atom] == 6 && molecule.is_atom_aromatic(atom))
+        });
         if lose.is_empty() && gain.is_empty() {
             return false;
         }
@@ -993,7 +995,8 @@ fn protonated_aromatic_carbanion(
         .filter(|&site| {
             molecule.atomic_numbers()[site] == 6
                 && (site == anion
-                    || (molecule.get_atom_charge(site) == 0 && !hydrogens_on(molecule, site).is_empty()))
+                    || (molecule.get_atom_charge(site) == 0
+                        && !hydrogens_on(molecule, site).is_empty()))
         })
         .filter_map(|site| {
             let mut candidate = molecule.clone();
@@ -1002,7 +1005,11 @@ fn protonated_aromatic_carbanion(
             candidate.localize_aromatic_bonds().ok()?;
             move_protons(&mut candidate, &[], &[site]);
             let candidate = canonizer.canonize(&candidate);
-            Some((usize::MAX - benzenoid_bonds(&candidate), candidate.to_smiles(), candidate))
+            Some((
+                usize::MAX - benzenoid_bonds(&candidate),
+                candidate.to_smiles(),
+                candidate,
+            ))
         })
         .min_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)))
         .map(|(_, _, candidate)| candidate)
@@ -1066,7 +1073,10 @@ fn balance_the_record(mut parents: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
     if net == 0 {
         return parents;
     }
-    let keys: Vec<String> = parents.iter().map(|component| component.to_smiles()).collect();
+    let keys: Vec<String> = parents
+        .iter()
+        .map(|component| component.to_smiles())
+        .collect();
     let mut sites: Vec<(u8, usize, usize)> = Vec::new();
     for (index, component) in parents.iter().enumerate() {
         for atom in 0..component.atomic_numbers().len() {
@@ -1120,7 +1130,11 @@ fn record_acid_rank(molecule: &MolecularGraph, atom: usize) -> Option<u8> {
         && heavy_degree(molecule, atom) == 0
         && hydrogens_on(molecule, atom).len() == 1;
     if halide {
-        return Some(if molecule.atomic_numbers()[atom] == 9 { 3 } else { 0 });
+        return Some(if molecule.atomic_numbers()[atom] == 9 {
+            3
+        } else {
+            0
+        });
     }
     acid_rank(molecule, atom).map(|rank| rank + 1)
 }

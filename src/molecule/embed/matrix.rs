@@ -13,12 +13,18 @@ pub(crate) struct SquareMatrix<T> {
 impl<T: Clone> SquareMatrix<T> {
     /// A `size x size` matrix with every entry `value`.
     pub(crate) fn from_elem(size: usize, value: T) -> Self {
-        Self { values: vec![value; size * size], size }
+        Self {
+            values: vec![value; size * size],
+            size,
+        }
     }
 
     /// The matrix with `f` applied to every entry.
     pub(crate) fn map<U>(&self, f: impl Fn(&T) -> U) -> SquareMatrix<U> {
-        SquareMatrix { values: self.values.iter().map(f).collect(), size: self.size }
+        SquareMatrix {
+            values: self.values.iter().map(f).collect(),
+            size: self.size,
+        }
     }
 }
 

@@ -17,8 +17,14 @@ fn main() {
         eprintln!("usage: aimnet2_xyz <file.xyz> [charge] [multiplicity] [model]");
         std::process::exit(2);
     };
-    let charge: f64 = args.next().map(|s| s.parse().expect("charge")).unwrap_or(0.0);
-    let multiplicity: f64 = args.next().map(|s| s.parse().expect("multiplicity")).unwrap_or(1.0);
+    let charge: f64 = args
+        .next()
+        .map(|s| s.parse().expect("charge"))
+        .unwrap_or(0.0);
+    let multiplicity: f64 = args
+        .next()
+        .map(|s| s.parse().expect("multiplicity"))
+        .unwrap_or(1.0);
     let name = args.next().unwrap_or_else(|| "aimnet2-nse".to_string());
 
     let molecules = Molecule3D::from_xyz(&path).unwrap_or_else(|e| {
@@ -56,9 +62,15 @@ fn main() {
             out.dispersion_energy,
             elapsed.as_secs_f64() * 1e3
         );
-        println!("{:>4} {:>8} {:>8} {:>12} {:>12} {:>12}", "atom", "charge", "spin", "fx", "fy", "fz");
+        println!(
+            "{:>4} {:>8} {:>8} {:>12} {:>12} {:>12}",
+            "atom", "charge", "spin", "fx", "fy", "fz"
+        );
         for (i, (&z, force)) in numbers.iter().zip(&out.forces).enumerate() {
-            let spin = out.spin_charges.as_ref().map_or(String::new(), |s| format!("{:8.4}", s[i]));
+            let spin = out
+                .spin_charges
+                .as_ref()
+                .map_or(String::new(), |s| format!("{:8.4}", s[i]));
             println!(
                 "{:>4} {:>8.4} {:>8} {:>12.6} {:>12.6} {:>12.6}",
                 z.atomic_symbol().unwrap_or("X"),

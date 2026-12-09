@@ -16,8 +16,8 @@ use crate::io::find_cxsmarts_matches;
 use crate::prelude::*;
 
 fn count(pattern: &str, target: &str) -> usize {
-    let mol = MolecularGraph::from_smiles_single(target)
-        .unwrap_or_else(|e| panic!("{target}: {e:?}"));
+    let mol =
+        MolecularGraph::from_smiles_single(target).unwrap_or_else(|e| panic!("{target}: {e:?}"));
     find_cxsmarts_matches(&mol, pattern)
         .unwrap_or_else(|e| panic!("{pattern}: {e:?}"))
         .len()
@@ -36,7 +36,12 @@ fn implicit_bonds_are_parsed() {
 
     let pattern = parse_cxsmarts("CCO").unwrap();
     assert_eq!(pattern.atoms.len(), 3);
-    assert_eq!(pattern.bonds.len(), 2, "implicit bonds missing: {:?}", pattern.bonds);
+    assert_eq!(
+        pattern.bonds.len(),
+        2,
+        "implicit bonds missing: {:?}",
+        pattern.bonds
+    );
 }
 
 /// An unwritten bond means "single or aromatic", not "single" and not "any".
@@ -62,7 +67,11 @@ fn branches_and_ring_closures_bond_correctly() {
     let branched = parse_cxsmarts("CC(C)C").unwrap();
     let mut bonds: Vec<(usize, usize)> = branched.bonds.iter().map(|&(a, b, _)| (a, b)).collect();
     bonds.sort_unstable();
-    assert_eq!(bonds, vec![(0, 1), (1, 2), (1, 3)], "the last C must bond to atom 1");
+    assert_eq!(
+        bonds,
+        vec![(0, 1), (1, 2), (1, 3)],
+        "the last C must bond to atom 1"
+    );
 
     let ring = parse_cxsmarts("C1CCCCC1").unwrap();
     let mut bonds: Vec<(usize, usize)> = ring.bonds.iter().map(|&(a, b, _)| (a, b)).collect();
@@ -71,7 +80,11 @@ fn branches_and_ring_closures_bond_correctly() {
 
     assert!(count("CC(C)C", "CC(C)C") > 0);
     assert!(count("C1CCCCC1", "C1CCCCC1") > 0);
-    assert_eq!(count("C1CC1", "CCC"), 0, "a ring pattern must not match a chain");
+    assert_eq!(
+        count("C1CC1", "CCC"),
+        0,
+        "a ring pattern must not match a chain"
+    );
 }
 
 /// Outside brackets the only two-letter symbols are `Cl` and `Br`, so an
@@ -158,14 +171,30 @@ fn reported_matches_name_real_molecule_atoms() {
 /// bicyclo[2.2.2]octane reported none of its 8.
 #[test]
 fn ring_membership_covers_fused_and_bridged_systems() {
-    assert_eq!(count("[R]", "c1ccc2ccccc2c1"), 10, "naphthalene has 10 ring atoms");
-    assert_eq!(count("[R]", "C1CC2CCC1CC2"), 8, "bicyclo[2.2.2]octane has 8 ring atoms");
+    assert_eq!(
+        count("[R]", "c1ccc2ccccc2c1"),
+        10,
+        "naphthalene has 10 ring atoms"
+    );
+    assert_eq!(
+        count("[R]", "C1CC2CCC1CC2"),
+        8,
+        "bicyclo[2.2.2]octane has 8 ring atoms"
+    );
     assert_eq!(count("[R]", "C1CCCCC1"), 6);
     assert_eq!(count("[R]", "CCC"), 0);
 
     // `[!R]` is the complement, hydrogens included.
-    assert_eq!(count("[!R]", "c1ccc2ccccc2c1"), 8, "naphthalene's 8 hydrogens");
-    assert_eq!(count("[!R]", "C1CC2CCC1CC2"), 14, "bicyclo[2.2.2]octane's 14 hydrogens");
+    assert_eq!(
+        count("[!R]", "c1ccc2ccccc2c1"),
+        8,
+        "naphthalene's 8 hydrogens"
+    );
+    assert_eq!(
+        count("[!R]", "C1CC2CCC1CC2"),
+        14,
+        "bicyclo[2.2.2]octane's 14 hydrogens"
+    );
 }
 
 /// Aromaticity is perceived by default, so a ring written in Kekulé form and
@@ -176,16 +205,26 @@ fn aromaticity_is_perceived_by_default_and_can_be_turned_off() {
 
     assert_eq!(count("c1ccccc1", "C1=CC=CC=C1"), 12);
     assert_eq!(count("c1ccccc1", "c1ccccc1"), 12);
-    assert_eq!(count("cc", "C1=CC2=CC=CC=C2C=C1"), 22, "naphthalene, written Kekulé");
+    assert_eq!(
+        count("cc", "C1=CC2=CC=CC=C2C=C1"),
+        22,
+        "naphthalene, written Kekulé"
+    );
 
     // Turning it off keeps the bonds exactly as written, so the Kekulé ring
     // has plain double bonds and no aromatic ones.
     let literal = MolecularGraph::from_smiles_single_with(
         "C1=CC=CC=C1",
-        SmilesParseOptions { aromaticity: None, ..Default::default() },
+        SmilesParseOptions {
+            aromaticity: None,
+            ..Default::default()
+        },
     )
     .unwrap();
-    assert_eq!(find_cxsmarts_matches(&literal, "c1ccccc1").unwrap().len(), 0);
+    assert_eq!(
+        find_cxsmarts_matches(&literal, "c1ccccc1").unwrap().len(),
+        0
+    );
     assert_eq!(find_cxsmarts_matches(&literal, "C=C").unwrap().len(), 6);
 }
 

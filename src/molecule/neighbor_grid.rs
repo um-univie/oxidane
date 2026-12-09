@@ -9,7 +9,28 @@ use rustc_hash::FxHashMap;
 
 use crate::vector::Vector3D;
 
-pub(crate) struct NeighborGrid<'a> {
+/// Cell list over a slice of positions for repeated queries at one radius.
+///
+/// Building costs `O(n)` time and memory. A query visits the 27 cells around
+/// an atom, so for positions at roughly constant density (any molecule) it
+/// costs `O(1)` per atom and listing every pair costs `O(n)`. Distances are
+/// compared strictly: atoms exactly at the radius are not neighbours.
+///
+/// ```
+/// use oxidane::molecule::NeighborGrid;
+/// use oxidane::vector::Vector3D;
+///
+/// let positions = [
+///     Vector3D::new(0.0, 0.0, 0.0),
+///     Vector3D::new(1.0, 0.0, 0.0),
+///     Vector3D::new(5.0, 0.0, 0.0),
+/// ];
+/// let grid = NeighborGrid::new(&positions, 1.5 * 1.5);
+/// let mut pairs = Vec::new();
+/// grid.for_each_pair(|i, j, _| pairs.push((i, j)));
+/// assert_eq!(pairs, [(0, 1)]);
+/// ```
+pub struct NeighborGrid<'a> {
     positions: &'a [Vector3D],
     inverse_cell_size: f64,
     radius_squared: f64,
@@ -19,8 +40,10 @@ pub(crate) struct NeighborGrid<'a> {
 }
 
 impl<'a> NeighborGrid<'a> {
-    /// Indexes `positions` for queries of squared radius `radius_squared`.
-    pub(crate) fn new(positions: &'a [Vector3D], radius_squared: f64) -> Self {
+    /// Indexes `positions` for queries of squared radius `radius_squared`,
+    /// in the units of the positions squared. A radius that is zero,
+    /// negative, infinite or NaN gives a grid whose queries scan every atom.
+    pub fn new(positions: &'a [Vector3D], radius_squared: f64) -> Self {
         let radius = radius_squared.sqrt();
         let usable = radius.is_finite() && radius > 0.0;
         let inverse_cell_size = if usable { radius.recip() } else { 0.0 };
@@ -44,7 +67,10 @@ impl<'a> NeighborGrid<'a> {
 
     /// Calls `visit(neighbor, squared_distance)` for every atom other than
     /// `index` closer than the radius, in no particular order.
-    pub(crate) fn for_each_neighbor(&self, index: usize, mut visit: impl FnMut(usize, f64)) {
+    ///
+    /// # Panics
+    /// If `index` is out of bounds of the positions.
+    pub fn for_each_neighbor(&self, index: usize, mut visit: impl FnMut(usize, f64)) {
         let center = &self.positions[index];
         let mut check = |other: usize| {
             if other == index {
@@ -74,6 +100,21 @@ impl<'a> NeighborGrid<'a> {
     }
 }
 
+impl NeighborGrid<'_> {
+    /// Calls `visit(i, j, squared_distance)` once for every pair `i < j`
+    /// closer than the radius. Pairs come grouped by `i` in increasing
+    /// order; within one `i` the order of `j` is unspecified.
+    pub fn for_each_pair(&self, mut visit: impl FnMut(usize, usize, f64)) {
+        for index in 0..self.positions.len() {
+            self.for_each_neighbor(index, |other, distance_squared| {
+                if other > index {
+                    visit(index, other, distance_squared);
+                }
+            });
+        }
+    }
+}
+
 /// The cell holding `position`. Coordinates that are NaN or too large clamp
 /// into a shared edge cell, far enough from `i64`'s ends that the neighbouring
 /// cells' indices cannot overflow.
@@ -86,14 +127,16 @@ fn cell_of(position: &Vector3D, inverse_cell_size: f64) -> [i64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
 
     fn brute_force(positions: &[Vector3D], index: usize, radius_squared: f64) -> Vec<usize> {
         (0..positions.len())
             .filter(|&other| {
                 let (a, b) = (&positions[index], &positions[other]);
-                let d = (a.x - b.x).powi_portable(2) + (a.y - b.y).powi_portable(2) + (a.z - b.z).powi_portable(2);
+                let d = (a.x - b.x).powi_portable(2)
+                    + (a.y - b.y).powi_portable(2)
+                    + (a.z - b.z).powi_portable(2);
                 other != index && d < radius_squared
             })
             .collect()
@@ -135,6 +178,35 @@ mod tests {
                     "atom {index}, r² {radius_squared}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pairs_match_brute_force() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let positions: Vec<Vector3D> = (0..300)
+            .map(|_| Vector3D::new(next() * 12.0 - 6.0, next() * 12.0 - 6.0, next() * 12.0))
+            .collect();
+        for radius_squared in [0.0, 2.0, 16.0, f64::INFINITY] {
+            let grid = NeighborGrid::new(&positions, radius_squared);
+            let mut found = Vec::new();
+            grid.for_each_pair(|i, j, _| found.push((i, j)));
+            found.sort_unstable();
+            let expected: Vec<(usize, usize)> = (0..positions.len())
+                .flat_map(|i| {
+                    brute_force(&positions, i, radius_squared)
+                        .into_iter()
+                        .filter(move |&j| j > i)
+                        .map(move |j| (i, j))
+                })
+                .collect();
+            assert_eq!(found, expected, "r² {radius_squared}");
         }
     }
 }

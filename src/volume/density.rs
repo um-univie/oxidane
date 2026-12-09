@@ -223,7 +223,8 @@ pub fn slater_atom(z: u8, electrons: u32) -> Option<SlaterAtom> {
         .map(|shell| {
             let two_n = 2.0 * shell.effective_n;
             let alpha = 2.0 * shell.exponent;
-            let normalisation = (alpha.ln_portable() * (two_n + 1.0) - ln_gamma(two_n + 1.0)).exp_portable();
+            let normalisation =
+                (alpha.ln_portable() * (two_n + 1.0) - ln_gamma(two_n + 1.0)).exp_portable();
             let c = f64::from(shell.electrons) * normalisation / (4.0 * std::f64::consts::PI);
             (c, two_n - 2.0, alpha)
         })
@@ -274,7 +275,8 @@ fn ln_gamma(x: f64) -> f64 {
             sum + c / (x + (i + 1) as f64)
         });
     let t = x + G + 0.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln_portable() + (x + 0.5) * t.ln_portable() - t + series.ln_portable()
+    0.5 * (2.0 * std::f64::consts::PI).ln_portable() + (x + 0.5) * t.ln_portable() - t
+        + series.ln_portable()
 }
 
 /// Promolecular electron density of `molecule` at every point of `grid`,

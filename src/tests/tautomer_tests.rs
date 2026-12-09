@@ -1249,9 +1249,9 @@ fn a_geometry_no_shift_can_reach_is_kept() {
     // at its far end that the aromatization reached.
     {
         let (first, second) = (
-        "CC1=NN=C2N1NC(=O)/C(=C/C3=CC=C(C=C3)Cl)/S2",
-        "CC1=NN=C2N1NC(=O)/C(=C\\C3=CC=C(C=C3)Cl)/S2",
-    );
+            "CC1=NN=C2N1NC(=O)/C(=C/C3=CC=C(C=C3)Cl)/S2",
+            "CC1=NN=C2N1NC(=O)/C(=C\\C3=CC=C(C=C3)Cl)/S2",
+        );
         assert_eq!(key(first), key(second), "{first} and {second}");
     }
 
@@ -2041,13 +2041,20 @@ fn normalization_is_one_structure_per_key() {
         // A salt whose cation carries its charge on the nitrogen without the
         // proton: pairing off read from the writing moved nothing the first
         // time and the proton the second.
-        &["CCCC[N+]1=CNCC1.COS(=O)(=O)[O-]", "CCCC[NH+]1CCN=C1.COS(=O)(=O)[O-]"][..],
+        &[
+            "CCCC[N+]1=CNCC1.COS(=O)(=O)[O-]",
+            "CCCC[NH+]1CCN=C1.COS(=O)(=O)[O-]",
+        ][..],
     ] {
         let first = normalized_smiles(writings[0], &rules).expect("normalizes");
         for smiles in writings {
             let normal = normalized_smiles(smiles, &rules).expect("normalizes");
             assert_eq!(normal, first, "{smiles}");
-            assert_eq!(normalized_smiles(&normal, &rules).expect("again"), normal, "{smiles}");
+            assert_eq!(
+                normalized_smiles(&normal, &rules).expect("again"),
+                normal,
+                "{smiles}"
+            );
             assert_eq!(
                 tautomer_key_from_smiles(&normal, &rules).unwrap(),
                 tautomer_key_from_smiles(smiles, &rules).unwrap(),

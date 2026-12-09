@@ -44,8 +44,7 @@ fn main() {
             .filter_map(|s| MolecularGraph::from_smiles_single(s).ok())
             .collect();
         let refs: Vec<&MolecularGraph> = mols.iter().collect();
-        let mut got: Vec<String> =
-            reaction.apply_to(&refs).iter().map(canonical).collect();
+        let mut got: Vec<String> = reaction.apply_to(&refs).iter().map(canonical).collect();
         got.sort();
         got.dedup();
 

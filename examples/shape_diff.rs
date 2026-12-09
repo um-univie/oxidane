@@ -12,8 +12,17 @@ fn main() {
     eprintln!("{} conformers", conformers.len());
 
     let labels = [
-        "PMI1", "PMI2", "PMI3", "NPR1", "NPR2", "gyration", "asphericity", "eccentricity",
-        "shape factor", "spherocity", "PBF",
+        "PMI1",
+        "PMI2",
+        "PMI3",
+        "NPR1",
+        "NPR2",
+        "gyration",
+        "asphericity",
+        "eccentricity",
+        "shape factor",
+        "spherocity",
+        "PBF",
     ];
     let mut worst_usr: f64 = 0.0;
     let mut worst_usrcat: f64 = 0.0;

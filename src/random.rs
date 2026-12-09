@@ -37,7 +37,9 @@ impl Rng {
             z ^ (z >> 31)
         };
         // SplitMix64 never yields four zeros in a row, so the state is valid.
-        Self { state: [next(), next(), next(), next()] }
+        Self {
+            state: [next(), next(), next(), next()],
+        }
     }
 
     /// A generator seeded differently on every call, from the per-process
@@ -93,6 +95,25 @@ impl Rng {
             }
         }
     }
+
+    /// Puts `items` in a uniformly random order by the Fisher--Yates shuffle
+    /// (Knuth, *The Art of Computer Programming* Vol. 2, Algorithm 3.4.2P),
+    /// drawing indices with [`Self::below`]. `O(n)`.
+    ///
+    /// ```
+    /// use oxidane::random::Rng;
+    ///
+    /// let mut order = [0, 1, 2, 3, 4];
+    /// Rng::seed_from_u64(3).shuffle(&mut order);
+    /// let mut sorted = order;
+    /// sorted.sort_unstable();
+    /// assert_eq!(sorted, [0, 1, 2, 3, 4]);
+    /// ```
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
+        for position in (1..items.len()).rev() {
+            items.swap(position, self.below(position + 1));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -102,7 +123,9 @@ mod tests {
     #[test]
     fn matches_the_reference_xoshiro256plusplus_sequence() {
         // State 1, 2, 3, 4 gives these outputs in the reference C code.
-        let mut rng = Rng { state: [1, 2, 3, 4] };
+        let mut rng = Rng {
+            state: [1, 2, 3, 4],
+        };
         let expected = [41943041, 58720359, 3588806011781223, 3591011842654386];
         for value in expected {
             assert_eq!(rng.next_u64(), value);
@@ -132,7 +155,26 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_reaches_every_order_evenly() {
+        let mut rng = Rng::seed_from_u64(4);
+        let mut counts = std::collections::HashMap::new();
+        for _ in 0..60_000 {
+            let mut items = [0u8, 1, 2];
+            rng.shuffle(&mut items);
+            *counts.entry(items).or_insert(0usize) += 1;
+        }
+        assert_eq!(counts.len(), 6);
+        for count in counts.values() {
+            assert!((*count as f64 - 10_000.0).abs() < 400.0, "{counts:?}");
+        }
+        rng.shuffle::<u8>(&mut []);
+    }
+
+    #[test]
     fn entropy_seeds_differ() {
-        assert_ne!(Rng::from_entropy().next_u64(), Rng::from_entropy().next_u64());
+        assert_ne!(
+            Rng::from_entropy().next_u64(),
+            Rng::from_entropy().next_u64()
+        );
     }
 }

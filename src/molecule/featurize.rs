@@ -390,7 +390,12 @@ pub fn add_spatial_edges<M: MoleculeCore + ?Sized>(
     cutoff: f64,
 ) {
     let neighbours = |atom: usize| -> Vec<usize> {
-        molecule.get_atom_bonds(atom).unwrap_or_default().iter().map(|bond| bond.target()).collect()
+        molecule
+            .get_atom_bonds(atom)
+            .unwrap_or_default()
+            .iter()
+            .map(|bond| bond.target())
+            .collect()
     };
     let rows = features.atoms.len();
     for first in 0..rows {
@@ -412,7 +417,9 @@ pub fn add_spatial_edges<M: MoleculeCore + ?Sized>(
                 features.edge_index.push(from as u32);
                 features.edge_index.push(to as u32);
                 let start = features.bond_features.len();
-                features.bond_features.resize(start + BOND_FEATURE_WIDTH, 0.0);
+                features
+                    .bond_features
+                    .resize(start + BOND_FEATURE_WIDTH, 0.0);
                 features.bond_features[start + BOND_FEATURE_WIDTH - 2] = distance as f32;
             }
             features.edge_count += 2;
@@ -539,7 +546,12 @@ fn conformer_columns<M: MoleculeCore + ?Sized>(
     }
     let centroid = centroid * (1.0 / heavy.len() as f64);
     let neighbours = |atom: usize| -> Vec<usize> {
-        molecule.get_atom_bonds(atom).unwrap_or_default().iter().map(|bond| bond.target()).collect()
+        molecule
+            .get_atom_bonds(atom)
+            .unwrap_or_default()
+            .iter()
+            .map(|bond| bond.target())
+            .collect()
     };
     (0..count)
         .map(|atom| {

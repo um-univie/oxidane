@@ -10,7 +10,8 @@ use std::io::BufRead;
 fn main() {
     let (mut total, mut agree, mut parse_error) = (0, 0, 0);
     let mut rows: Vec<String> = Vec::new();
-    let mut by_pattern: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut by_pattern: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let parts: Vec<&str> = line.split('\t').collect();
@@ -21,7 +22,9 @@ fn main() {
             (parts[0], parts[1], parts[2].parse().unwrap());
         // Every fragment, not the first: a salt's counter-ion is part of the
         // graph RDKit counts against.
-        let Ok(fragments) = MolecularGraph::from_smiles(target) else { continue };
+        let Ok(fragments) = MolecularGraph::from_smiles(target) else {
+            continue;
+        };
         let mol = MolecularGraph::combine(&fragments.iter().collect::<Vec<_>>());
         total += 1;
         match find_cxsmarts_matches(&mol, pattern) {
@@ -29,7 +32,10 @@ fn main() {
             Ok(hits) => {
                 *by_pattern.entry(pattern.to_string()).or_default() += 1;
                 if rows.len() < 30 {
-                    rows.push(format!("  {pattern:12} in {target:14} ours {:5}  rdkit {want:5}", hits.len()));
+                    rows.push(format!(
+                        "  {pattern:12} in {target:14} ours {:5}  rdkit {want:5}",
+                        hits.len()
+                    ));
                 }
             }
             Err(e) => {

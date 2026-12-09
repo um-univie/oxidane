@@ -22,7 +22,11 @@ pub struct DistanceMatrix {
 impl DistanceMatrix {
     /// A matrix from a row-major `size` by `size` block of distances.
     pub fn from_values(size: usize, values: Vec<u16>) -> Self {
-        assert_eq!(values.len(), size * size, "a distance matrix must be square");
+        assert_eq!(
+            values.len(),
+            size * size,
+            "a distance matrix must be square"
+        );
         Self { size, values }
     }
 

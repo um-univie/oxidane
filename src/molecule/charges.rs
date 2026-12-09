@@ -323,8 +323,8 @@ pub(crate) mod slater {
     fn one_center_limit(n_a: u8, zeta_a: f64, n_b: u8, zeta_b: f64) -> f64 {
         let (alpha_a, alpha_b) = (2.0 * zeta_a, 2.0 * zeta_b);
         let density_power = (2 * n_a) as usize - 2;
-        let self_term =
-            4.0 * PI * FACTORIAL[density_power + 1] / alpha_a.powi_portable((density_power + 2) as i32);
+        let self_term = 4.0 * PI * FACTORIAL[density_power + 1]
+            / alpha_a.powi_portable((density_power + 2) as i32);
 
         let m_b = (2 * n_b) as usize;
         let mut cross_term = 0.0;

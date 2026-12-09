@@ -91,8 +91,8 @@ pub use charges::partial_charges;
 pub use field::{EquilibriumAngle, EquilibriumLength, ForceField, TermEnergies};
 pub use typing::{MmffType, atom_types};
 
-use crate::molecule::base::MoleculeCore;
 use super::UntypedAtom;
+use crate::molecule::base::MoleculeCore;
 
 /// MMFF94's equilibrium bond angles for `molecule`, as `(first, centre,
 /// last, degrees)` with `first < last`.
@@ -118,7 +118,8 @@ pub fn equilibrium_angles<M: MoleculeCore + ?Sized>(
         for (position, first) in neighbours.iter().enumerate() {
             for last in &neighbours[position + 1..] {
                 let (i, j) = (first.atom.min(last.atom), first.atom.max(last.atom));
-                if let Some(parameters) = assign::angle_parameters(&perception, &types, i, centre, j)
+                if let Some(parameters) =
+                    assign::angle_parameters(&perception, &types, i, centre, j)
                 {
                     angles.push((i, centre, j, parameters.angle));
                 }

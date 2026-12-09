@@ -15,9 +15,9 @@ const MIN_INITIAL_VECTOR_NORM: f64 = 1e-12;
 const MIN_POWER_VECTOR_NORM: f64 = 1e-14;
 
 use super::bounds;
-use crate::vector::Vector3D;
 use super::matrix::SquareMatrix;
 use crate::random::Rng;
+use crate::vector::Vector3D;
 
 const POWER_ITERATION_MAX_ITERS: usize = 500;
 const POWER_ITERATION_TOL: f64 = 1e-10;
@@ -25,7 +25,10 @@ const EMBED_DIMENSIONS: usize = 4;
 
 /// Samples one trial (Euclidean-inconsistent in general) distance matrix by
 /// drawing each pairwise distance uniformly within its bounds.
-pub(super) fn sample_trial_distances(bounds_matrix: &SquareMatrix<f64>, rng: &mut Rng) -> SquareMatrix<f64> {
+pub(super) fn sample_trial_distances(
+    bounds_matrix: &SquareMatrix<f64>,
+    rng: &mut Rng,
+) -> SquareMatrix<f64> {
     let n = bounds_matrix.nrows();
     let mut trial = SquareMatrix::zeros(n);
     for i in 0..n {
@@ -80,7 +83,9 @@ pub(super) fn classical_mds_4d(trial: &SquareMatrix<f64>) -> (Vec<Vector3D>, Vec
 fn double_centered_gram(trial: &SquareMatrix<f64>) -> SquareMatrix<f64> {
     let n = trial.nrows();
     let d2 = trial.map(|d| d * d);
-    let row_mean: Vec<f64> = (0..n).map(|i| row_sum(d2.row(i)) / n.max(1) as f64).collect();
+    let row_mean: Vec<f64> = (0..n)
+        .map(|i| row_sum(d2.row(i)) / n.max(1) as f64)
+        .collect();
     let grand_mean: f64 = row_mean.iter().sum::<f64>() / n.max(1) as f64;
 
     let mut gram = SquareMatrix::zeros(n);

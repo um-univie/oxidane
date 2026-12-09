@@ -12,10 +12,10 @@
 //! [`batch::GraphBatch`] and hand the flat vectors straight to `torch`; the
 //! `ml` feature adds the layers that would otherwise be the Python half.
 
+pub mod aimnet2;
 pub mod batch;
 pub mod dataset;
 pub mod metrics;
-pub mod aimnet2;
 #[cfg(feature = "ml")]
 pub mod nn;
 pub mod normalize;

@@ -791,11 +791,17 @@ fn heavier_group_members_are_aromatic_like_the_lighter_ones() {
         &["C1=CC=[Ge]C=C1", "C1C=CC=C[Ge]=1"][..],
     ] {
         let first = canonicalize_and_sort_smiles(writings[0], true).expect("reads");
-        assert!(!first.contains("[al]") && !first.contains("[ge]"), "{first}");
+        assert!(
+            !first.contains("[al]") && !first.contains("[ge]"),
+            "{first}"
+        );
         for smiles in writings {
             let canonical = canonicalize_and_sort_smiles(smiles, true).expect("reads");
             assert_eq!(canonical, first, "{smiles}");
-            assert_eq!(canonicalize_and_sort_smiles(&canonical, true).unwrap(), canonical);
+            assert_eq!(
+                canonicalize_and_sort_smiles(&canonical, true).unwrap(),
+                canonical
+            );
         }
     }
 }

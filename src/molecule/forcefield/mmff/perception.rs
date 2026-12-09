@@ -85,12 +85,19 @@ impl Perception {
                             .get(atom)
                             .and_then(|partner| *partner)
                             .is_some_and(|partner| partner == target);
-                        if paired { BondOrder::Double } else { BondOrder::Single }
+                        if paired {
+                            BondOrder::Double
+                        } else {
+                            BondOrder::Single
+                        }
                     }
                     other => other,
                 };
                 total += order_value(order);
-                row.push(Neighbour { atom: target, order });
+                row.push(Neighbour {
+                    atom: target,
+                    order,
+                });
             }
             valence.push(total);
             neighbours.push(row);
@@ -105,9 +112,13 @@ impl Perception {
         }
 
         let mut perception = Self {
-            atomic_numbers: (0..count).map(|atom| molecule.get_atomic_number(atom)).collect(),
+            atomic_numbers: (0..count)
+                .map(|atom| molecule.get_atomic_number(atom))
+                .collect(),
             charges: molecule.charges().to_vec(),
-            hybridizations: (0..count).map(|atom| hybridization(molecule, atom)).collect(),
+            hybridizations: (0..count)
+                .map(|atom| hybridization(molecule, atom))
+                .collect(),
             neighbours,
             valence,
             rings,
@@ -262,7 +273,10 @@ impl Perception {
     /// How many rings an atom belongs to, which a couple of typing rules use
     /// to tell a fused nitrogen from a lone one.
     pub(super) fn ring_count(&self, atom: usize) -> usize {
-        self.rings.iter().filter(|ring| ring.contains(&atom)).count()
+        self.rings
+            .iter()
+            .filter(|ring| ring.contains(&atom))
+            .count()
     }
 
     pub(super) fn rings(&self) -> &[Vec<usize>] {
@@ -299,17 +313,14 @@ impl Perception {
     }
 
     pub(super) fn in_aromatic_ring_of_size(&self, atom: usize, size: usize) -> bool {
-        self.rings
-            .iter()
-            .enumerate()
-            .any(|(index, ring)| {
-                self.ring_is_aromatic[index] && ring.len() == size && ring.contains(&atom)
-            })
+        self.rings.iter().enumerate().any(|(index, ring)| {
+            self.ring_is_aromatic[index] && ring.len() == size && ring.contains(&atom)
+        })
     }
 
     pub(super) fn in_same_ring_of_size(&self, size: usize, atoms: &[usize]) -> bool {
-        self.rings.iter().any(|ring| {
-            ring.len() == size && atoms.iter().all(|atom| ring.contains(atom))
-        })
+        self.rings
+            .iter()
+            .any(|ring| ring.len() == size && atoms.iter().all(|atom| ring.contains(atom)))
     }
 }

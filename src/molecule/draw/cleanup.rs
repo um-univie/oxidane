@@ -1,6 +1,6 @@
 //! Optional deterministic 2D refinement, independent of 3D force fields.
-use crate::portable_math::PortableMath;
 use super::*;
+use crate::portable_math::PortableMath;
 type Point = (f64, f64);
 fn sub(a: Point, b: Point) -> Point {
     (a.0 - b.0, a.1 - b.1)

@@ -20,9 +20,9 @@ const MIN_INVERSION_NORMAL_SQUARED: f64 = 1e-16;
 /// Squared out-of-plane bond length below which inversion is undefined (Å²).
 const MIN_INVERSION_BOND_SQUARED: f64 = 1e-16;
 
-use crate::portable_math::PortableMath;
 use super::params::UffType;
 use crate::molecule::forcefield::lanes::{LANES, Lanes, horizontal_sum};
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 
 use chemistry_consts::uff::{
@@ -137,7 +137,8 @@ pub(super) fn rest_length(first: &UffType, second: &UffType, bond_order: f64) ->
 }
 
 pub(super) fn bond_force_constant(rest_length: f64, first: &UffType, second: &UffType) -> f64 {
-    2.0 * COULOMB_PREFACTOR * first.effective_charge * second.effective_charge / rest_length.powi_portable(3)
+    2.0 * COULOMB_PREFACTOR * first.effective_charge * second.effective_charge
+        / rest_length.powi_portable(3)
 }
 
 /// UFF's angle force constant, from the two bond lengths and the effective
@@ -276,7 +277,8 @@ pub(super) fn angle_energy_and_gradient(
     let (sin_theta, cos_theta) = theta.sin_cos_portable();
     let d_energy = match angle.fold {
         None => {
-            angle.force_constant * (-angle.c1 * sin_theta - 2.0 * angle.c2 * (2.0 * theta).sin_portable())
+            angle.force_constant
+                * (-angle.c1 * sin_theta - 2.0 * angle.c2 * (2.0 * theta).sin_portable())
         }
         Some(fold) => {
             let d_term = if fold == 1 {
@@ -658,7 +660,11 @@ mod tests {
         let mut positions: Vec<Vector3D> = (0..23)
             .map(|index| {
                 let t = index as f64 * 0.77;
-                Vector3D::new(t.sin_portable() * 4.0, t.cos_portable() * 3.0, index as f64 * 0.31)
+                Vector3D::new(
+                    t.sin_portable() * 4.0,
+                    t.cos_portable() * 3.0,
+                    index as f64 * 0.31,
+                )
             })
             .collect();
         positions[7] = positions[3];

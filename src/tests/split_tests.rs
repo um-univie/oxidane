@@ -7,7 +7,6 @@ mod tests {
         molecular_graph::MolecularGraph,
         traits::*,
     };
-    
 
     /// Helper function to create a simple test molecule
     /// Creates a linear chain: 0-1-2-3

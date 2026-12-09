@@ -12,3 +12,7 @@ notes/
 manuscript/
 publication/
 examples/publication.rs
+
+# npm package built by bindings/js/build.sh
+bindings/js/pkg/
+bindings/js/target/

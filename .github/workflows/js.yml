@@ -1,0 +1,99 @@
+name: Test and publish the JavaScript bindings
+
+# The WebAssembly build of oxidane for npm: built and tested under Node.js
+# for every pull request, push to main and tag; published to npm on tags.
+# bindings/js/build.sh builds the same package locally.
+on:
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'assets/**', 'LICENSE']
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**', 'assets/**', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the WebAssembly package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust and the WebAssembly target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen-cli at the version Cargo.toml pins
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - name: Build the package
+        run: bindings/js/build.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: List what npm would publish
+        working-directory: bindings/js/pkg
+        run: npm pack --dry-run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: bindings/js/pkg
+
+  test:
+    name: Test on Node.js ${{ matrix.node }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18', '20', '22']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: bindings/js/pkg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Test the Node.js and web builds
+        working-directory: bindings/js
+        run: node --test test/
+
+  publish:
+    name: Publish to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: pkg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Check that the package version is the tag's
+        run: |
+          version=$(node -p "require('./pkg/package.json').version")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "package.json says $version, tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: Publish with provenance
+        working-directory: pkg
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

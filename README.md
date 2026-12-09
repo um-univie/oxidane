@@ -10,9 +10,15 @@
 [![crates.io](https://img.shields.io/crates/v/oxidane.svg)](https://crates.io/crates/oxidane)
 [![docs.rs](https://img.shields.io/docsrs/oxidane)](https://docs.rs/oxidane)
 [![PyPI](https://img.shields.io/pypi/v/oxidane.svg)](https://pypi.org/project/oxidane/)
+[![Python versions](https://img.shields.io/pypi/pyversions/oxidane.svg)](https://pypi.org/project/oxidane/)
+[![npm](https://img.shields.io/npm/v/oxidane.svg)](https://www.npmjs.com/package/oxidane)
 [![Tests](https://github.com/um-univie/oxidane/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/um-univie/oxidane/actions/workflows/release.yml)
+[![crates.io downloads](https://img.shields.io/crates/d/oxidane.svg?label=crates.io%20downloads)](https://crates.io/crates/oxidane)
+[![PyPI downloads](https://img.shields.io/pypi/dm/oxidane.svg?label=PyPI%20downloads)](https://pypi.org/project/oxidane/)
+[![MSRV](https://img.shields.io/crates/msrv/oxidane.svg)](https://crates.io/crates/oxidane)
+[![License](https://img.shields.io/crates/l/oxidane.svg)](https://github.com/um-univie/oxidane/blob/main/LICENSE)
 
-oxidane is a cheminformatics toolkit for Rust and Python. It covers the
+oxidane is a cheminformatics toolkit for Rust, Python and JavaScript. It covers the
 everyday work of handling small molecules: reading SMILES, SMARTS and SDF,
 writing canonical SMILES, resolving tautomers and stereochemistry,
 substructure search, reactions, fingerprints and descriptors, and 3D
@@ -45,6 +51,15 @@ also builds a `surge` executable with surge's command line
 ```sh
 uv pip install oxidane          # or: pip install oxidane
 ```
+
+### JavaScript
+
+```sh
+npm install oxidane
+```
+
+The same library compiled to WebAssembly, for Node.js, browsers and bundlers,
+with TypeScript types; see [`bindings/js`](bindings/js/README.md).
 
 **Coding with an AI assistant?** [`llms.txt`](https://github.com/um-univie/oxidane/blob/main/llms.txt)
 gives an agent oxidane's mental model and core idioms in one page, and

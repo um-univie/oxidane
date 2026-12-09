@@ -1,0 +1,32 @@
+{
+  "name": "oxidane",
+  "version": "0.5.2",
+  "description": "Cheminformatics in WebAssembly: SMILES, InChI and MOL reading, canonical SMILES and tautomer keys, substructure search, fingerprints, descriptors, depiction, 3D conformers and MMFF94/UFF force fields.",
+  "license": "MIT AND Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/um-univie/oxidane.git",
+    "directory": "bindings/js"
+  },
+  "homepage": "https://github.com/um-univie/oxidane",
+  "keywords": ["cheminformatics", "chemistry", "smiles", "inchi", "canonical-smiles", "tautomer", "fingerprint", "conformer", "mmff94", "wasm", "webassembly"],
+  "main": "node/oxidane.js",
+  "types": "node/oxidane.d.ts",
+  "exports": {
+    ".": {
+      "types": "./node/oxidane.d.ts",
+      "node": "./node/oxidane.js",
+      "default": "./web/oxidane.js"
+    },
+    "./web": {
+      "types": "./web/oxidane.d.ts",
+      "default": "./web/oxidane.js"
+    }
+  },
+  "files": ["node/", "web/", "README.md", "LICENSE", "THIRD_PARTY.md"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node --test test/"
+  }
+}

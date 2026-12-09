@@ -69,7 +69,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Test the Node.js and web builds
         working-directory: bindings/js
-        run: node --test test/
+        run: node --test test/oxidane.test.cjs test/web.test.mjs
 
   publish:
     name: Publish to npm

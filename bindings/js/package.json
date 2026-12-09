@@ -27,6 +27,6 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "build": "./build.sh",
-    "test": "node --test test/"
+    "test": "node --test test/oxidane.test.cjs test/web.test.mjs"
   }
 }

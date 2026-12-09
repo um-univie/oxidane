@@ -51,7 +51,21 @@ impl Field {
     /// [`UntypedAtom`] only when neither field covers the molecule, which
     /// means an element outside UFF's own perception rules.
     pub fn best_for<M: MoleculeCore + ?Sized>(molecule: &M) -> Result<Self, UntypedAtom> {
-        match mmff::ForceField::new(molecule) {
+        Self::best_for_with(molecule, false)
+    }
+
+    /// [`Self::best_for`], with MMFF94's terms between fragments when
+    /// `interfragment` is set (see [`mmff::ForceField::with_interfragment`]).
+    /// UFF always has them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::best_for`].
+    pub fn best_for_with<M: MoleculeCore + ?Sized>(
+        molecule: &M,
+        interfragment: bool,
+    ) -> Result<Self, UntypedAtom> {
+        match mmff::ForceField::with_interfragment(molecule, interfragment) {
             Ok(field) => Ok(Self::Mmff(field)),
             Err(_) => ForceField::new(molecule).map(Self::Uff),
         }

@@ -1475,6 +1475,33 @@ impl PyMolecule {
         let inner = py.detach(move || three_d::embed(&graph, seed, fast))?;
         Ok(PyMolecule3D { inner })
     }
+    /// ``n`` conformers, each an independent embedding with its own seed,
+    /// derived from ``seed``; embedded in parallel outside the GIL and
+    /// returned in a fixed order, so the same ``seed`` gives the same list.
+    ///
+    /// ``fast=True`` (the default) runs one relaxed trial per conformer
+    /// without torsion search, which is what covers the conformational
+    /// space. ``fast=False`` makes each conformer the best of several trials
+    /// with every rotatable bond turned to its lowest position, and the
+    /// conformers then converge on one minimum. Embeddings that fail are left
+    /// out; there is no pruning by RMSD.
+    ///
+    /// >>> import oxidane as ox
+    /// >>> conformers = ox.Molecule("CCCCCCO").conformers(5, seed=1)
+    /// >>> len(conformers), conformers[0].num_atoms()
+    /// (5, 21)
+    #[pyo3(signature = (n=10, *, seed=None, fast=true))]
+    fn conformers(
+        &self,
+        py: Python<'_>,
+        n: usize,
+        seed: Option<u64>,
+        fast: bool,
+    ) -> PyResult<Vec<PyMolecule3D>> {
+        let graph = self.inner.clone();
+        let found = py.detach(move || three_d::conformers(&graph, n, seed, fast))?;
+        Ok(found.into_iter().map(|inner| PyMolecule3D { inner }).collect())
+    }
     /// The drug-likeness descriptors of :func:`descriptors` as one dict.
     ///
     /// >>> import oxidane as ox
@@ -1795,8 +1822,11 @@ impl PyMolecule3D {
             .collect())
     }
     /// Assign bond orders, formal charges and unpaired electrons to the bonds
-    /// the atoms have, keeping the total charge, by an exact search over
-    /// Lewis structures. Changes nothing if no structure fits. Returns ``None``.
+    /// the atoms have by an exact search over Lewis structures, for a total
+    /// ``charge`` (default: the sum of the atoms' formal charges, zero after
+    /// reading an XYZ file). Where no structure fits, the fewest long contacts
+    /// that make one fit are removed first; if still none fits, nothing
+    /// changes. Returns ``None``.
     ///
     /// >>> import oxidane as ox, os, tempfile
     /// >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
@@ -1805,8 +1835,17 @@ impl PyMolecule3D {
     /// >>> co2.perceive_bond_orders()
     /// >>> co2.to_canonical_smiles()
     /// 'O=C=O'
-    fn perceive_bond_orders(&mut self) {
-        self.inner.identify_bond_types();
+    /// >>> _ = open(path, "w").write("4\n\nN 0 0 0.37\nH 0 0.94 0\nH 0.81 -0.47 0\nH -0.81 -0.47 0\n")
+    /// >>> ion = ox.MolParser().parse_file(path)[0]
+    /// >>> ion.perceive_bond_orders(charge=1)
+    /// >>> ion.to_canonical_smiles()
+    /// '[NH3+]'
+    #[pyo3(signature = (charge=None))]
+    fn perceive_bond_orders(&mut self, charge: Option<i32>) {
+        match charge {
+            Some(total) => self.inner.identify_bond_types_with_charge(total),
+            None => self.inner.identify_bond_types(),
+        }
     }
     /// The number of atoms, hydrogens included.
     ///

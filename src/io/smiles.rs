@@ -3626,13 +3626,6 @@ pub(crate) trait SmilesInternals: ToSMILES {
                     let mut tag = crate::molecule::chirality::tetrahedral_tag_for_order(
                         reference, &sorted, &emission,
                     );
-                    if crate::molecule::chirality::tetrahedral_ring_closure_inverts(
-                        self,
-                        atom,
-                        ring_closures.get(&atom).map_or(0, Vec::len),
-                    ) {
-                        tag = 3 - tag;
-                    }
                     if crate::molecule::chirality::lone_pair_written_inverts(
                         emission.len(),
                         node.parent().is_some(),

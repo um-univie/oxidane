@@ -39,10 +39,19 @@ fn publication_hydrogen_writer_preserves_atoms_under_relabeling() {
     }
 }
 
+/// CHEMBL4448224 written two ways. The nitrogen is a cage bridgehead, so its
+/// configuration follows from the carbons'. The second writing puts no ring
+/// closure on it and reads the same under every convention; its `[N@]`
+/// matches the geometry the cage forces. ChEMBL's own string writes the first
+/// with `[N@]2`, which is right only under RDKit's extra inversion for a
+/// three-coordinate centre with one ring closure (`chiralAtomNeedsTagInversion`).
+/// Read by the plain rule (lone pair in the implicit hydrogen's slot, nothing
+/// else), that string is the mirror image at the nitrogen, a bridgehead the
+/// cage does not allow, so the first writing here is `[N@@]2`.
 #[test]
 fn publication_bridged_nitrogen_preserves_identity_across_writings() {
     let writings = [
-        "CCON=C1C[N@]2CC[C@H]1C[C@H]2[C@H](O)c1ccnc2ccc(OC)cc12",
+        "CCON=C1C[N@@]2CC[C@H]1C[C@H]2[C@H](O)c1ccnc2ccc(OC)cc12",
         "C(C)ON=C1[C@@H]2C[C@@H]([C@@H](c3ccnc4ccc(OC)cc34)O)[N@](C1)CC2",
     ];
     let rules = TautomerRules::default();
@@ -62,7 +71,7 @@ fn publication_bridged_nitrogen_preserves_identity_across_writings() {
         "CHEMBL4448224 equivalent inputs diverged"
     );
     let inverted =
-        MolecularGraph::from_smiles_single(&writings[0].replace("[N@]", "[N@@]")).unwrap();
+        MolecularGraph::from_smiles_single(&writings[0].replace("[N@@]", "[N@]")).unwrap();
     assert_ne!(
         signatures[0].0,
         canonize_mol(&inverted).to_smiles(),

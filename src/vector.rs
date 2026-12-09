@@ -2,6 +2,7 @@
 /// a torsion axis or plane is degenerate. Coordinates retain their input units.
 const MIN_DIHEDRAL_NORM_SQUARED: f64 = 1e-16;
 
+use crate::portable_math::PortableMath;
 use crate::random::Rng;
 use std::fmt;
 use std::fmt::Display;
@@ -559,7 +560,7 @@ impl Vector3D {
         let z = rng.uniform(-1.0, 1.0);
         let phi = rng.uniform(0.0, std::f64::consts::TAU);
         let radius = (1.0 - z * z).sqrt();
-        let (sin_phi, cos_phi) = phi.sin_cos();
+        let (sin_phi, cos_phi) = phi.sin_cos_portable();
         Vector3D::new(radius * cos_phi, radius * sin_phi, z)
     }
     /// Calculates the cross product of two vectors and returns a new vector.
@@ -599,7 +600,7 @@ impl Vector3D {
             None
         } else {
             let angle_cosine = (self.dot(other) / (lengths_product)).clamp(-1.0, 1.0);
-            Some(angle_cosine.acos())
+            Some(angle_cosine.acos_portable())
         }
     }
     /// Returns a normalized unit vector in the same direction, or the zero vector if self has zero length.
@@ -766,8 +767,8 @@ impl Vector3D {
     /// ```
     pub fn rotate_around_axis(&self, axis: &Vector3D, angle: f64) -> Vector3D {
         let axis = axis.normalize();
-        let cos_theta = angle.cos();
-        let sin_theta = angle.sin();
+        let cos_theta = angle.cos_portable();
+        let sin_theta = angle.sin_portable();
         let rotation_matrix = [
             [
                 cos_theta + axis.x * axis.x * (1.0 - cos_theta),

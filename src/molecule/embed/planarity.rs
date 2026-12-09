@@ -283,6 +283,7 @@ pub(super) fn planarity_energy_and_gradient(
 
 #[cfg(test)]
 mod tests {
+    use crate::portable_math::PortableMath;
     use super::*;
 
     /// Central differences of the summed energy, against the analytic
@@ -346,7 +347,7 @@ mod tests {
             .map(|i| {
                 let theta = std::f64::consts::PI / 3.0 * i as f64 + 0.1 * (i * i) as f64;
                 let z = [0.3, -0.25, 0.1, -0.35, 0.2, -0.05][i];
-                Vector3D::new(3.0 + 1.4 * theta.cos(), -2.0 + 1.3 * theta.sin(), 1.0 + z)
+                Vector3D::new(3.0 + 1.4 * theta.cos_portable(), -2.0 + 1.3 * theta.sin_portable(), 1.0 + z)
             })
             .collect();
         let ring = RingPlane {
@@ -401,7 +402,7 @@ mod tests {
             .map(|i| {
                 let theta = std::f64::consts::PI / 3.0 * i as f64;
                 let z = if i % 2 == 0 { 0.3 } else { -0.3 };
-                Vector3D::new(radius * theta.cos(), radius * theta.sin(), z)
+                Vector3D::new(radius * theta.cos_portable(), radius * theta.sin_portable(), z)
             })
             .collect();
         let ring = RingPlane {
@@ -413,7 +414,7 @@ mod tests {
             let (centroid, normal, _) = ring_plane(positions, &ring).unwrap();
             (positions
                 .iter()
-                .map(|&p| normal.dot(&(p - centroid)).powi(2))
+                .map(|&p| normal.dot(&(p - centroid)).powi_portable(2))
                 .sum::<f64>()
                 / 6.0)
                 .sqrt()

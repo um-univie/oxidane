@@ -17,6 +17,7 @@
 use super::params::{
     self, AngleParameters, BondParameters, StretchBendParameters, TorsionParameters,
 };
+use crate::portable_math::PortableMath;
 use super::perception::Perception;
 use crate::molecule::bond::BondOrder;
 
@@ -232,20 +233,20 @@ pub(super) fn bond_parameters(
         - shrinkage
             * (radius_one.electronegativity - radius_two.electronegativity)
                 .abs()
-                .powf(params::BOND_ELECTRONEGATIVITY_EXPONENT);
+                .powf_portable(params::BOND_ELECTRONEGATIVITY_EXPONENT);
 
     // Equation 19: the force constant of a reference bond between the same
     // two elements, scaled by the sixth power of how much this bond differs
     // from it. Without such a reference, Badger's rule in the
     // Herschbach-Laurie form.
     let force_constant = match params::element_bond(one, two) {
-        Some(reference) => reference.force_constant * (reference.length / length).powi(6),
+        Some(reference) => reference.force_constant * (reference.length / length).powi_portable(6),
         None => {
             let rule = params::herschbach_laurie(
                 periodic_row_herschbach_laurie(one),
                 periodic_row_herschbach_laurie(two),
             )?;
-            10f64.powf(-(length - rule.a) / rule.d)
+            10f64.powf_portable(-(length - rule.a) / rule.d)
         }
     };
 
@@ -321,7 +322,7 @@ pub(super) fn angle_parameters(
         * params::empirical_angle_charge(perception.element(first))
         * params::empirical_angle_shell(perception.element(central))
         * params::empirical_angle_charge(perception.element(last))
-        / (lengths * radians * radians * (2.0 * imbalance * imbalance).exp());
+        / (lengths * radians * radians * (2.0 * imbalance * imbalance).exp_portable());
 
     Some(AngleParameters {
         force_constant,
@@ -548,15 +549,15 @@ pub(super) fn van_der_waals(types: &[u8], first: usize, second: usize) -> Option
     let one = params::van_der_waals(types[first])?;
     let two = params::van_der_waals(types[second])?;
 
-    let one_radius = one.scale * one.polarizability.powf(params::VDW_POWER);
-    let two_radius = two.scale * two.polarizability.powf(params::VDW_POWER);
+    let one_radius = one.scale * one.polarizability.powf_portable(params::VDW_POWER);
+    let two_radius = two.scale * two.polarizability.powf_portable(params::VDW_POWER);
     let asymmetry = (one_radius - two_radius) / (one_radius + two_radius);
     // A donor's radius is taken as the plain average; everything else is
     // widened by how unlike the two atoms are.
     let widening = if one.donor_acceptor == b'D' || two.donor_acceptor == b'D' {
         0.0
     } else {
-        params::VDW_B * (1.0 - (-params::VDW_BETA * asymmetry * asymmetry).exp())
+        params::VDW_B * (1.0 - (-params::VDW_BETA * asymmetry * asymmetry).exp_portable())
     };
     let mut minimum = 0.5 * (one_radius + two_radius) * (1.0 + widening);
 
@@ -567,7 +568,7 @@ pub(super) fn van_der_waals(types: &[u8], first: usize, second: usize) -> Option
         * two.polarizability
         / ((one.polarizability / one.electrons).sqrt()
             + (two.polarizability / two.electrons).sqrt())
-        / minimum.powi(6);
+        / minimum.powi_portable(6);
 
     // A donor and an acceptor come closer than either would otherwise, and
     // hold each other less tightly once there.

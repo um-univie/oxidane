@@ -16,6 +16,7 @@ const MIN_ANGULAR_COMPONENT: f64 = 1e-8;
 /// Separate floor for squared sine factors in the out-of-plane derivative.
 const MIN_ANGULAR_COMPONENT_SQUARED: f64 = 1e-8;
 
+use crate::portable_math::PortableMath;
 use super::assign::DEGREES_TO_RADIANS;
 #[cfg(test)]
 use crate::molecule::forcefield::lanes::PORTABLE;
@@ -136,7 +137,7 @@ impl NonBonded {
             j: j as u32,
             well,
             minimum,
-            minimum_seventh: minimum.powi(7),
+            minimum_seventh: minimum.powi_portable(7),
             charge_product,
         }
     }
@@ -265,7 +266,7 @@ fn angle_geometry(
         second,
         first_distance: one,
         second_distance: two,
-        theta: cosine.acos(),
+        theta: cosine.acos_portable(),
         cosine,
     })
 }
@@ -416,7 +417,7 @@ fn wilson_angle(positions: &[Vector3D], term: &OutOfPlane) -> Option<f64> {
         return None;
     }
     let sine = ((normal * (1.0 / length)).dot(&to_l)).clamp(-1.0, 1.0);
-    Some(sine.asin() / DEGREES_TO_RADIANS)
+    Some(sine.asin_portable() / DEGREES_TO_RADIANS)
 }
 
 #[inline(always)]
@@ -451,7 +452,7 @@ pub(super) fn out_of_plane_energy_and_gradient(
     }
     let normal = normal * (1.0 / normal_length);
     let sine = unit_l.dot(&normal).clamp(-1.0, 1.0);
-    let chi = sine.asin() / DEGREES_TO_RADIANS;
+    let chi = sine.asin_portable() / DEGREES_TO_RADIANS;
     // Ninety degrees is as far out of the plane as `l` can get, so the Wilson
     // angle is at a maximum there, and every factor below carries
     // `1 / cosine`. The energy stays bounded while its derivative does not,
@@ -798,7 +799,7 @@ mod tests {
         let positions: Vec<Vector3D> = (0..6)
             .map(|index| {
                 let t = index as f64 * 0.9;
-                Vector3D::new(t.sin() * 3.0, t.cos() * 3.0, index as f64 * 0.7)
+                Vector3D::new(t.sin_portable() * 3.0, t.cos_portable() * 3.0, index as f64 * 0.7)
             })
             .collect();
         let mut pairs = NonBondedPairs::default();
@@ -864,7 +865,7 @@ mod tests {
         let mut positions: Vec<Vector3D> = (0..23)
             .map(|index| {
                 let t = index as f64 * 0.77;
-                Vector3D::new(t.sin() * 4.0, t.cos() * 3.0, index as f64 * 0.31)
+                Vector3D::new(t.sin_portable() * 4.0, t.cos_portable() * 3.0, index as f64 * 0.31)
             })
             .collect();
         positions[7] = positions[3];

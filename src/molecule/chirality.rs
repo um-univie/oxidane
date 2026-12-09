@@ -475,33 +475,6 @@ pub(crate) fn lone_pair_written_inverts(listed: usize, has_from: bool) -> bool {
     listed == 3 && !has_from
 }
 
-/// SMILES compatibility convention for a saturated three-coordinate centre
-/// with one written ring closure and no folded H. RDKit applies an extra parity
-/// inversion here in both its parser and writer (`chiralAtomNeedsTagInversion`,
-/// Code/GraphMol/Canon.cpp). Applying it on only one side inverts nitrogen
-/// stereochemistry when a ring closure becomes an ordinary branch.
-/// Four-coordinate centres and unsaturated lone-pair centres are unaffected.
-pub(crate) fn tetrahedral_ring_closure_inverts<M: MoleculeCore + ?Sized>(
-    mol: &M,
-    atom: usize,
-    ring_closures: usize,
-) -> bool {
-    let bonds = &mol.atom_bonds()[atom];
-    ring_closures == 1
-        && bonds.len() == 3
-        && bonds.iter().all(|bond| {
-            !mol.hydrogen_folds_into_neighbour(bond.target())
-                && matches!(
-                    bond.bond_order(),
-                    BondOrder::Single
-                        | BondOrder::Up
-                        | BondOrder::Down
-                        | BondOrder::Coordinate
-                        | BondOrder::CoordinateIn
-                )
-        })
-}
-
 /// The four carriers of an allene centre, in the canonical reference ordering
 /// its tag is stored against: the two ends sorted by atom index, and within
 /// each end its substituents sorted by atom index.

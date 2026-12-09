@@ -480,3 +480,28 @@ fn a_cage_of_mutually_visible_centres_finishes() {
     assert_eq!(labels.len(), molecule.len());
     assert!(start.elapsed().as_secs() < 30, "took {:?}", start.elapsed());
 }
+
+/// CIP validation suite (Hanson et al. 2018) VS132, a Tröger's base. The two
+/// nitrogens are equivalent by the molecule's C2 symmetry, so they carry one
+/// descriptor; the first is written with a ring closure right after it, where
+/// the lone pair is read, as for any centre, in the implicit hydrogen's slot.
+#[test]
+fn a_bridgehead_nitrogen_written_with_a_ring_closure_keeps_its_configuration() {
+    use crate::molecule::cip::CipConfig;
+    let m = MolecularGraph::from_smiles_single("CC=1C=CC=2[N@@]3CC=4C=C(C=CC4[N@](CC2C1)C3)C").unwrap();
+    let labels = m.assign_cip_configs();
+    assert_eq!((labels[5], labels[13]), (CipConfig::S, CipConfig::S));
+}
+
+/// VS202: a centre whose two nitrogen branches carry the like pair (R,R) and
+/// the unlike pair (R,S). Rule 4b ranks like above unlike, so the centre is R,
+/// not the pseudo-asymmetric r that rule 5 alone would give.
+#[test]
+fn rule_4b_ranks_a_like_pair_above_an_evenly_split_unlike_pair() {
+    use crate::molecule::cip::CipConfig;
+    let m = MolecularGraph::from_smiles_single(
+        "O=C([C@@H](N([C@@H](C)O)[C@@H](C)O)N([C@@H](C)O)[C@H](C)O)O",
+    )
+    .unwrap();
+    assert_eq!(m.assign_cip_configs()[2], CipConfig::R);
+}

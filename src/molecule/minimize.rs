@@ -994,6 +994,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::portable_math::PortableMath;
     use super::*;
 
     /// A soft double well coupled only through the optimizer to a stiff
@@ -1005,7 +1006,7 @@ mod tests {
 
     impl Energy for StiffAndSoft {
         fn energy(&self, p: &[Vector3D]) -> f64 {
-            self.offset + (p[0].x * p[0].x - 1.0).powi(2) + 500.0 * p[0].y.powi(2)
+            self.offset + (p[0].x * p[0].x - 1.0).powi_portable(2) + 500.0 * p[0].y.powi_portable(2)
         }
 
         fn energy_and_gradient(&self, p: &[Vector3D], gradient: &mut [Vector3D]) -> f64 {

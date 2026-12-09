@@ -1,3 +1,4 @@
+use crate::portable_math::PortableMath;
 use super::neighbor_grid::NeighborGrid;
 use crate::inline_vec::InlineVec;
 use crate::int_map::{IntMap, IntSet};
@@ -457,28 +458,59 @@ impl Molecule3D {
 
     /// Assigns bond orders, formal charges and unpaired electrons to the
     /// bonds the atoms already have, keeping the molecule's total charge, by
-    /// [`crate::molecule::lewis::assign_lewis_structure`]. Leaves everything
-    /// unchanged if no structure fits.
+    /// [`crate::molecule::lewis::assign_lewis_structure_from_geometry`]: when
+    /// no structure fits the bonds, the fewest long contacts that make one fit
+    /// are removed first, as when a distance cutoff has bonded the far atoms
+    /// of a strained ring. Leaves everything unchanged if still none fits.
+    ///
+    /// The total charge is the sum of the atoms' formal charges, which is
+    /// zero after reading an XYZ file; [`Self::identify_bond_types_with_charge`]
+    /// takes it as given.
     pub fn identify_bond_types(&mut self) {
-        use crate::molecule::lewis::{ChargeSpec, LewisOptions, assign_lewis_structure};
-        let atoms: Vec<Atom> = self.atomic_numbers.iter().map(|&z| Atom::new(z)).collect();
-        let mut connectivity = MolecularGraph::from_atoms(&atoms);
-        for (a, bonds) in self.atom_bonds.iter().enumerate() {
-            for bond in bonds {
-                if a < bond.target() {
-                    connectivity.add_bond(a, bond.target(), BondOrder::Single);
-                }
-            }
-        }
-        let total = self.charge();
-        let Ok(structure) = assign_lewis_structure(
-            &connectivity,
+        self.identify_bond_types_with_charge(self.charge());
+    }
+
+    /// [`Self::identify_bond_types`] for a molecule of total charge `total`,
+    /// as for an ion read from coordinates, which carry no charge.
+    pub fn identify_bond_types_with_charge(&mut self, total: i32) {
+        use crate::molecule::lewis::{
+            ChargeSpec, LewisOptions, assign_lewis_structure_from_geometry,
+        };
+        let bonds: Vec<(usize, usize)> = self
+            .atom_bonds
+            .iter()
+            .enumerate()
+            .flat_map(|(a, bonds)| {
+                bonds
+                    .iter()
+                    .filter(move |bond| a < bond.target())
+                    .map(move |bond| (a, bond.target()))
+            })
+            .collect();
+        let positions: Vec<[f64; 3]> = self.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let Ok((structure, kept)) = assign_lewis_structure_from_geometry(
+            &self.atomic_numbers,
+            &positions,
+            &bonds,
             &ChargeSpec::Total(total),
             None,
             &LewisOptions::default(),
         ) else {
             return;
         };
+        if kept.len() != bonds.len() {
+            let kept: rustc_hash::FxHashSet<(usize, usize)> = kept.into_iter().collect();
+            for (a, atom_bonds) in self.atom_bonds.iter_mut().enumerate() {
+                atom_bonds.retain(|bond| {
+                    let pair = if a < bond.target() {
+                        (a, bond.target())
+                    } else {
+                        (bond.target(), a)
+                    };
+                    kept.contains(&pair)
+                });
+            }
+        }
         for (a, bonds) in self.atom_bonds.iter_mut().enumerate() {
             for bond in bonds.iter_mut() {
                 if let Some(found) = structure.atom_bonds()[a]
@@ -875,7 +907,7 @@ fn bonds_within(positions: &[Vector3D], radii: &[Option<f64>], tolerance: f64) -
                 let Some(other) = radii[neighbor] else {
                     return;
                 };
-                let cutoff_squared = ((own + other) * tolerance).powi(2);
+                let cutoff_squared = ((own + other) * tolerance).powi_portable(2);
                 if !(distance_squared < cutoff_squared) {
                     return;
                 }

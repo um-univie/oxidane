@@ -82,6 +82,27 @@ impl ForceField {
     /// [`UntypedAtom`] if any atom is outside MMFF94's typing rules, since
     /// every parameter in the field is keyed on those types.
     pub fn new<M: MoleculeCore + ?Sized>(molecule: &M) -> Result<Self, UntypedAtom> {
+        Self::with_interfragment(molecule, false)
+    }
+
+    /// Builds the field for `molecule`, with van der Waals and electrostatic
+    /// terms between atoms of different fragments when `interfragment` is
+    /// set.
+    ///
+    /// MMFF94 itself puts no limit on the pairs: its validation suite scores
+    /// an ion with its waters as one system, and only with these terms does
+    /// this field reproduce the suite's energies for its 16 multi-fragment
+    /// structures. [`Self::new`] leaves them out, as RDKit's builder does by
+    /// default, because the embedder places fragments independently and
+    /// forces between them would only pull its relaxation off course.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub fn with_interfragment<M: MoleculeCore + ?Sized>(
+        molecule: &M,
+        interfragment: bool,
+    ) -> Result<Self, UntypedAtom> {
         let (perception, types) = typing::typed(molecule)?;
         let charges = charges::charges_from_types(&perception, &types);
         let distances = topological_distances(molecule);
@@ -99,7 +120,7 @@ impl ForceField {
         field.collect_angles(&perception, &types, count);
         field.collect_out_of_planes(&perception, &types, count);
         field.collect_torsions(&perception, &types, count);
-        field.collect_nonbonded(&types, &charges, &distances, count);
+        field.collect_nonbonded(&types, &charges, &distances, count, interfragment);
 
         Ok(field)
     }
@@ -306,20 +327,22 @@ impl ForceField {
     }
 
     /// Van der Waals and electrostatics, over every pair far enough apart
-    /// through the bonds. Atoms in different fragments do not interact,
-    /// which is the convention RDKit's builder defaults to.
+    /// through the bonds. Atoms in different fragments interact only with
+    /// `interfragment`; see [`Self::with_interfragment`].
     fn collect_nonbonded(
         &mut self,
         types: &[u8],
         charges: &[f64],
         distances: &DistanceMatrix,
         count: usize,
+        interfragment: bool,
     ) {
         for i in 0..count {
             for j in (i + 1)..count {
                 let separation = distances.get(i, j);
-                if separation < NONBONDED_MIN_SEPARATION
-                    || separation == DistanceMatrix::UNREACHABLE
+                let other_fragment = separation == DistanceMatrix::UNREACHABLE;
+                if (other_fragment && !interfragment)
+                    || (!other_fragment && separation < NONBONDED_MIN_SEPARATION)
                 {
                     continue;
                 }

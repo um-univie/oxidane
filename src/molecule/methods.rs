@@ -149,10 +149,14 @@ impl MolecularGraph {
 }
 
 impl Molecule3D {
-    /// MMFF94 for this molecule, or UFF where MMFF94 cannot type an atom:
-    /// [`Field::best_for`].
+    /// MMFF94 for this molecule, or UFF where MMFF94 cannot type an atom,
+    /// with every pair of atoms interacting, also across fragments, as
+    /// MMFF94 defines the energy of a system: [`Field::best_for_with`]. An
+    /// ion pair or a solute with its waters gets the energy the MMFF94
+    /// validation suite gives it; the embedder's relaxation, which places
+    /// fragments independently, uses [`Field::best_for`] without these terms.
     pub fn force_field(&self) -> Result<Field, UntypedAtom> {
-        Field::best_for(self)
+        Field::best_for_with(self, true)
     }
 
     /// The force-field energy in kcal/mol at the current coordinates, under

@@ -780,6 +780,7 @@ dependencies = [
  "candle-nn",
  "canonaut",
  "chemistry_consts",
+ "libm",
  "memchr",
  "memmap2",
  "pulp",

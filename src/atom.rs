@@ -1,3 +1,4 @@
+use crate::portable_math::PortableMath;
 use crate::molecule::bond::Bonds;
 use crate::{
     molecule::bond::{BondOrder, BondTarget},
@@ -348,7 +349,7 @@ impl Atom {
         force_constant: f64,
         equilibrium_distance: f64,
     ) -> f64 {
-        0.5 * force_constant * (self.distance(other) - equilibrium_distance).powi(2)
+        0.5 * force_constant * (self.distance(other) - equilibrium_distance).powi_portable(2)
     }
 
     pub fn standard_atomic_weight(&self) -> Option<f64> {

@@ -138,6 +138,7 @@ version = "0.5.2"
 dependencies = [
  "canonaut",
  "chemistry_consts",
+ "libm",
  "pulp",
  "rayon",
  "rustc-hash",

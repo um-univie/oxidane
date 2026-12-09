@@ -37,6 +37,7 @@
 //! assert_eq!(usr_score(&descriptor, &descriptor), 1.0);
 //! ```
 
+use crate::portable_math::PortableMath;
 use crate::io::{MoleculeMatchContext, parse_cxsmarts};
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::molecular_graph::MolecularGraph;
@@ -199,7 +200,7 @@ fn moments(values: &[f64]) -> [f64; 3] {
     let skewness = if deviation == 0.0 {
         0.0
     } else {
-        (third / (deviation * deviation * deviation)).cbrt()
+        (third / (deviation * deviation * deviation)).cbrt_portable()
     };
     [mean, deviation, skewness]
 }
@@ -349,9 +350,9 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
     // Asphericity is a property of the spread rather than of the moments: zero
     // when the three are equal, one when two of them vanish.
     let asphericity = if trace > 0.0 {
-        ((spreads[0] - spreads[1]).powi(2)
-            + (spreads[0] - spreads[2]).powi(2)
-            + (spreads[1] - spreads[2]).powi(2))
+        ((spreads[0] - spreads[1]).powi_portable(2)
+            + (spreads[0] - spreads[2]).powi_portable(2)
+            + (spreads[1] - spreads[2]).powi_portable(2))
             / (2.0 * trace * trace)
     } else {
         0.0
@@ -484,9 +485,9 @@ fn symmetric_eigenvalues(matrix: [[f64; 3]; 3]) -> [f64; 3] {
     let determinant = determinant3(&shifted) / (scale * scale * scale);
     // Clamped because rounding can push it a hair outside the range where the
     // arc cosine is defined, and a degenerate matrix sits exactly on the edge.
-    let angle = (determinant / 2.0).clamp(-1.0, 1.0).acos() / 3.0;
-    let first = mean + 2.0 * scale * angle.cos();
-    let third = mean + 2.0 * scale * (angle - 2.0 * std::f64::consts::PI / 3.0).cos();
+    let angle = (determinant / 2.0).clamp(-1.0, 1.0).acos_portable() / 3.0;
+    let first = mean + 2.0 * scale * angle.cos_portable();
+    let third = mean + 2.0 * scale * (angle - 2.0 * std::f64::consts::PI / 3.0).cos_portable();
     let second = trace - first - third;
     [first, second, third]
 }

@@ -149,6 +149,21 @@ impl Molecule3D {
             .lines()
             .collect::<Result<_, _>>()
             .map_err(|_| XYZParserError::IOError)?;
+        Self::xyz_frames_from_lines(&lines)
+    }
+
+    /// [`Molecule3D::from_xyz_frames`] for XYZ text already in memory, as a
+    /// browser or a network response hands it over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Molecule3D::from_xyz_frames`], without the I/O error.
+    pub fn from_xyz_frames_str(text: &str) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        Self::xyz_frames_from_lines(&lines)
+    }
+
+    fn xyz_frames_from_lines(lines: &[String]) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
 
         let mut molecules = Vec::new();
         let mut at = 0;

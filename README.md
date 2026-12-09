@@ -12,6 +12,7 @@
 [![PyPI](https://img.shields.io/pypi/v/oxidane.svg)](https://pypi.org/project/oxidane/)
 [![Python versions](https://img.shields.io/pypi/pyversions/oxidane.svg)](https://pypi.org/project/oxidane/)
 [![npm](https://img.shields.io/npm/v/oxidane.svg)](https://www.npmjs.com/package/oxidane)
+[![Try it in the browser](https://img.shields.io/badge/try_it-in_the_browser-2f6f9f)](https://um-univie.github.io/oxidane/)
 [![Tests](https://github.com/um-univie/oxidane/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/um-univie/oxidane/actions/workflows/release.yml)
 [![crates.io downloads](https://img.shields.io/crates/d/oxidane.svg?label=crates.io%20downloads)](https://crates.io/crates/oxidane)
 [![PyPI downloads](https://img.shields.io/pypi/dm/oxidane.svg?label=PyPI%20downloads)](https://pypi.org/project/oxidane/)

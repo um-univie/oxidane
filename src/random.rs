@@ -37,7 +37,9 @@ impl Rng {
             z ^ (z >> 31)
         };
         // SplitMix64 never yields four zeros in a row, so the state is valid.
-        Self { state: [next(), next(), next(), next()] }
+        Self {
+            state: [next(), next(), next(), next()],
+        }
     }
 
     /// A generator seeded differently on every call, from the per-process
@@ -102,7 +104,9 @@ mod tests {
     #[test]
     fn matches_the_reference_xoshiro256plusplus_sequence() {
         // State 1, 2, 3, 4 gives these outputs in the reference C code.
-        let mut rng = Rng { state: [1, 2, 3, 4] };
+        let mut rng = Rng {
+            state: [1, 2, 3, 4],
+        };
         let expected = [41943041, 58720359, 3588806011781223, 3591011842654386];
         for value in expected {
             assert_eq!(rng.next_u64(), value);
@@ -133,6 +137,9 @@ mod tests {
 
     #[test]
     fn entropy_seeds_differ() {
-        assert_ne!(Rng::from_entropy().next_u64(), Rng::from_entropy().next_u64());
+        assert_ne!(
+            Rng::from_entropy().next_u64(),
+            Rng::from_entropy().next_u64()
+        );
     }
 }

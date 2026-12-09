@@ -61,10 +61,7 @@ use crate::io::{
 use crate::molecule::aromaticity::MoleculeAromaticity;
 use crate::molecule::base::{MoleculeCore, charge_valency_shift, saturating_valency};
 use crate::molecule::bond::BondOrder;
-use crate::molecule::chirality::{
-    ChiralClass, index_sorted_neighbors,
-    tetrahedral_tag_for_order,
-};
+use crate::molecule::chirality::{ChiralClass, index_sorted_neighbors, tetrahedral_tag_for_order};
 use crate::molecule::molecular_graph::MolecularGraph;
 
 /// Helper returning standard chemical element symbol from atomic number.

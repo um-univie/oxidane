@@ -23,14 +23,14 @@ const DOUBLE_BOND_RADIUS_SCALE: f64 = 0.87;
 const TRIPLE_BOND_RADIUS_SCALE: f64 = 0.78;
 const QUADRUPLE_BOND_RADIUS_SCALE: f64 = 0.70;
 
-use crate::portable_math::PortableMath;
 use super::EmbedError;
+use super::matrix::SquareMatrix;
 use crate::bitset::BitSet;
 use crate::molecule::forcefield::lanes::{self, LANES, Lanes};
 use crate::molecule::minimize::Coordinate;
 use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
+use crate::portable_math::PortableMath;
 use chemistry_consts::ElementProperties;
-use super::matrix::SquareMatrix;
 use rustc_hash::FxHashSet;
 
 /// A generous finite placeholder for pairs not otherwise constrained, before
@@ -122,9 +122,7 @@ fn bond_order_factor(order: BondOrder) -> f64 {
         | BondOrder::Up
         | BondOrder::Down
         | BondOrder::Coordinate
-        | BondOrder::CoordinateIn => {
-            SINGLE_BOND_RADIUS_SCALE
-        }
+        | BondOrder::CoordinateIn => SINGLE_BOND_RADIUS_SCALE,
         BondOrder::Aromatic => AROMATIC_BOND_RADIUS_SCALE,
         BondOrder::Double => DOUBLE_BOND_RADIUS_SCALE,
         BondOrder::Triple => TRIPLE_BOND_RADIUS_SCALE,
@@ -1448,7 +1446,11 @@ const RING_CHORD_TOLERANCE: f64 = 0.05;
 /// wrong in one. Handing the 1-3 chords to the angle pass and keeping only
 /// step 3 and beyond is a wash as well (27 violated against 30, at 0.29 A
 /// of slack against 0.25).
-fn regular_chord_bounds(ring: &[usize], bounds: &SquareMatrix<f64>, size: usize) -> Option<(f64, f64)> {
+fn regular_chord_bounds(
+    ring: &[usize],
+    bounds: &SquareMatrix<f64>,
+    size: usize,
+) -> Option<(f64, f64)> {
     let (mut side_min, mut side_max) = (f64::MAX, 0.0_f64);
     for step in 0..size {
         let (a, b) = (ring[step], ring[(step + 1) % size]);

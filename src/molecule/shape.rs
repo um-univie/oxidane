@@ -37,10 +37,10 @@
 //! assert_eq!(usr_score(&descriptor, &descriptor), 1.0);
 //! ```
 
-use crate::portable_math::PortableMath;
 use crate::io::{MoleculeMatchContext, parse_cxsmarts};
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::molecular_graph::MolecularGraph;
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 use std::sync::LazyLock;
 
@@ -133,11 +133,7 @@ fn extreme(positions: &[Vector3D], point: &Vector3D, nearest: bool) -> usize {
 }
 
 fn separation(first: &Vector3D, second: &Vector3D) -> f64 {
-    let (x, y, z) = (
-        first.x - second.x,
-        first.y - second.y,
-        first.z - second.z,
-    );
+    let (x, y, z) = (first.x - second.x, first.y - second.y, first.z - second.z);
     (x * x + y * y + z * z).sqrt()
 }
 
@@ -320,9 +316,7 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
 ) -> ShapeDescriptors {
     let count = molecule.len().min(positions.len());
     let masses: Vec<f64> = (0..count)
-        .map(|atom| {
-            crate::atom::atomic_weight(molecule.get_atomic_number(atom)).unwrap_or(0.0)
-        })
+        .map(|atom| crate::atom::atomic_weight(molecule.get_atomic_number(atom)).unwrap_or(0.0))
         .collect();
     let positions = &positions[..count];
 
@@ -335,11 +329,7 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
     let trace = spreads[0] + spreads[1] + spreads[2];
     // Smallest moment against largest spread: an atom far out along one axis
     // contributes nothing to the moment about that axis.
-    let [first, second, third] = [
-        trace - spreads[2],
-        trace - spreads[1],
-        trace - spreads[0],
-    ];
+    let [first, second, third] = [trace - spreads[2], trace - spreads[1], trace - spreads[0]];
 
     let total_mass: f64 = masses.iter().sum();
     let radius_of_gyration = if total_mass > 0.0 {
@@ -398,11 +388,7 @@ pub fn shape_descriptors<M: MoleculeCore + ?Sized>(
 pub fn principal_moments(positions: &[Vector3D], weights: &[f64]) -> [f64; 3] {
     let spreads = symmetric_eigenvalues_sorted(&gyration_tensor(positions, weights));
     let trace = spreads[0] + spreads[1] + spreads[2];
-    [
-        trace - spreads[2],
-        trace - spreads[1],
-        trace - spreads[0],
-    ]
+    [trace - spreads[2], trace - spreads[1], trace - spreads[0]]
 }
 
 /// The weighted spread of the positions about their weighted centre: the
@@ -420,10 +406,10 @@ fn gyration_tensor(positions: &[Vector3D], weights: &[f64]) -> [[f64; 3]; 3] {
     let mut centre = Vector3D::default();
     for (position, weight) in positions[..count].iter().zip(weights.iter()) {
         centre += Vector3D {
-                x: position.x * weight,
-                y: position.y * weight,
-                z: position.z * weight,
-            };
+            x: position.x * weight,
+            y: position.y * weight,
+            z: position.z * weight,
+        };
     }
     let centre = Vector3D {
         x: centre.x / total,

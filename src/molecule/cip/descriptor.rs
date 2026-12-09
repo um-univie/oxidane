@@ -91,7 +91,11 @@ impl PairList {
     }
 
     pub(super) fn ref_descriptor(&self) -> Descriptor {
-        self.descriptors.first().copied().unwrap_or(Descriptor::None).pair_ref()
+        self.descriptors
+            .first()
+            .copied()
+            .unwrap_or(Descriptor::None)
+            .pair_ref()
     }
 
     /// Appends a descriptor, reduced to the `R`/`S` axis. Descriptors that do

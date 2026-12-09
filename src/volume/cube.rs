@@ -321,8 +321,8 @@ impl Cube {
 
 #[cfg(test)]
 mod tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
 
     fn sample() -> (Vec<CubeAtom>, Grid) {
         let atoms = vec![

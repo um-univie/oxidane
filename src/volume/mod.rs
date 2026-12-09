@@ -403,8 +403,8 @@ mod tests {
 
 #[cfg(test)]
 mod molecule_tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
     use crate::prelude::*;
     use std::collections::HashMap;
 
@@ -426,8 +426,10 @@ mod molecule_tests {
                 let (a, b) = (t[e], t[(e + 1) % 3]);
                 *directed.entry((a, b)).or_default() += 1;
                 let (p, q) = (mesh.positions[a as usize], mesh.positions[b as usize]);
-                let d =
-                    ((p[0] - q[0]).powi_portable(2) + (p[1] - q[1]).powi_portable(2) + (p[2] - q[2]).powi_portable(2)).sqrt();
+                let d = ((p[0] - q[0]).powi_portable(2)
+                    + (p[1] - q[1]).powi_portable(2)
+                    + (p[2] - q[2]).powi_portable(2))
+                .sqrt();
                 worst = worst.max(d);
             }
         }

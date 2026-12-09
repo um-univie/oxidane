@@ -14,7 +14,6 @@
 /// Bond length in Å below which angle terms have no defined direction.
 const MIN_ANGLE_BOND_LENGTH: f64 = 1e-8;
 
-use crate::portable_math::PortableMath;
 use super::bounds::{Geometry, angle_bounds_for_triple};
 use super::torsion_preferences::TORSION_PREFERENCES;
 use crate::bitset::BitSet;
@@ -24,6 +23,7 @@ use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::utils::order_tuple;
 use crate::molecule::{base::MoleculeCore, bond::BondOrder, chirality::ChiralClass};
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 use chemistry_consts::ElementProperties;
 use rustc_hash::{FxHashMap, FxHashSet};

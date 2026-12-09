@@ -47,72 +47,313 @@ const CASES: &[Case] = &[
     ("alanine_L", "N[C@@H](C)C(=O)O", &[(1, CipConfig::S)]),
     ("alanine_D", "N[C@H](C)C(=O)O", &[(1, CipConfig::R)]),
     ("serine", "N[C@@H](CO)C(=O)O", &[(1, CipConfig::S)]),
-    ("serine_phosphate", "N[C@@H](COP(=O)(O)O)C(=O)O", &[(1, CipConfig::S)]),
+    (
+        "serine_phosphate",
+        "N[C@@H](COP(=O)(O)O)C(=O)O",
+        &[(1, CipConfig::S)],
+    ),
     ("cysteine", "N[C@@H](CS)C(=O)O", &[(1, CipConfig::R)]),
-    ("threonine", "C[C@@H](O)[C@H](N)C(=O)O", &[(1, CipConfig::R), (3, CipConfig::S)]),
+    (
+        "threonine",
+        "C[C@@H](O)[C@H](N)C(=O)O",
+        &[(1, CipConfig::R), (3, CipConfig::S)],
+    ),
     ("valine", "CC(C)[C@@H](N)C(=O)O", &[(3, CipConfig::R)]),
     ("leucine", "CC(C)C[C@@H](N)C(=O)O", &[(4, CipConfig::R)]),
-    ("isoleucine", "CC[C@H](C)[C@@H](N)C(=O)O", &[(2, CipConfig::S), (4, CipConfig::R)]),
+    (
+        "isoleucine",
+        "CC[C@H](C)[C@@H](N)C(=O)O",
+        &[(2, CipConfig::S), (4, CipConfig::R)],
+    ),
     ("methionine", "CSCC[C@@H](N)C(=O)O", &[(4, CipConfig::R)]),
-    ("phenylalanine", "N[C@@H](Cc1ccccc1)C(=O)O", &[(1, CipConfig::S)]),
-    ("tyrosine", "N[C@@H](Cc1ccc(O)cc1)C(=O)O", &[(1, CipConfig::S)]),
-    ("tryptophan", "N[C@@H](Cc1c[nH]c2ccccc12)C(=O)O", &[(1, CipConfig::S)]),
+    (
+        "phenylalanine",
+        "N[C@@H](Cc1ccccc1)C(=O)O",
+        &[(1, CipConfig::S)],
+    ),
+    (
+        "tyrosine",
+        "N[C@@H](Cc1ccc(O)cc1)C(=O)O",
+        &[(1, CipConfig::S)],
+    ),
+    (
+        "tryptophan",
+        "N[C@@H](Cc1c[nH]c2ccccc12)C(=O)O",
+        &[(1, CipConfig::S)],
+    ),
     ("proline", "OC(=O)[C@@H]1CCCN1", &[(3, CipConfig::S)]),
     ("aspartate", "N[C@@H](CC(=O)O)C(=O)O", &[(1, CipConfig::S)]),
     ("glutamate", "N[C@@H](CCC(=O)O)C(=O)O", &[(1, CipConfig::S)]),
     ("lysine", "NCCCC[C@@H](N)C(=O)O", &[(5, CipConfig::R)]),
-    ("arginine", "NC(=N)NCCC[C@@H](N)C(=O)O", &[(7, CipConfig::R)]),
-    ("histidine", "N[C@@H](Cc1c[nH]cn1)C(=O)O", &[(1, CipConfig::S)]),
+    (
+        "arginine",
+        "NC(=N)NCCC[C@@H](N)C(=O)O",
+        &[(7, CipConfig::R)],
+    ),
+    (
+        "histidine",
+        "N[C@@H](Cc1c[nH]cn1)C(=O)O",
+        &[(1, CipConfig::S)],
+    ),
     ("glyceraldehyde_R", "OC[C@@H](O)C=O", &[(2, CipConfig::R)]),
     ("glyceraldehyde_S", "OC[C@H](O)C=O", &[(2, CipConfig::S)]),
-    ("glycerol_1_phosphate", "OC[C@H](O)COP(=O)(O)O", &[(2, CipConfig::S)]),
+    (
+        "glycerol_1_phosphate",
+        "OC[C@H](O)COP(=O)(O)O",
+        &[(2, CipConfig::S)],
+    ),
     ("lactate", "C[C@H](O)C(=O)O", &[(1, CipConfig::S)]),
     ("malate", "OC(=O)C[C@H](O)C(=O)O", &[(4, CipConfig::S)]),
-    ("tartrate", "O[C@H](C(=O)O)[C@@H](O)C(=O)O", &[(1, CipConfig::S), (5, CipConfig::R)]),
-    ("glucose", "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O", &[(2, CipConfig::R), (6, CipConfig::R), (8, CipConfig::S), (10, CipConfig::S)]),
-    ("galactose", "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@H]1O", &[(2, CipConfig::R), (6, CipConfig::R), (8, CipConfig::S), (10, CipConfig::R)]),
-    ("mannose", "OC[C@H]1OC(O)[C@@H](O)[C@@H](O)[C@@H]1O", &[(2, CipConfig::R), (6, CipConfig::S), (8, CipConfig::S), (10, CipConfig::S)]),
-    ("ribose", "OC[C@H]1OC(O)[C@H](O)[C@H]1O", &[(2, CipConfig::R), (6, CipConfig::R), (8, CipConfig::R)]),
+    (
+        "tartrate",
+        "O[C@H](C(=O)O)[C@@H](O)C(=O)O",
+        &[(1, CipConfig::S), (5, CipConfig::R)],
+    ),
+    (
+        "glucose",
+        "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",
+        &[
+            (2, CipConfig::R),
+            (6, CipConfig::R),
+            (8, CipConfig::S),
+            (10, CipConfig::S),
+        ],
+    ),
+    (
+        "galactose",
+        "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@H]1O",
+        &[
+            (2, CipConfig::R),
+            (6, CipConfig::R),
+            (8, CipConfig::S),
+            (10, CipConfig::R),
+        ],
+    ),
+    (
+        "mannose",
+        "OC[C@H]1OC(O)[C@@H](O)[C@@H](O)[C@@H]1O",
+        &[
+            (2, CipConfig::R),
+            (6, CipConfig::S),
+            (8, CipConfig::S),
+            (10, CipConfig::S),
+        ],
+    ),
+    (
+        "ribose",
+        "OC[C@H]1OC(O)[C@H](O)[C@H]1O",
+        &[(2, CipConfig::R), (6, CipConfig::R), (8, CipConfig::R)],
+    ),
     ("chlorofluoro", "F[C@H](Cl)Br", &[(1, CipConfig::R)]),
     ("chlorofluoro2", "F[C@@H](Cl)I", &[(1, CipConfig::S)]),
     ("bromochloro_C", "[C@H](F)(Cl)Br", &[(0, CipConfig::S)]),
     ("isotope_center", "[13CH3][C@H](C)O", &[(1, CipConfig::S)]),
-    ("adenosine", "Nc1ncnc2c1ncn2[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O", &[(10, CipConfig::R), (12, CipConfig::R), (15, CipConfig::S), (17, CipConfig::R)]),
-    ("amp", "Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(=O)(O)O)[C@@H](O)[C@H]1O", &[(10, CipConfig::R), (12, CipConfig::R), (19, CipConfig::S), (21, CipConfig::R)]),
-    ("cholesterol", "CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C", &[(6, CipConfig::R), (8, CipConfig::R), (11, CipConfig::S), (12, CipConfig::S), (17, CipConfig::S), (21, CipConfig::R), (23, CipConfig::S), (26, CipConfig::R)]),
-    ("testosterone", "C[C@]12CC[C@H]3[C@@H](CC[C@@H]4CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O", &[(1, CipConfig::S), (4, CipConfig::S), (5, CipConfig::R), (8, CipConfig::R), (14, CipConfig::S), (16, CipConfig::S), (19, CipConfig::S)]),
-    ("camphor", "CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2", &[(3, CipConfig::R), (6, CipConfig::R)]),
-    ("menthol", "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O", &[(3, CipConfig::S), (6, CipConfig::R), (9, CipConfig::R)]),
+    (
+        "adenosine",
+        "Nc1ncnc2c1ncn2[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O",
+        &[
+            (10, CipConfig::R),
+            (12, CipConfig::R),
+            (15, CipConfig::S),
+            (17, CipConfig::R),
+        ],
+    ),
+    (
+        "amp",
+        "Nc1ncnc2c1ncn2[C@@H]1O[C@H](COP(=O)(O)O)[C@@H](O)[C@H]1O",
+        &[
+            (10, CipConfig::R),
+            (12, CipConfig::R),
+            (19, CipConfig::S),
+            (21, CipConfig::R),
+        ],
+    ),
+    (
+        "cholesterol",
+        "CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C",
+        &[
+            (6, CipConfig::R),
+            (8, CipConfig::R),
+            (11, CipConfig::S),
+            (12, CipConfig::S),
+            (17, CipConfig::S),
+            (21, CipConfig::R),
+            (23, CipConfig::S),
+            (26, CipConfig::R),
+        ],
+    ),
+    (
+        "testosterone",
+        "C[C@]12CC[C@H]3[C@@H](CC[C@@H]4CC(=O)CC[C@]34C)[C@@H]1CC[C@@H]2O",
+        &[
+            (1, CipConfig::S),
+            (4, CipConfig::S),
+            (5, CipConfig::R),
+            (8, CipConfig::R),
+            (14, CipConfig::S),
+            (16, CipConfig::S),
+            (19, CipConfig::S),
+        ],
+    ),
+    (
+        "camphor",
+        "CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2",
+        &[(3, CipConfig::R), (6, CipConfig::R)],
+    ),
+    (
+        "menthol",
+        "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O",
+        &[(3, CipConfig::S), (6, CipConfig::R), (9, CipConfig::R)],
+    ),
     ("nicotine", "CN1CCC[C@H]1c1cccnc1", &[(5, CipConfig::S)]),
     ("thalidomide", "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1", &[]),
-    ("ibuprofen_S", "C[C@H](C(=O)O)c1ccc(CC(C)C)cc1", &[(1, CipConfig::S)]),
-    ("naproxen_S", "C[C@H](C(=O)O)c1ccc2cc(OC)ccc2c1", &[(1, CipConfig::S)]),
+    (
+        "ibuprofen_S",
+        "C[C@H](C(=O)O)c1ccc(CC(C)C)cc1",
+        &[(1, CipConfig::S)],
+    ),
+    (
+        "naproxen_S",
+        "C[C@H](C(=O)O)c1ccc2cc(OC)ccc2c1",
+        &[(1, CipConfig::S)],
+    ),
     ("deep_S_branch", "C[C@H](CCS)CCO", &[(1, CipConfig::S)]),
-    ("deep_P_branch", "C[C@H](CCOP(=O)(O)O)CCO", &[(1, CipConfig::S)]),
+    (
+        "deep_P_branch",
+        "C[C@H](CCOP(=O)(O)O)CCO",
+        &[(1, CipConfig::S)],
+    ),
     ("deep_Br_branch", "C[C@H](CCCBr)CCO", &[(1, CipConfig::R)]),
-
     // RDKit's own CIP regression suite (`Code/GraphMol/CIPLabeler/catch_tests.cpp`),
     // which is where the pseudo-asymmetric centres, the bridged cages and the
     // ring-closure duplicates live.
     ("rdkit_suite_00", "F[C@@H](Cl)Br", &[(1, CipConfig::S)]),
-    ("rdkit_suite_01", "C[P@@](c1ccccc1)C1CCCC1", &[(1, CipConfig::R)]),
-    ("rdkit_suite_02", "C[As@](c1ccccc1)C1CCCC1", &[(1, CipConfig::S)]),
-    ("rdkit_suite_03", "C[C@H](Cl)CC[C@@H](C)Cl", &[(1, CipConfig::S), (5, CipConfig::R)]),
-    ("rdkit_suite_04", r"C/C=C\[C@H](/C=C/O)[C@@H](C)[C@@H](/C=C\C)/C=C/O", &[(1, CipConfig::Z), (2, CipConfig::Z), (3, CipConfig::S), (4, CipConfig::E), (5, CipConfig::E), (7, CipConfig::PseudoR), (9, CipConfig::R), (10, CipConfig::Z), (11, CipConfig::Z), (13, CipConfig::E), (14, CipConfig::E)]),
-    ("rdkit_suite_05", r"C/C=C\[C@H](/C=C/C)[C@@H](C)[C@@H](/C=C\C)/C=C/C", &[(1, CipConfig::Z), (2, CipConfig::Z), (3, CipConfig::S), (4, CipConfig::E), (5, CipConfig::E), (7, CipConfig::PseudoR), (9, CipConfig::R), (10, CipConfig::Z), (11, CipConfig::Z), (13, CipConfig::E), (14, CipConfig::E)]),
-    ("rdkit_suite_06", "CC[C@H](C)CCCCC[C@H]1CC[C@@H](C)CC1", &[(2, CipConfig::S), (9, CipConfig::PseudoS), (12, CipConfig::S)]),
-    ("rdkit_suite_07", "O=C(O)[C@H]1CC[C@H](O[C@@H](F)Cl)CC1", &[(3, CipConfig::S), (6, CipConfig::PseudoR), (8, CipConfig::S)]),
-    ("rdkit_suite_08", "O=C(O)[C@H]1CC[C@H](OC(Cl)Cl)CC1", &[(3, CipConfig::PseudoR), (6, CipConfig::PseudoR)]),
+    (
+        "rdkit_suite_01",
+        "C[P@@](c1ccccc1)C1CCCC1",
+        &[(1, CipConfig::R)],
+    ),
+    (
+        "rdkit_suite_02",
+        "C[As@](c1ccccc1)C1CCCC1",
+        &[(1, CipConfig::S)],
+    ),
+    (
+        "rdkit_suite_03",
+        "C[C@H](Cl)CC[C@@H](C)Cl",
+        &[(1, CipConfig::S), (5, CipConfig::R)],
+    ),
+    (
+        "rdkit_suite_04",
+        r"C/C=C\[C@H](/C=C/O)[C@@H](C)[C@@H](/C=C\C)/C=C/O",
+        &[
+            (1, CipConfig::Z),
+            (2, CipConfig::Z),
+            (3, CipConfig::S),
+            (4, CipConfig::E),
+            (5, CipConfig::E),
+            (7, CipConfig::PseudoR),
+            (9, CipConfig::R),
+            (10, CipConfig::Z),
+            (11, CipConfig::Z),
+            (13, CipConfig::E),
+            (14, CipConfig::E),
+        ],
+    ),
+    (
+        "rdkit_suite_05",
+        r"C/C=C\[C@H](/C=C/C)[C@@H](C)[C@@H](/C=C\C)/C=C/C",
+        &[
+            (1, CipConfig::Z),
+            (2, CipConfig::Z),
+            (3, CipConfig::S),
+            (4, CipConfig::E),
+            (5, CipConfig::E),
+            (7, CipConfig::PseudoR),
+            (9, CipConfig::R),
+            (10, CipConfig::Z),
+            (11, CipConfig::Z),
+            (13, CipConfig::E),
+            (14, CipConfig::E),
+        ],
+    ),
+    (
+        "rdkit_suite_06",
+        "CC[C@H](C)CCCCC[C@H]1CC[C@@H](C)CC1",
+        &[
+            (2, CipConfig::S),
+            (9, CipConfig::PseudoS),
+            (12, CipConfig::S),
+        ],
+    ),
+    (
+        "rdkit_suite_07",
+        "O=C(O)[C@H]1CC[C@H](O[C@@H](F)Cl)CC1",
+        &[
+            (3, CipConfig::S),
+            (6, CipConfig::PseudoR),
+            (8, CipConfig::S),
+        ],
+    ),
+    (
+        "rdkit_suite_08",
+        "O=C(O)[C@H]1CC[C@H](OC(Cl)Cl)CC1",
+        &[(3, CipConfig::PseudoR), (6, CipConfig::PseudoR)],
+    ),
     ("rdkit_suite_09", "*[C@](F)(Cl)Br", &[(1, CipConfig::S)]),
     ("rdkit_suite_10", "*C(*)(Cl)Br", &[]),
-    ("rdkit_suite_11", "*[C@]12CCCC[C@H]1CCCC2", &[(1, CipConfig::PseudoS), (6, CipConfig::PseudoS)]),
-    ("rdkit_suite_12", "*C1C[C@H](CCC)[C@@H](C)[C@H](C)C1", &[(3, CipConfig::R), (7, CipConfig::S), (9, CipConfig::R)]),
-    ("rdkit_suite_13", r"C1CC[C@H]2C/C(=C3\C[C@H]4CCCC[C@H]4C3)C[C@H]2C1", &[(3, CipConfig::S), (5, CipConfig::E), (6, CipConfig::E), (8, CipConfig::R), (13, CipConfig::S), (16, CipConfig::R)]),
-    ("rdkit_suite_14", "Cc1c(-c2c(F)cc(C(N)=O)c3[nH]c4c(c23)CC[C@H](C(C)(C)O)C4)cccc1-n1c(=O)c2cccc(F)c2n(C)c1=O", &[(18, CipConfig::S)]),
-    ("rdkit_suite_15", "C=C(n1c(=O)cc[nH]c1=O)[C@@]([C@H](C)F)([C@H](C)Br)[C@@H](C)Cl", &[(10, CipConfig::S), (11, CipConfig::S), (14, CipConfig::S), (17, CipConfig::R)]),
-    ("rdkit_suite_16", "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@H](C)C1", &[(38, CipConfig::R)]),
-    ("rdkit_suite_17", "CCc1c(C#N)cc2ccccc2c1C(=O)N(C)C[C@H](CCN1CCC(c2ccccc2S(C)=O)CC1)c1ccc(Cl)c(Cl)c1", &[(19, CipConfig::R)]),
-    ("rdkit_suite_18", "Cc1ccc(Br)n1N1C(=O)[C@@H](C)[C@@H](C)C1=O", &[(10, CipConfig::S), (12, CipConfig::R)]),
+    (
+        "rdkit_suite_11",
+        "*[C@]12CCCC[C@H]1CCCC2",
+        &[(1, CipConfig::PseudoS), (6, CipConfig::PseudoS)],
+    ),
+    (
+        "rdkit_suite_12",
+        "*C1C[C@H](CCC)[C@@H](C)[C@H](C)C1",
+        &[(3, CipConfig::R), (7, CipConfig::S), (9, CipConfig::R)],
+    ),
+    (
+        "rdkit_suite_13",
+        r"C1CC[C@H]2C/C(=C3\C[C@H]4CCCC[C@H]4C3)C[C@H]2C1",
+        &[
+            (3, CipConfig::S),
+            (5, CipConfig::E),
+            (6, CipConfig::E),
+            (8, CipConfig::R),
+            (13, CipConfig::S),
+            (16, CipConfig::R),
+        ],
+    ),
+    (
+        "rdkit_suite_14",
+        "Cc1c(-c2c(F)cc(C(N)=O)c3[nH]c4c(c23)CC[C@H](C(C)(C)O)C4)cccc1-n1c(=O)c2cccc(F)c2n(C)c1=O",
+        &[(18, CipConfig::S)],
+    ),
+    (
+        "rdkit_suite_15",
+        "C=C(n1c(=O)cc[nH]c1=O)[C@@]([C@H](C)F)([C@H](C)Br)[C@@H](C)Cl",
+        &[
+            (10, CipConfig::S),
+            (11, CipConfig::S),
+            (14, CipConfig::S),
+            (17, CipConfig::R),
+        ],
+    ),
+    (
+        "rdkit_suite_16",
+        "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@H](C)C1",
+        &[(38, CipConfig::R)],
+    ),
+    (
+        "rdkit_suite_17",
+        "CCc1c(C#N)cc2ccccc2c1C(=O)N(C)C[C@H](CCN1CCC(c2ccccc2S(C)=O)CC1)c1ccc(Cl)c(Cl)c1",
+        &[(19, CipConfig::R)],
+    ),
+    (
+        "rdkit_suite_18",
+        "Cc1ccc(Br)n1N1C(=O)[C@@H](C)[C@@H](C)C1=O",
+        &[(10, CipConfig::S), (12, CipConfig::R)],
+    ),
 ];
 
 #[test]
@@ -134,7 +375,9 @@ fn cip_matches_rdkit() {
                 continue;
             };
             if got != want {
-                failures.push(format!("{name} ({smiles}) atom {index}: expected {want}, got {got}"));
+                failures.push(format!(
+                    "{name} ({smiles}) atom {index}: expected {want}, got {got}"
+                ));
             }
         }
 
@@ -146,7 +389,11 @@ fn cip_matches_rdkit() {
         }
     }
 
-    assert!(failures.is_empty(), "CIP disagrees with RDKit:\n  {}", failures.join("\n  "));
+    assert!(
+        failures.is_empty(),
+        "CIP disagrees with RDKit:\n  {}",
+        failures.join("\n  ")
+    );
 }
 
 /// The exact defect the sphere-by-sphere comparison fixed, kept as its own
@@ -173,11 +420,11 @@ fn phosphate_deep_in_a_branch_does_not_outrank_a_nearer_difference() {
 #[test]
 fn a_centre_with_two_identical_substituents_is_not_a_stereocentre() {
     for smiles in [
-        "C[C@H](C)O",      // isopropanol: two methyls
-        "C[C@@H](C)O",     // ... written the other way round
-        "C[C@H](CC)CC",    // 3-methylpentane: two ethyls
-        "OC[C@H](CO)N",    // serinol: two hydroxymethyls
-        "C[C@H](C)C(C)C",  // two isopropyls
+        "C[C@H](C)O",     // isopropanol: two methyls
+        "C[C@@H](C)O",    // ... written the other way round
+        "C[C@H](CC)CC",   // 3-methylpentane: two ethyls
+        "OC[C@H](CO)N",   // serinol: two hydroxymethyls
+        "C[C@H](C)C(C)C", // two isopropyls
     ] {
         let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
         let configs = mol.assign_cip_configs();
@@ -314,7 +561,10 @@ fn implicit_and_explicit_hydrogen_agree() {
         let a = MolecularGraph::from_smiles_single(implicit).unwrap();
         let b = MolecularGraph::from_smiles_single(explicit).unwrap();
         let (x, y) = (a.assign_cip_configs()[atom], b.assign_cip_configs()[atom]);
-        assert_eq!(x, y, "{implicit} gave {x} but {explicit} gave {y} for the same atom");
+        assert_eq!(
+            x, y,
+            "{implicit} gave {x} but {explicit} gave {y} for the same atom"
+        );
         assert_ne!(x, CipConfig::None, "{implicit}: expected a descriptor");
 
         // The same thing said structurally: one molecule, one canonical form.
@@ -339,7 +589,9 @@ fn three_coordinate_centres_with_a_lone_pair_are_labelled() {
         ("C[P@@](c1ccccc1)C1CCCC1", 1, CipConfig::R),
         ("C[As@](c1ccccc1)C1CCCC1", 1, CipConfig::S),
     ] {
-        let configs = MolecularGraph::from_smiles_single(smiles).unwrap().assign_cip_configs();
+        let configs = MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .assign_cip_configs();
         assert_eq!(configs[atom], want, "{smiles} atom {atom}");
     }
 }
@@ -375,7 +627,9 @@ fn a_wildcard_ranks_below_hydrogen() {
         ("*[C@]([H])(F)Cl", 1, CipConfig::S),
         ("*[C@@]([H])(F)Cl", 1, CipConfig::R),
     ] {
-        let configs = MolecularGraph::from_smiles_single(smiles).unwrap().assign_cip_configs();
+        let configs = MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .assign_cip_configs();
         assert_eq!(configs[atom], want, "{smiles} atom {atom}");
     }
 }
@@ -406,7 +660,9 @@ fn allenes_are_labelled() {
         ("CC=[C@]=CC", 2, CipConfig::R),
         ("CC=[C@@]=CC", 2, CipConfig::S),
     ] {
-        let configs = MolecularGraph::from_smiles_single(smiles).unwrap().assign_cip_configs();
+        let configs = MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .assign_cip_configs();
         assert_eq!(configs[centre], want, "{smiles} atom {centre}");
     }
 }
@@ -420,8 +676,12 @@ fn an_allene_reads_the_same_from_either_end() {
         ("NC(Br)=[C@]=C(O)C", "OC(C)=[C@@]=C(Br)N"),
         ("NC(Br)=[C@@]=C(O)C", "OC(C)=[C@]=C(Br)N"),
     ] {
-        let a = MolecularGraph::from_smiles_single(one).unwrap().assign_cip_configs();
-        let b = MolecularGraph::from_smiles_single(two).unwrap().assign_cip_configs();
+        let a = MolecularGraph::from_smiles_single(one)
+            .unwrap()
+            .assign_cip_configs();
+        let b = MolecularGraph::from_smiles_single(two)
+            .unwrap()
+            .assign_cip_configs();
         let first = a.iter().find(|c| **c != CipConfig::None).copied();
         let second = b.iter().find(|c| **c != CipConfig::None).copied();
         assert_eq!(first, second, "{one} vs {two}");
@@ -434,7 +694,9 @@ fn an_allene_reads_the_same_from_either_end() {
 #[test]
 fn an_allene_with_a_symmetric_end_has_no_descriptor() {
     for smiles in ["CC(C)=[C@]=C(O)C", "C=[C@]=C"] {
-        let configs = MolecularGraph::from_smiles_single(smiles).unwrap().assign_cip_configs();
+        let configs = MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .assign_cip_configs();
         assert!(
             configs.iter().all(|&c| c == CipConfig::None),
             "{smiles}: {configs:?}"
@@ -450,8 +712,12 @@ fn enantiomers_get_opposite_descriptors() {
         ("OC[C@@H](O)C=O", "OC[C@H](O)C=O"),
         ("F[C@H](Cl)Br", "F[C@@H](Cl)Br"),
     ] {
-        let a = MolecularGraph::from_smiles_single(left).unwrap().assign_cip_configs();
-        let b = MolecularGraph::from_smiles_single(right).unwrap().assign_cip_configs();
+        let a = MolecularGraph::from_smiles_single(left)
+            .unwrap()
+            .assign_cip_configs();
+        let b = MolecularGraph::from_smiles_single(right)
+            .unwrap()
+            .assign_cip_configs();
         for (i, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
             let opposite = matches!(
                 (x, y),
@@ -488,7 +754,8 @@ fn a_cage_of_mutually_visible_centres_finishes() {
 #[test]
 fn a_bridgehead_nitrogen_written_with_a_ring_closure_keeps_its_configuration() {
     use crate::molecule::cip::CipConfig;
-    let m = MolecularGraph::from_smiles_single("CC=1C=CC=2[N@@]3CC=4C=C(C=CC4[N@](CC2C1)C3)C").unwrap();
+    let m =
+        MolecularGraph::from_smiles_single("CC=1C=CC=2[N@@]3CC=4C=C(C=CC4[N@](CC2C1)C3)C").unwrap();
     let labels = m.assign_cip_configs();
     assert_eq!((labels[5], labels[13]), (CipConfig::S, CipConfig::S));
 }

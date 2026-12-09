@@ -1,7 +1,7 @@
 //! Projection of the graph's index-relative stereo tags into drawing geometry.
-use crate::portable_math::PortableMath;
 use super::*;
 use crate::molecule::chirality::ChiralClass;
+use crate::portable_math::PortableMath;
 use rustc_hash::FxHashSet;
 type Point = (f64, f64);
 
@@ -294,7 +294,12 @@ pub(super) fn wedges_avoiding<M: Molecule>(
         let ring_bond = |i: usize| ring_bonds.contains(&(center.min(i), center.max(i)));
         let avoided = |i: usize| avoid.get(i).copied().unwrap_or(false);
         candidates.sort_by_key(|&i| {
-            (tetrahedral(classes[i]) || avoided(i), ring_bond(i), heavy_degree(i), i)
+            (
+                tetrahedral(classes[i]) || avoided(i),
+                ring_bond(i),
+                heavy_degree(i),
+                i,
+            )
         });
         if let Some((target, v)) = candidates
             .into_iter()

@@ -124,7 +124,11 @@ impl GraphTensors {
             batch: Tensor::from_slice(batch.batch.as_slice(), batch.atom_count, device)?,
             atom_counts: Tensor::from_slice(&counts, (batch.graph_count, 1), device)?,
             in_degrees: Tensor::from_slice(
-                &batch.in_degrees().iter().map(|&degree| degree as f32).collect::<Vec<_>>(),
+                &batch
+                    .in_degrees()
+                    .iter()
+                    .map(|&degree| degree as f32)
+                    .collect::<Vec<_>>(),
                 (batch.atom_count, 1),
                 device,
             )?,

@@ -274,7 +274,10 @@ mod minimize_observer {
     use std::ops::ControlFlow;
 
     fn distorted(smiles: &str) -> Molecule3D {
-        let mut molecule = MolecularGraph::from_smiles_single(smiles).unwrap().embed_3d().unwrap();
+        let mut molecule = MolecularGraph::from_smiles_single(smiles)
+            .unwrap()
+            .embed_3d()
+            .unwrap();
         for (i, position) in molecule.positions.iter_mut().enumerate() {
             let shift = 0.15 * ((i % 3) as f64 - 1.0);
             *position += Vector3D::new(shift, -shift, 0.5 * shift);
@@ -289,7 +292,9 @@ mod minimize_observer {
         let mut plain = molecule.positions.clone();
         let mut observed = molecule.positions.clone();
         let e_plain = minimize(&mut plain, &field, 500, 1e-4);
-        let e_observed = minimize_with_observer(&mut observed, &field, 500, 1e-4, |_| ControlFlow::Continue(()));
+        let e_observed = minimize_with_observer(&mut observed, &field, 500, 1e-4, |_| {
+            ControlFlow::Continue(())
+        });
         assert_eq!(e_plain.to_bits(), e_observed.to_bits());
         assert_eq!(plain, observed);
     }

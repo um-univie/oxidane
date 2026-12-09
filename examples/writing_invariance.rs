@@ -103,7 +103,9 @@ fn check(id: &str, given: &[(String, String)]) -> String {
     // writing either, must be idempotent, and must share the input's key.
     if std::env::var("NORMALIZED").is_ok_and(|v| v != "0") {
         let rules = TautomerRules::new();
-        let Ok(n0) = normalized_smiles(orig, &rules) else { return format!("{id}\tnorm_error\t{orig}") };
+        let Ok(n0) = normalized_smiles(orig, &rules) else {
+            return format!("{id}\tnorm_error\t{orig}");
+        };
         let k0 = tautomer_key_from_smiles(orig, &rules).unwrap_or_default();
         for (kind, w) in writings {
             match normalized_smiles(w, &rules) {

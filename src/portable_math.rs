@@ -53,45 +53,85 @@ macro_rules! portable_impl {
      $sinh:ident, $sincos:ident) => {
         impl PortableMath for $t {
             #[inline]
-            fn cos_portable(self) -> Self { libm::$cos(self) }
+            fn cos_portable(self) -> Self {
+                libm::$cos(self)
+            }
             #[inline]
-            fn sin_portable(self) -> Self { libm::$sin(self) }
+            fn sin_portable(self) -> Self {
+                libm::$sin(self)
+            }
             #[inline]
-            fn tan_portable(self) -> Self { libm::$tan(self) }
+            fn tan_portable(self) -> Self {
+                libm::$tan(self)
+            }
             #[inline]
-            fn acos_portable(self) -> Self { libm::$acos(self) }
+            fn acos_portable(self) -> Self {
+                libm::$acos(self)
+            }
             #[inline]
-            fn asin_portable(self) -> Self { libm::$asin(self) }
+            fn asin_portable(self) -> Self {
+                libm::$asin(self)
+            }
             #[inline]
-            fn atan_portable(self) -> Self { libm::$atan(self) }
+            fn atan_portable(self) -> Self {
+                libm::$atan(self)
+            }
             #[inline]
-            fn atan2_portable(self, other: Self) -> Self { libm::$atan2(self, other) }
+            fn atan2_portable(self, other: Self) -> Self {
+                libm::$atan2(self, other)
+            }
             #[inline]
-            fn exp_portable(self) -> Self { libm::$exp(self) }
+            fn exp_portable(self) -> Self {
+                libm::$exp(self)
+            }
             #[inline]
-            fn exp_m1_portable(self) -> Self { libm::$expm1(self) }
+            fn exp_m1_portable(self) -> Self {
+                libm::$expm1(self)
+            }
             #[inline]
-            fn ln_portable(self) -> Self { libm::$log(self) }
+            fn ln_portable(self) -> Self {
+                libm::$log(self)
+            }
             #[inline]
-            fn ln_1p_portable(self) -> Self { libm::$log1p(self) }
+            fn ln_1p_portable(self) -> Self {
+                libm::$log1p(self)
+            }
             #[inline]
-            fn log10_portable(self) -> Self { libm::$log10(self) }
+            fn log10_portable(self) -> Self {
+                libm::$log10(self)
+            }
             #[inline]
-            fn log2_portable(self) -> Self { libm::$log2(self) }
+            fn log2_portable(self) -> Self {
+                libm::$log2(self)
+            }
             #[inline]
-            fn powf_portable(self, exponent: Self) -> Self { libm::$pow(self, exponent) }
+            fn powf_portable(self, exponent: Self) -> Self {
+                libm::$pow(self, exponent)
+            }
             #[inline]
-            fn cbrt_portable(self) -> Self { libm::$cbrt(self) }
+            fn cbrt_portable(self) -> Self {
+                libm::$cbrt(self)
+            }
             #[inline]
-            fn hypot_portable(self, other: Self) -> Self { libm::$hypot(self, other) }
+            fn hypot_portable(self, other: Self) -> Self {
+                libm::$hypot(self, other)
+            }
             #[inline]
-            fn tanh_portable(self) -> Self { libm::$tanh(self) }
+            fn tanh_portable(self) -> Self {
+                libm::$tanh(self)
+            }
             #[inline]
-            fn cosh_portable(self) -> Self { libm::$cosh(self) }
+            fn cosh_portable(self) -> Self {
+                libm::$cosh(self)
+            }
             #[inline]
-            fn sinh_portable(self) -> Self { libm::$sinh(self) }
+            fn sinh_portable(self) -> Self {
+                libm::$sinh(self)
+            }
             #[inline]
-            fn sin_cos_portable(self) -> (Self, Self) { libm::$sincos(self) }
+            fn sin_cos_portable(self) -> (Self, Self) {
+                libm::$sincos(self)
+            }
             #[inline]
             fn powi_portable(self, exponent: i32) -> Self {
                 let mut base = self;
@@ -112,7 +152,11 @@ macro_rules! portable_impl {
     };
 }
 
-portable_impl!(f64, cos, sin, tan, acos, asin, atan, atan2, exp, expm1, log, log1p, log10, log2,
-    pow, cbrt, hypot, tanh, cosh, sinh, sincos);
-portable_impl!(f32, cosf, sinf, tanf, acosf, asinf, atanf, atan2f, expf, expm1f, logf, log1pf,
-    log10f, log2f, powf, cbrtf, hypotf, tanhf, coshf, sinhf, sincosf);
+portable_impl!(
+    f64, cos, sin, tan, acos, asin, atan, atan2, exp, expm1, log, log1p, log10, log2, pow, cbrt,
+    hypot, tanh, cosh, sinh, sincos
+);
+portable_impl!(
+    f32, cosf, sinf, tanf, acosf, asinf, atanf, atan2f, expf, expm1f, logf, log1pf, log10f, log2f,
+    powf, cbrtf, hypotf, tanhf, coshf, sinhf, sincosf
+);

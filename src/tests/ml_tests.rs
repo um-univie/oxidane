@@ -266,7 +266,9 @@ fn normalization_scales_the_quantities_and_leaves_the_indicators_alone() {
     // The mass column now has mean zero and unit deviation.
     let mass = ATOM_CONTINUOUS_COLUMNS[0];
     let masses: Vec<f32> = scaled
-        .as_chunks::<ATOM_FEATURE_WIDTH>().0.iter()
+        .as_chunks::<ATOM_FEATURE_WIDTH>()
+        .0
+        .iter()
         .map(|row| row[mass])
         .collect();
     let mean = masses.iter().sum::<f32>() / masses.len() as f32;
@@ -890,7 +892,9 @@ fn descriptor_scaling_centres_every_column() {
     stats.apply(&mut scaled);
     for column in 0..MOLECULE_FEATURE_WIDTH {
         let values: Vec<f32> = scaled
-            .as_chunks::<MOLECULE_FEATURE_WIDTH>().0.iter()
+            .as_chunks::<MOLECULE_FEATURE_WIDTH>()
+            .0
+            .iter()
             .map(|row| row[column])
             .collect();
         let mean = values.iter().sum::<f32>() / values.len() as f32;
@@ -1043,7 +1047,10 @@ fn the_conformer_columns_follow_the_torsion_and_the_centroid() {
         .find(|&edge| features.edge(edge) == (b, c))
         .unwrap();
     let stored = features.bond_row(middle)[torsion_column];
-    assert!((stored as f64 - expected).abs() < 1e-4, "{stored} != {expected}");
+    assert!(
+        (stored as f64 - expected).abs() < 1e-4,
+        "{stored} != {expected}"
+    );
     // A terminal bond has no heavy substituent on one end.
     let terminal = (0..features.edge_count)
         .find(|&edge| features.edge(edge) == (a, b))
@@ -1055,7 +1062,10 @@ fn the_conformer_columns_follow_the_torsion_and_the_centroid() {
     let distance_column = ATOM_FEATURE_WIDTH - 1;
     let stored = features.atom_row(a)[distance_column];
     let expected = positions[a].distance(&centroid);
-    assert!((stored as f64 - expected).abs() < 1e-4, "{stored} != {expected}");
+    assert!(
+        (stored as f64 - expected).abs() < 1e-4,
+        "{stored} != {expected}"
+    );
     // The end carbons are three bonds apart and within a few angstroms.
     let contacts_column = ATOM_FEATURE_WIDTH - 2;
     assert_eq!(features.atom_row(a)[contacts_column], 1.0);
@@ -1112,7 +1122,9 @@ fn bond_feature_scaling_centres_the_distance_column_and_leaves_indicators_alone(
     stats.apply(&mut scaled);
     for (edge, (before, after)) in batch
         .bond_features
-        .as_chunks::<BOND_FEATURE_WIDTH>().0.iter()
+        .as_chunks::<BOND_FEATURE_WIDTH>()
+        .0
+        .iter()
         .zip(scaled.as_chunks::<BOND_FEATURE_WIDTH>().0)
         .enumerate()
     {
@@ -1126,7 +1138,9 @@ fn bond_feature_scaling_centres_the_distance_column_and_leaves_indicators_alone(
 
     let distance = BOND_CONTINUOUS_COLUMNS[0];
     let distances: Vec<f32> = scaled
-        .as_chunks::<BOND_FEATURE_WIDTH>().0.iter()
+        .as_chunks::<BOND_FEATURE_WIDTH>()
+        .0
+        .iter()
         .map(|row| row[distance])
         .collect();
     let mean = distances.iter().sum::<f32>() / distances.len() as f32;
@@ -1449,9 +1463,13 @@ fn a_spatial_edge_joins_atoms_the_conformer_folds_together() {
     // apart are contacts a graph does not already describe; the pairs two
     // bonds apart are closer still, and are not.
     let molecule = MolecularGraph::from_smiles_single("CCCCC").unwrap();
-    let mut positions: Vec<Vector3D> =
-        (0..molecule.len()).map(|atom| Vector3D::new(100.0 + 5.0 * atom as f64, 0.0, 0.0)).collect();
-    for (atom, (x, y)) in [(0.0, 0.0), (1.5, 0.0), (2.2, 1.3), (1.5, 2.6), (0.0, 2.6)].into_iter().enumerate() {
+    let mut positions: Vec<Vector3D> = (0..molecule.len())
+        .map(|atom| Vector3D::new(100.0 + 5.0 * atom as f64, 0.0, 0.0))
+        .collect();
+    for (atom, (x, y)) in [(0.0, 0.0), (1.5, 0.0), (2.2, 1.3), (1.5, 2.6), (0.0, 2.6)]
+        .into_iter()
+        .enumerate()
+    {
         positions[atom] = Vector3D::new(x, y, 0.0);
     }
     let mut features = graph_features_heavy_with_geometry(&molecule, &positions);
@@ -1470,7 +1488,10 @@ fn a_spatial_edge_joins_atoms_the_conformer_folds_together() {
     assert_eq!(pairs, vec![(0, 3), (0, 4), (1, 4)]);
     for edge in bonds..features.edge_count {
         let row = features.bond_row(edge);
-        assert!(row[..4].iter().all(|&value| value == 0.0), "a spatial edge has no bond order");
+        assert!(
+            row[..4].iter().all(|&value| value == 0.0),
+            "a spatial edge has no bond order"
+        );
         let (a, b) = features.edge(edge);
         let want = positions[a].distance(&positions[b]) as f32;
         assert!((row[BOND_FEATURE_WIDTH - 2] - want).abs() < 1e-5);

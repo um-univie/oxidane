@@ -395,7 +395,10 @@ impl Dataset {
     pub fn batch_views(&self, indices: &[usize], views: &[usize]) -> Batch {
         debug_assert_eq!(indices.len(), views.len());
         let mut graph = GraphBatch::collate_iter(
-            indices.iter().zip(views).map(|(&index, &view)| self.view(index, view)),
+            indices
+                .iter()
+                .zip(views)
+                .map(|(&index, &view)| self.view(index, view)),
         );
         if self.global_width > 0 {
             graph.global_width = self.global_width;

@@ -44,18 +44,19 @@
 pub(crate) mod bounds;
 mod chirality;
 mod forcefield;
+mod fourd;
+mod matrix;
 mod mds;
 mod planarity;
-mod fourd;
+mod refine;
 mod torsion_preferences;
 mod torsion_search;
-mod refine;
-mod matrix;
 use matrix::SquareMatrix;
 
 #[cfg(test)]
 mod tests;
 
+use crate::random::Rng;
 use crate::{
     molecule::{
         base::MoleculeCore, chirality::MoleculeChirality, graph::MoleculeGraph,
@@ -63,7 +64,6 @@ use crate::{
     },
     vector::Vector3D,
 };
-use crate::random::Rng;
 
 /// Configuration for [`Embed3D::embed_3d_with_config`].
 #[derive(Debug, Clone)]
@@ -235,7 +235,10 @@ impl std::fmt::Display for EmbedError {
         match self {
             EmbedError::TooFewAtoms => write!(f, "molecule has too few atoms to embed"),
             EmbedError::BoundsInfeasible => {
-                write!(f, "distance bounds are infeasible (lower bound exceeds upper bound)")
+                write!(
+                    f,
+                    "distance bounds are infeasible (lower bound exceeds upper bound)"
+                )
             }
             EmbedError::MaxAttemptsExceeded => {
                 write!(f, "no embedding trial converged within max_attempts")
@@ -393,7 +396,12 @@ pub fn bounds_for_dump<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
     let mut pairs = Vec::with_capacity(atoms * atoms / 2);
     for i in 0..atoms {
         for j in (i + 1)..atoms {
-            pairs.push((i, j, bounds::get_lower(&matrix, i, j), bounds::get_upper(&matrix, i, j)));
+            pairs.push((
+                i,
+                j,
+                bounds::get_lower(&matrix, i, j),
+                bounds::get_upper(&matrix, i, j),
+            ));
         }
     }
     Ok((atoms, pairs))
@@ -449,8 +457,14 @@ fn run<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
             embed_connected(&sub, config)?
         };
 
-        let centroid = sub_positions.iter().fold(Vector3D::default(), |acc, &p| acc + p) / sub_positions.len() as f64;
-        let radius = sub_positions.iter().map(|&p| (p - centroid).length()).fold(0.0_f64, f64::max);
+        let centroid = sub_positions
+            .iter()
+            .fold(Vector3D::default(), |acc, &p| acc + p)
+            / sub_positions.len() as f64;
+        let radius = sub_positions
+            .iter()
+            .map(|&p| (p - centroid).length())
+            .fold(0.0_f64, f64::max);
 
         let offset_x = cursor_x + radius;
         for p in &mut sub_positions {
@@ -688,7 +702,8 @@ fn relax_positions(
         minimize_to_convergence(&restrained, positions);
     }
     let energy = field.energy(positions);
-    if energy.is_finite() && positions_are_finite(positions)
+    if energy.is_finite()
+        && positions_are_finite(positions)
         && stereo.count_mismatches(positions) <= mismatches
     {
         return energy;
@@ -698,12 +713,12 @@ fn relax_positions(
     // MMFF can flatten it; UFF may preserve it from the same starting point.
     positions.clone_from(&embedded);
     if matches!(field, crate::molecule::forcefield::Field::Mmff(_))
-        && let Some(uff) = fallback.get_or_init(|| {
-            crate::molecule::forcefield::ForceField::new(molecule).ok()
-        })
+        && let Some(uff) =
+            fallback.get_or_init(|| crate::molecule::forcefield::ForceField::new(molecule).ok())
     {
         let energy = minimize_to_convergence(uff, positions);
-        if !energy.is_finite() || !positions_are_finite(positions)
+        if !energy.is_finite()
+            || !positions_are_finite(positions)
             || stereo.count_mismatches(positions) > mismatches
         {
             *positions = embedded;
@@ -713,7 +728,9 @@ fn relax_positions(
 }
 
 fn positions_are_finite(positions: &[Vector3D]) -> bool {
-    positions.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+    positions
+        .iter()
+        .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
 }
 
 /// Extracts the induced subgraph on `atoms` (a connected component of
@@ -721,25 +738,37 @@ fn positions_are_finite(positions: &[Vector3D]) -> bool {
 /// [`to_molecule3d_topology`] but subsets and remaps bond targets instead of
 /// copying everything 1:1.
 fn extract_component(mol: &Molecule3D, atoms: &[usize]) -> Molecule3D {
-    let index_map: std::collections::HashMap<usize, usize> =
-        atoms.iter().enumerate().map(|(local, &global)| (global, local)).collect();
+    let index_map: std::collections::HashMap<usize, usize> = atoms
+        .iter()
+        .enumerate()
+        .map(|(local, &global)| (global, local))
+        .collect();
 
     let atom_bonds = atoms
         .iter()
         .map(|&global| {
             mol.atom_bonds()[global]
                 .iter()
-                .map(|b| crate::molecule::bond::BondTarget::new(index_map[&b.target()], b.bond_order()))
+                .map(|b| {
+                    crate::molecule::bond::BondTarget::new(index_map[&b.target()], b.bond_order())
+                })
                 .collect()
         })
         .collect();
 
     Molecule3D {
         atomic_numbers: atoms.iter().map(|&a| mol.atomic_numbers()[a]).collect(),
-        atom_classes: mol.atom_classes().as_ref().map(|classes| atoms.iter().map(|&a| classes[a]).collect()),
+        atom_classes: mol
+            .atom_classes()
+            .as_ref()
+            .map(|classes| atoms.iter().map(|&a| classes[a]).collect()),
         charges: atoms.iter().map(|&a| mol.charges()[a]).collect(),
-        chiral_classes: mol.chiral_classes().map(|cc| atoms.iter().map(|&a| cc[a]).collect()),
-        isotopes: mol.isotopes().map(|isotopes| atoms.iter().map(|&a| isotopes[a]).collect()),
+        chiral_classes: mol
+            .chiral_classes()
+            .map(|cc| atoms.iter().map(|&a| cc[a]).collect()),
+        isotopes: mol
+            .isotopes()
+            .map(|isotopes| atoms.iter().map(|&a| isotopes[a]).collect()),
         positions: vec![Vector3D::default(); atoms.len()],
         radical_states: atoms.iter().map(|&a| mol.radical_states()[a]).collect(),
         atom_bonds,
@@ -751,7 +780,10 @@ fn extract_component(mol: &Molecule3D, atoms: &[usize]) -> Molecule3D {
 /// core pipeline: bounds -> smoothing -> multi-attempt MDS+refine (ranked by
 /// stereo correctness, then energy) -> stereo repair fallback -> planarity
 /// touch-up -> optional force-field relaxation and ranking.
-fn embed_connected(working: &Molecule3D, config: &EmbedConfig) -> Result<Vec<Vector3D>, EmbedError> {
+fn embed_connected(
+    working: &Molecule3D,
+    config: &EmbedConfig,
+) -> Result<Vec<Vector3D>, EmbedError> {
     // One MMFF typing pass for the whole embedding. The field is what the
     // relaxation minimises against, and its equilibrium geometry is what
     // the bounds and the angle restraints are built from, so it is built
@@ -1013,7 +1045,14 @@ fn embed_connected(working: &Molecule3D, config: &EmbedConfig) -> Result<Vec<Vec
     if let Some(field) = &field
         && config.torsion_search
     {
-        torsion_search::refine_torsions(working, &mut positions, field, &stereo, energy, config.seed);
+        torsion_search::refine_torsions(
+            working,
+            &mut positions,
+            field,
+            &stereo,
+            energy,
+            config.seed,
+        );
     }
     Ok(positions)
 }

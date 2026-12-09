@@ -117,7 +117,14 @@ impl Digraph {
         let mut visit = vec![0u8; n];
         visit[atom] = 1;
 
-        let root_node = make_node(&mol, visit, atom, Frac::whole(mol.atomic_number(atom) as i32), 1, 0);
+        let root_node = make_node(
+            &mol,
+            visit,
+            atom,
+            Frac::whole(mol.atomic_number(atom) as i32),
+            1,
+            0,
+        );
         Digraph {
             mol,
             nodes: vec![root_node],
@@ -208,7 +215,9 @@ impl Digraph {
 
     /// Has any node been created for this molecule atom yet?
     pub(super) fn seen_atom(&self, atom: usize) -> bool {
-        self.nodes.iter().any(|n| n.atom == atom && !n.is_duplicate())
+        self.nodes
+            .iter()
+            .any(|n| n.atom == atom && !n.is_duplicate())
     }
 
     /// Re-roots the digraph at `new_root` by flipping the edges on the path
@@ -246,7 +255,11 @@ impl Digraph {
 
     fn add_edge(&mut self, beg: NodeId, end: NodeId) {
         let id = self.edges.len();
-        self.edges.push(Edge { beg, end, aux: super::descriptor::Descriptor::None });
+        self.edges.push(Edge {
+            beg,
+            end,
+            aux: super::descriptor::Descriptor::None,
+        });
         self.nodes[beg].edges.push(id);
         self.nodes[end].edges.push(id);
     }
@@ -377,8 +390,11 @@ fn make_node(
     }
     // A duplicate has no mass of its own: rule 2 must not see a phantom as a
     // heavier or lighter version of the atom it stands in for.
-    let (mass_number, atomic_mass) =
-        if duplicate { (0, 0.0) } else { (mol.isotope(atom), mol.atomic_mass(atom)) };
+    let (mass_number, atomic_mass) = if duplicate {
+        (0, 0.0)
+    } else {
+        (mol.isotope(atom), mol.atomic_mass(atom))
+    };
 
     Node {
         atom,

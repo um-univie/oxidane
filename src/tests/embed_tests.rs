@@ -22,7 +22,10 @@ mod tests {
     /// `S_R` wants 92.2 degrees rather than 108, puts them at 2.38, and the
     /// experimental value is 2.47.
     fn assert_embedding_respects_bounds(mol: &MolecularGraph) {
-        let config = crate::molecule::embed::EmbedConfig { relax: false, ..Default::default() };
+        let config = crate::molecule::embed::EmbedConfig {
+            relax: false,
+            ..Default::default()
+        };
         let embedded = mol.embed_3d_with_config(&config).unwrap_or_else(|e| {
             panic!("embed_3d failed: {e}");
         });
@@ -35,7 +38,12 @@ mod tests {
             "embedded atom count should match topology-only atom count (add_hydrogens)"
         );
 
-        let bounds_matrix = bounds::build_bounds(&working, &bounds::Geometry::for_molecule(&working, &bounds::ring_set(&working)), &bounds::ring_set(&working)).unwrap();
+        let bounds_matrix = bounds::build_bounds(
+            &working,
+            &bounds::Geometry::for_molecule(&working, &bounds::ring_set(&working)),
+            &bounds::ring_set(&working),
+        )
+        .unwrap();
         let mut smoothed = bounds_matrix.clone();
         bounds::smooth_bounds(&mut smoothed).unwrap();
 
@@ -126,7 +134,10 @@ mod tests {
             assert_embedding_respects_bounds(&mol);
             tested += 1;
         }
-        assert!(tested > 5, "expected to actually exercise several molecules from the corpus");
+        assert!(
+            tested > 5,
+            "expected to actually exercise several molecules from the corpus"
+        );
     }
 
     /// Bond-length bound satisfaction doesn't by itself guarantee the ring
@@ -181,7 +192,12 @@ mod tests {
 
     #[test]
     fn embedding_preserves_single_tetrahedral_stereocenter() {
-        for smiles in ["[C@](F)(Cl)(Br)I", "[C@@](F)(Cl)(Br)I", "N[C@@H](C)C(=O)O", "N[C@H](C)C(=O)O"] {
+        for smiles in [
+            "[C@](F)(Cl)(Br)I",
+            "[C@@](F)(Cl)(Br)I",
+            "N[C@@H](C)C(=O)O",
+            "N[C@H](C)C(=O)O",
+        ] {
             assert_tetrahedral_chirality_preserved(smiles);
         }
     }
@@ -189,7 +205,10 @@ mod tests {
     #[test]
     fn embedding_preserves_two_independent_tetrahedral_stereocenters() {
         // (2R,3R)/(2R,3S)-tartaric-acid-like backbones: two adjacent stereocenters.
-        for smiles in ["OC(=O)[C@H](O)[C@H](O)C(=O)O", "OC(=O)[C@H](O)[C@@H](O)C(=O)O"] {
+        for smiles in [
+            "OC(=O)[C@H](O)[C@H](O)C(=O)O",
+            "OC(=O)[C@H](O)[C@@H](O)C(=O)O",
+        ] {
             assert_tetrahedral_chirality_preserved(smiles);
         }
     }
@@ -208,7 +227,10 @@ mod tests {
         let mut checked = 0;
 
         for a in 0..classes.len() {
-            if !matches!(classes[a], ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise) {
+            if !matches!(
+                classes[a],
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            ) {
                 continue;
             }
             let Some(b) = embedded
@@ -251,13 +273,22 @@ mod tests {
 
             let expect_cis = classes[a] == classes[b];
             if expect_cis {
-                assert!(cos_angle > 0.3, "SMILES {smiles}: expected cis substituents, cos(angle)={cos_angle}");
+                assert!(
+                    cos_angle > 0.3,
+                    "SMILES {smiles}: expected cis substituents, cos(angle)={cos_angle}"
+                );
             } else {
-                assert!(cos_angle < -0.3, "SMILES {smiles}: expected trans substituents, cos(angle)={cos_angle}");
+                assert!(
+                    cos_angle < -0.3,
+                    "SMILES {smiles}: expected trans substituents, cos(angle)={cos_angle}"
+                );
             }
             checked += 1;
         }
-        assert!(checked > 0, "SMILES {smiles}: expected at least one cis/trans double bond to check");
+        assert!(
+            checked > 0,
+            "SMILES {smiles}: expected at least one cis/trans double bond to check"
+        );
     }
 
     /// Root-mean-square out-of-plane deviation of `ring` from its own
@@ -265,12 +296,18 @@ mod tests {
     /// unlike the embedder's own Newell's-method restraint which needs the
     /// true cyclic order).
     fn planarity_rmsd(positions: &[Vector3D], ring: &[usize]) -> f64 {
-        let centroid = ring.iter().fold(Vector3D::default(), |acc, &i| acc + positions[i]) / ring.len() as f64;
+        let centroid = ring
+            .iter()
+            .fold(Vector3D::default(), |acc, &i| acc + positions[i])
+            / ring.len() as f64;
         let n0 = positions[ring[0]] - centroid;
         let n1 = positions[ring[1]] - centroid;
         let n2 = positions[ring[2]] - centroid;
         let normal = (n1 - n0).cross(&(n2 - n0)).normalize();
-        let sq: f64 = ring.iter().map(|&i| normal.dot(&(positions[i] - centroid)).powi(2)).sum();
+        let sq: f64 = ring
+            .iter()
+            .map(|&i| normal.dot(&(positions[i] - centroid)).powi(2))
+            .sum();
         (sq / ring.len() as f64).sqrt()
     }
 
@@ -279,7 +316,10 @@ mod tests {
         let mol = MolecularGraph::from_smiles_single("c1ccccc1").unwrap();
         let embedded = mol.embed_3d().unwrap();
         let rmsd = planarity_rmsd(&embedded.positions, &[0, 1, 2, 3, 4, 5]);
-        assert!(rmsd < 0.1, "expected benzene to embed nearly flat, out-of-plane RMSD={rmsd}");
+        assert!(
+            rmsd < 0.1,
+            "expected benzene to embed nearly flat, out-of-plane RMSD={rmsd}"
+        );
     }
 
     #[test]
@@ -332,7 +372,9 @@ mod tests {
     #[test]
     fn an_unsupported_fragment_does_not_disable_other_fragments_relaxation() {
         let connected = MolecularGraph::from_smiles_single("CCO")
-            .unwrap().embed_3d().unwrap();
+            .unwrap()
+            .embed_3d()
+            .unwrap();
         let disconnected = disconnected_fixture().embed_3d().unwrap();
         let field = crate::molecule::forcefield::Field::best_for(&connected).unwrap();
         let energy = field.energy(&connected.positions);
@@ -365,18 +407,28 @@ mod tests {
 
         for (a, b) in [(1, 3), (2, 4)] {
             let deg = angle(a, b);
-            assert!((deg - 180.0).abs() < 20.0, "expected trans pair ({a},{b}) near 180 deg, got {deg}");
+            assert!(
+                (deg - 180.0).abs() < 20.0,
+                "expected trans pair ({a},{b}) near 180 deg, got {deg}"
+            );
         }
         for (a, b) in [(1, 2), (2, 3), (3, 4), (4, 1)] {
             let deg = angle(a, b);
-            assert!((deg - 90.0).abs() < 20.0, "expected adjacent pair ({a},{b}) near 90 deg, got {deg}");
+            assert!(
+                (deg - 90.0).abs() < 20.0,
+                "expected adjacent pair ({a},{b}) near 90 deg, got {deg}"
+            );
         }
     }
 
     #[test]
     fn embeds_disconnected_components_without_overlap() {
         let mol = disconnected_fixture();
-        assert_eq!(mol.get_components().len(), 3, "fixture should have 3 disconnected components");
+        assert_eq!(
+            mol.get_components().len(),
+            3,
+            "fixture should have 3 disconnected components"
+        );
 
         let embedded = mol.embed_3d().unwrap();
         assert_eq!(embedded.len(), mol.len());
@@ -390,17 +442,31 @@ mod tests {
         // lengths (~1 A range) - packing must not have distorted the
         // within-component geometry.
         for &(a, b) in &[(0usize, 1usize), (9, 10)] {
-            let d = embedded.get_atom_position(a).unwrap().distance(&embedded.get_atom_position(b).unwrap());
-            assert!(d < 2.0, "bonded pair ({a},{b}) has implausible distance {d} after packing");
+            let d = embedded
+                .get_atom_position(a)
+                .unwrap()
+                .distance(&embedded.get_atom_position(b).unwrap());
+            assert!(
+                d < 2.0,
+                "bonded pair ({a},{b}) has implausible distance {d} after packing"
+            );
         }
 
         // Cross-component pairs must not overlap (no bounds constrain them,
         // so the only guarantee is the packing loop's separation).
         let cross_min = (0..9)
             .flat_map(|a| (9..18).map(move |b| (a, b)))
-            .map(|(a, b)| embedded.get_atom_position(a).unwrap().distance(&embedded.get_atom_position(b).unwrap()))
+            .map(|(a, b)| {
+                embedded
+                    .get_atom_position(a)
+                    .unwrap()
+                    .distance(&embedded.get_atom_position(b).unwrap())
+            })
             .fold(f64::MAX, f64::min);
-        assert!(cross_min > 1.0, "expected packed fragments not to overlap, min distance={cross_min}");
+        assert!(
+            cross_min > 1.0,
+            "expected packed fragments not to overlap, min distance={cross_min}"
+        );
     }
     /// A tagged double bond has to come out *planar*, not merely on the
     /// right side of perpendicular.
@@ -468,7 +534,10 @@ mod tests {
                     checked += 1;
                 }
             }
-            assert!(checked > 0, "{smiles}: found no tagged double bond to check");
+            assert!(
+                checked > 0,
+                "{smiles}: found no tagged double bond to check"
+            );
         }
     }
 
@@ -486,9 +555,9 @@ mod tests {
         let corpus = [
             "c1ccccc1",
             "c1ccccc1c2ccccc2",
-            "c1ccc2ccccc2c1",                                     // naphthalene, fused
+            "c1ccc2ccccc2c1", // naphthalene, fused
             "c1ccc(cc1)CCCCc2ccccc2",
-            "c1ccccc1c2ccccc2CCCCCCCc3ccccc3c4ccccc4",            // the reported case
+            "c1ccccc1c2ccccc2CCCCCCCc3ccccc3c4ccccc4", // the reported case
             // Two-coordinate ring heteroatoms: these fail the three-bond
             // `is_sp2_atom` test, which used to disqualify the whole ring
             // from any planarity restraint at all.
@@ -496,8 +565,8 @@ mod tests {
             "c1ccoc1",
             "c1ccsc1",
             "c1cnc2[nH]ccc2c1",
-            "CN1C=NC2=C1C(=O)N(C)C(=O)N2C",                       // caffeine
-            "c1cc2ccc3cccc4ccc(c1)c2c34",                         // pyrene
+            "CN1C=NC2=C1C(=O)N(C)C(=O)N2C", // caffeine
+            "c1cc2ccc3cccc4ccc(c1)c2c34",   // pyrene
         ];
         for smiles in corpus {
             let molecule = MolecularGraph::from_smiles_single(smiles).expect("should parse");
@@ -548,8 +617,10 @@ mod tests {
     /// rather than tuned, this being a test.
     fn ring_out_of_plane_rmsd(embedded: &Molecule3D, atoms: &[usize]) -> f64 {
         const POWER_ITERATIONS: usize = 100;
-        let points: Vec<Vector3D> =
-            atoms.iter().map(|&a| embedded.get_atom_position(a).unwrap()).collect();
+        let points: Vec<Vector3D> = atoms
+            .iter()
+            .map(|&a| embedded.get_atom_position(a).unwrap())
+            .collect();
         let centroid =
             points.iter().fold(Vector3D::default(), |sum, &p| sum + p) / points.len() as f64;
 
@@ -575,7 +646,9 @@ mod tests {
             }
         }
 
-        let seed = (points[1] - points[0]).cross(&(points[2] - points[0])).normalize();
+        let seed = (points[1] - points[0])
+            .cross(&(points[2] - points[0]))
+            .normalize();
         let mut vector = [seed.x, seed.y, seed.z];
         for _ in 0..POWER_ITERATIONS {
             let mut next = [0.0_f64; 3];
@@ -626,14 +699,19 @@ mod tests {
         for smiles in flexible {
             let molecule = MolecularGraph::from_smiles_single(smiles).expect("should parse");
             let few = molecule
-                .embed_3d_with_config(&EmbedConfig { max_attempts: 2, ..EmbedConfig::default() })
+                .embed_3d_with_config(&EmbedConfig {
+                    max_attempts: 2,
+                    ..EmbedConfig::default()
+                })
                 .expect("should embed");
             let many = molecule
-                .embed_3d_with_config(&EmbedConfig { max_attempts: 20, ..EmbedConfig::default() })
+                .embed_3d_with_config(&EmbedConfig {
+                    max_attempts: 20,
+                    ..EmbedConfig::default()
+                })
                 .expect("should embed");
             let field = crate::molecule::forcefield::Field::best_for(&few).unwrap();
-            let (fewer, more) =
-                (field.energy(&few.positions), field.energy(&many.positions));
+            let (fewer, more) = (field.energy(&few.positions), field.energy(&many.positions));
             // Not exact: trials are ranked
             // before the torsion search runs, so twenty trials can hand the
             // search a different starting conformer than two did and it can
@@ -680,7 +758,10 @@ mod tests {
         for smiles in corpus {
             let molecule = MolecularGraph::from_smiles_single(smiles).expect("should parse");
             let embedded = molecule
-                .embed_3d_with_config(&EmbedConfig { relax: false, ..Default::default() })
+                .embed_3d_with_config(&EmbedConfig {
+                    relax: false,
+                    ..Default::default()
+                })
                 .expect("should embed");
             let (closest, pair) = closest_distant_pair(&embedded);
             assert!(
@@ -745,7 +826,10 @@ mod tests {
             .filter(|smarts| parse_cxsmarts(smarts).is_err())
             .copied()
             .collect();
-        assert!(unreadable.is_empty(), "unreadable torsion SMARTS: {unreadable:?}");
+        assert!(
+            unreadable.is_empty(),
+            "unreadable torsion SMARTS: {unreadable:?}"
+        );
     }
 
     /// The preferences have to actually reach the molecules they describe.
@@ -841,8 +925,10 @@ mod tests {
                 .expect("should embed");
             let with = molecule.embed_3d().expect("should embed");
             let field = crate::molecule::forcefield::Field::best_for(&with).unwrap();
-            let (before, after) =
-                (field.energy(&without.positions), field.energy(&with.positions));
+            let (before, after) = (
+                field.energy(&without.positions),
+                field.energy(&with.positions),
+            );
             assert!(
                 after <= before + 1e-8,
                 "{smiles}: the torsion search raised the energy, {before:.3} -> {after:.3}"
@@ -883,7 +969,10 @@ mod tests {
             let embedded = molecule.embed_3d().expect("should embed");
             let mut working = molecule.clone();
             working.add_hydrogens();
-            let classes = working.chiral_classes().expect("these all carry tags").to_vec();
+            let classes = working
+                .chiral_classes()
+                .expect("these all carry tags")
+                .to_vec();
 
             for (centre, class) in classes.iter().enumerate() {
                 // The four-point convention: `TH(1)` is a negative volume.
@@ -905,7 +994,8 @@ mod tests {
                 // healthy centre, zero when they go coplanar.
                 let position = |atom: usize| embedded.get_atom_position(atom).unwrap();
                 let edge = |atom: usize| position(atom) - position(neighbours[0]);
-                let volume = edge(neighbours[1]).dot(&edge(neighbours[2]).cross(&edge(neighbours[3])));
+                let volume =
+                    edge(neighbours[1]).dot(&edge(neighbours[2]).cross(&edge(neighbours[3])));
                 assert!(
                     target * volume > 2.0,
                     "{smiles}: centre {centre} is only {:.2} clear of coplanar",
@@ -967,7 +1057,10 @@ mod tests {
             .expect("should embed");
         let with = molecule.embed_3d().expect("should embed");
         let field = crate::molecule::forcefield::Field::best_for(&with).unwrap();
-        let (before, after) = (field.energy(&without.positions), field.energy(&with.positions));
+        let (before, after) = (
+            field.energy(&without.positions),
+            field.energy(&with.positions),
+        );
         assert!(
             after < before - 1.0,
             "corner flips bought the macrocycle nothing: {before:.2} -> {after:.2}"
@@ -1027,8 +1120,8 @@ mod tests {
         let mut excluded = [0usize; 3];
         for (smiles, pairs) in &by_molecule {
             let molecule = MolecularGraph::from_smiles_single(smiles).expect("should parse");
-            let (_atoms, bounds) = crate::molecule::embed::bounds_for_dump(&molecule)
-                .expect("should build bounds");
+            let (_atoms, bounds) =
+                crate::molecule::embed::bounds_for_dump(&molecule).expect("should build bounds");
             let mut lookup = std::collections::HashMap::new();
             for (i, j, lower, upper) in bounds {
                 lookup.insert((i, j), (lower, upper));
@@ -1072,10 +1165,10 @@ mod tests {
     /// which constant.
     #[test]
     fn a_crowded_bond_is_allowed_to_be_long() {
-        let molecule = MolecularGraph::from_smiles_single("CO[Si](C)(C)C(C)(C)C")
-            .expect("should parse");
-        let (_atoms, bounds) = crate::molecule::embed::bounds_for_dump(&molecule)
-            .expect("should build bounds");
+        let molecule =
+            MolecularGraph::from_smiles_single("CO[Si](C)(C)C(C)(C)C").expect("should parse");
+        let (_atoms, bounds) =
+            crate::molecule::embed::bounds_for_dump(&molecule).expect("should build bounds");
         // Si2 to the quaternary C5: four heavy neighbours on the silicon and
         // four on the carbon, which is the top of the crowding scale.
         let (lower, upper) = bounds
@@ -1125,7 +1218,9 @@ mod tests {
         assert_eq!(ring.len(), 6, "morpholine's ring is six heavy atoms");
         let centroid = ring
             .iter()
-            .fold(crate::vector::Vector3D::default(), |sum, &atom| sum + position(atom))
+            .fold(crate::vector::Vector3D::default(), |sum, &atom| {
+                sum + position(atom)
+            })
             * (1.0 / ring.len() as f64);
         let mut normal = crate::vector::Vector3D::default();
         for index in 0..ring.len() {
@@ -1166,13 +1261,7 @@ mod tests {
         }
     }
 
-    fn dihedral_degrees(
-        embedded: &Molecule3D,
-        i: usize,
-        b: usize,
-        c: usize,
-        j: usize,
-    ) -> f64 {
+    fn dihedral_degrees(embedded: &Molecule3D, i: usize, b: usize, c: usize, j: usize) -> f64 {
         let position = |atom: usize| embedded.get_atom_position(atom).unwrap();
         let leading = position(i) - position(b);
         let axis = (position(c) - position(b)).normalize();
@@ -1182,7 +1271,6 @@ mod tests {
         let cosine = (u.dot(&w) / (u.length() * w.length())).clamp(-1.0, 1.0);
         cosine.acos().to_degrees()
     }
-
 
     /// A centre with three neighbours and a lone pair -- a sulfoxide, a
     /// phosphine -- keeps its configuration. The expected handedness of the
@@ -1265,12 +1353,20 @@ fn housane_embeds_with_its_stereo() {
     let canon = |s: &str| {
         crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(s, true).unwrap()
     };
-    for smiles in ["C1C[C@@H]2C[C@H]12", "C[C@@]12C[C@@H]1CC2", "C1[C@@H]2C[C@H]12"] {
+    for smiles in [
+        "C1C[C@@H]2C[C@H]12",
+        "C[C@@]12C[C@@H]1CC2",
+        "C1[C@@H]2C[C@H]12",
+    ] {
         let mut embedded = crate::prelude::MolecularGraph::from_smiles_single(smiles)
             .unwrap()
             .embed_3d()
             .unwrap_or_else(|e| panic!("{smiles}: {e}"));
         embedded.identify_chiral_classes();
-        assert_eq!(canon(&embedded.to_graph().to_smiles()), canon(smiles), "{smiles}");
+        assert_eq!(
+            canon(&embedded.to_graph().to_smiles()),
+            canon(smiles),
+            "{smiles}"
+        );
     }
 }

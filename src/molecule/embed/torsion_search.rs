@@ -55,13 +55,13 @@ const MIN_TRANSFORM_AXIS_NORM: f64 = 1e-9;
 /// Dimensionless sine threshold for treating directions as parallel.
 const PARALLEL_DIRECTION_SINE: f64 = 1e-9;
 
-use crate::portable_math::PortableMath;
 use super::chirality::StereoConstraints;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::forcefield::Field;
 use crate::molecule::minimize::{Energy, minimize};
 use crate::molecule::molecule3d::Molecule3D;
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 
 /// Turns tried at each bond, in degrees. Three staggered positions for an

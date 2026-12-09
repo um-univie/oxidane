@@ -15,27 +15,54 @@ fn parse(smiles: &str) -> MolecularGraph {
 /// Same internal-consistency check used for `mces` — a plain size assertion
 /// wouldn't have caught the atom-orientation bug that check found there, so
 /// every mcsplit test uses it too.
-fn assert_valid_mces(mol_a: &MolecularGraph, mol_b: &MolecularGraph, mces: &MaximumCommonEdgeSubgraph) {
+fn assert_valid_mces(
+    mol_a: &MolecularGraph,
+    mol_b: &MolecularGraph,
+    mces: &MaximumCommonEdgeSubgraph,
+) {
     let mut seen_a = HashSet::new();
     let mut seen_b = HashSet::new();
     for m in &mces.atom_mapping {
-        assert!(seen_a.insert(m.atom_a), "atom_a={} mapped more than once", m.atom_a);
-        assert!(seen_b.insert(m.atom_b), "atom_b={} mapped more than once", m.atom_b);
-        assert_eq!(mol_a.atomic_numbers[m.atom_a], mol_b.atomic_numbers[m.atom_b]);
+        assert!(
+            seen_a.insert(m.atom_a),
+            "atom_a={} mapped more than once",
+            m.atom_a
+        );
+        assert!(
+            seen_b.insert(m.atom_b),
+            "atom_b={} mapped more than once",
+            m.atom_b
+        );
+        assert_eq!(
+            mol_a.atomic_numbers[m.atom_a],
+            mol_b.atomic_numbers[m.atom_b]
+        );
         assert_eq!(m.atomic_number, mol_a.atomic_numbers[m.atom_a]);
     }
 
-    let a_to_b: std::collections::HashMap<usize, usize> =
-        mces.atom_mapping.iter().map(|m| (m.atom_a, m.atom_b)).collect();
+    let a_to_b: std::collections::HashMap<usize, usize> = mces
+        .atom_mapping
+        .iter()
+        .map(|m| (m.atom_a, m.atom_b))
+        .collect();
     let has_bond = |mol: &MolecularGraph, x: usize, y: usize| {
-        mol.get_atom_bonds(x).is_some_and(|bonds| bonds.iter().any(|b| b.target() == y))
+        mol.get_atom_bonds(x)
+            .is_some_and(|bonds| bonds.iter().any(|b| b.target() == y))
     };
 
     for bm in &mces.bond_mapping {
         let (a1, a2) = bm.bond_a;
         let (b1, b2) = bm.bond_b;
-        assert!(has_bond(mol_a, a1, a2), "bond_a {:?} is not an actual bond in mol_a", bm.bond_a);
-        assert!(has_bond(mol_b, b1, b2), "bond_b {:?} is not an actual bond in mol_b", bm.bond_b);
+        assert!(
+            has_bond(mol_a, a1, a2),
+            "bond_a {:?} is not an actual bond in mol_a",
+            bm.bond_a
+        );
+        assert!(
+            has_bond(mol_b, b1, b2),
+            "bond_b {:?} is not an actual bond in mol_b",
+            bm.bond_b
+        );
 
         let mapped = (a_to_b.get(&a1), a_to_b.get(&a2));
         let consistent = mapped == (Some(&b1), Some(&b2)) || mapped == (Some(&b2), Some(&b1));
@@ -198,7 +225,11 @@ fn large_similar_drug_pair_is_fast() {
     );
     // The two differ by exactly one methyl group, so almost all of the
     // smaller molecule (29 heavy atoms, 31 bonds) should match.
-    assert!(mces.num_bonds() >= 28, "expected a near-total match, got {} bonds", mces.num_bonds());
+    assert!(
+        mces.num_bonds() >= 28,
+        "expected a near-total match, got {} bonds",
+        mces.num_bonds()
+    );
 }
 
 /// Seven closely-related steroid esters (~50 heavy atoms, 53 bonds each,
@@ -278,16 +309,24 @@ fn n_ary_reduction_over_steroid_esters() {
 
     let reversed: Vec<MolecularGraph> = mols.iter().rev().cloned().collect();
     let common_reversed = find_common_edge_subgraph_multi(&reversed).unwrap();
-    assert_eq!((common_reversed.num_atoms, common_reversed.num_bonds), (40, 43));
+    assert_eq!(
+        (common_reversed.num_atoms, common_reversed.num_bonds),
+        (40, 43)
+    );
 
     // Everything reported must be a real bond of the first molecule, and
     // every referenced atom must be accounted for.
     let reference = &mols[0];
     let has_bond = |x: usize, y: usize| {
-        reference.get_atom_bonds(x).is_some_and(|bs| bs.iter().any(|b| b.target() == y))
+        reference
+            .get_atom_bonds(x)
+            .is_some_and(|bs| bs.iter().any(|b| b.target() == y))
     };
     for &(a, b) in &common.reference_bonds {
-        assert!(has_bond(a, b), "reported bond ({a},{b}) is not a bond of molecule 1");
+        assert!(
+            has_bond(a, b),
+            "reported bond ({a},{b}) is not a bond of molecule 1"
+        );
     }
     let atoms: HashSet<usize> = common.reference_atoms.iter().copied().collect();
     for &(a, b) in &common.reference_bonds {
@@ -339,7 +378,10 @@ fn enantiomers_do_not_match_at_the_stereocentre() {
         );
     }
     assert!(
-        !mces.atom_mapping.iter().any(|am| am.atom_a == 1 && am.atom_b == 1),
+        !mces
+            .atom_mapping
+            .iter()
+            .any(|am| am.atom_a == 1 && am.atom_b == 1),
         "the S centre was mapped onto the R centre"
     );
 }
@@ -422,6 +464,10 @@ fn equivalent_spellings_of_a_higher_order_centre_match_completely() {
         let mces = find_maximum_common_edge_subgraph(&mol_a, &mol_b)
             .unwrap_or_else(|| panic!("{a} vs {b}: no match at all"));
         assert_valid_mces(&mol_a, &mol_b, &mces);
-        assert_eq!((mces.num_atoms(), mces.num_bonds()), (atoms, bonds), "{a} vs {b}");
+        assert_eq!(
+            (mces.num_atoms(), mces.num_bonds()),
+            (atoms, bonds),
+            "{a} vs {b}"
+        );
     }
 }

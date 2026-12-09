@@ -1,5 +1,5 @@
-use crate::portable_math::PortableMath;
 use crate::molecule::bond::Bonds;
+use crate::portable_math::PortableMath;
 use crate::{
     molecule::bond::{BondOrder, BondTarget},
     molecule::chirality::ChiralClass,

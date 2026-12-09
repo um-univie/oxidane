@@ -399,7 +399,7 @@ fn compute_ring_info(molecule: &MolecularGraph) -> RingInfo {
 ///
 /// This is the most reliable approach as it uses the same logic that would be
 /// used when the molecule is processed normally.
-fn compute_aromaticity_info(molecule: &MolecularGraph) -> AromaticityInfo {
+pub(crate) fn compute_aromaticity_info(molecule: &MolecularGraph) -> AromaticityInfo {
     let mut is_aromatic = IntMap::default();
     let mut aromatic_bonds = BondSet::new();
 

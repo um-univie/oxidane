@@ -2,19 +2,21 @@
 //! fingerprint (or `ERROR`/`PANIC`) per line. Used to check that a fingerprint
 //! is a property of the compound and not of how it was written.
 use oxidane::molecule::crippen::crippen_types;
+use oxidane::molecule::descriptors::MolecularDescriptors;
 use oxidane::molecule::featurize::{ATOM_FEATURE_WIDTH, graph_features};
 use oxidane::molecule::fingerprint::{
-    DEFAULT_MAX_DISTANCE, StableHasher, atom_pair_fingerprint, circular_fingerprint,
-    map4_shingles, maccs_keys, topological_torsion_fingerprint,
+    DEFAULT_MAX_DISTANCE, StableHasher, atom_pair_fingerprint, circular_fingerprint, maccs_keys,
+    map4_shingles, topological_torsion_fingerprint,
 };
-use oxidane::molecule::descriptors::MolecularDescriptors;
 use oxidane::prelude::*;
 use std::io::{self, BufRead, Write};
 
 fn main() {
     // `circular:<radius>`, `pairs`, `torsions`, `features`, `map4`, `crippen`
     // or `maccs`.
-    let kind = std::env::args().nth(1).unwrap_or_else(|| "circular:2".into());
+    let kind = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "circular:2".into());
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();

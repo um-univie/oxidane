@@ -326,7 +326,10 @@ impl LanesOp for Gemv<'_> {
         for (row, slot) in matrix.chunks_exact(dimension).zip(out.iter_mut()) {
             let mut first = lanes.splat(0.0);
             let mut second = lanes.splat(0.0);
-            let (rows, xs) = (row[..body].as_chunks::<PASS>().0, x[..body].as_chunks::<PASS>().0);
+            let (rows, xs) = (
+                row[..body].as_chunks::<PASS>().0,
+                x[..body].as_chunks::<PASS>().0,
+            );
             for (m, v) in rows.iter().zip(xs) {
                 first += load(&m[..LANES]) * load(&v[..LANES]);
                 second += load(&m[LANES..]) * load(&v[LANES..]);
@@ -380,7 +383,12 @@ impl DenseHessian {
     fn direction<C: Coordinate>(&mut self, gradient: &[C], direction: &mut [C]) {
         let dimension = self.dimension;
         flatten(gradient, &mut self.gradient_flat);
-        gemv(&self.inverse, &self.gradient_flat, &mut self.direction_flat, dimension);
+        gemv(
+            &self.inverse,
+            &self.gradient_flat,
+            &mut self.direction_flat,
+            dimension,
+        );
         for (index, &value) in self.direction_flat.iter().enumerate() {
             *direction[index / C::DIMENSIONS].axis_mut(index % C::DIMENSIONS) = -value;
         }
@@ -543,7 +551,12 @@ impl<C: Coordinate> Workspace<C> {
             // Field by field, so the matrix can be written into the
             // direction while the gradient is read, which one `&mut self`
             // would not allow.
-            let Workspace { dense, gradient, direction, .. } = self;
+            let Workspace {
+                dense,
+                gradient,
+                direction,
+                ..
+            } = self;
             if let Some(dense) = dense {
                 dense.direction(gradient, direction);
                 return;
@@ -604,7 +617,12 @@ impl<C: Coordinate> Workspace<C> {
     /// Stores the step just taken, unless it carries no usable curvature.
     fn record(&mut self, positions: &[C]) {
         if let Some(dense) = &mut self.dense {
-            dense.update(positions, &self.previous_positions, &self.gradient, &self.previous_gradient);
+            dense.update(
+                positions,
+                &self.previous_positions,
+                &self.gradient,
+                &self.previous_gradient,
+            );
             return;
         }
         let curvature: f64 = positions
@@ -629,7 +647,12 @@ impl<C: Coordinate> Workspace<C> {
                 inverse_curvature: 0.0,
             }
         };
-        for ((slot, new), old) in correction.step.iter_mut().zip(positions).zip(&self.previous_positions) {
+        for ((slot, new), old) in correction
+            .step
+            .iter_mut()
+            .zip(positions)
+            .zip(&self.previous_positions)
+        {
             *slot = *new - *old;
         }
         for ((slot, new), old) in correction
@@ -722,7 +745,11 @@ fn backtracking_line_search<C: Coordinate, E: Energy<C> + ?Sized>(
             terms.energy(&work.trial)
         };
         if trial.is_finite() && trial <= energy + ARMIJO_C1 * length * slope {
-            return Some(Step { length, energy: trial, with_gradient });
+            return Some(Step {
+                length,
+                energy: trial,
+                with_gradient,
+            });
         }
 
         // Where to try next. A non-finite energy means the step left the
@@ -736,8 +763,8 @@ fn backtracking_line_search<C: Coordinate, E: Energy<C> + ?Sized>(
         } else {
             // Two failed points: a cubic, solved for its minimum.
             let first = (trial - energy - length * slope) / (length * length);
-            let second =
-                (previous_energy - energy - previous_length * slope) / (previous_length * previous_length);
+            let second = (previous_energy - energy - previous_length * slope)
+                / (previous_length * previous_length);
             let a = (first - second) / (length - previous_length);
             let b = (-previous_length * first + length * second) / (length - previous_length);
             if a == 0.0 {
@@ -994,8 +1021,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
 
     /// A soft double well coupled only through the optimizer to a stiff
     /// coordinate. Once the stiff coordinate settles, energy-only stopping

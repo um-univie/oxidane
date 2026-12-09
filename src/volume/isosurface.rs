@@ -284,8 +284,8 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
     use std::collections::HashMap;
     use std::f64::consts::PI;
 

@@ -18,7 +18,7 @@ fn logical(operator: &LogicalOperator, values: impl Iterator<Item = bool>) -> bo
     }
 }
 
-pub(super) fn has_atom_stereo(expr: &Atom) -> bool {
+pub(crate) fn has_atom_stereo(expr: &Atom) -> bool {
     match expr {
         Atom::Chirality(_) => true,
         Atom::Logical { operands, .. } => operands.iter().any(has_atom_stereo),

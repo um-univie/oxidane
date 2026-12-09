@@ -138,5 +138,10 @@ pub(super) fn refine(
         torsions,
         discard: std::cell::RefCell::new(vec![Vector3D::default(); positions.len()]),
     };
-    minimize(positions, &restraints, max_iterations, GRADIENT_NORM_TOLERANCE)
+    minimize(
+        positions,
+        &restraints,
+        max_iterations,
+        GRADIENT_NORM_TOLERANCE,
+    )
 }

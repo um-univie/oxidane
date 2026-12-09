@@ -2451,7 +2451,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
         // molecule two different neighbour orders.
         let lone_pair_centre = |atom: usize| {
             matches!(self.atomic_numbers()[atom], 15 | 16 | 33 | 34 | 51 | 52)
-                && self.get_atom_bonds(atom).is_some_and(|bonds| bonds.len() == 3)
+                && self
+                    .get_atom_bonds(atom)
+                    .is_some_and(|bonds| bonds.len() == 3)
         };
         // Hydrogens last: they are not vertices of the labelling, so among
         // equivalent ones the order is not canonical, and a tritiated
@@ -2462,7 +2464,12 @@ pub(crate) trait SmilesInternals: ToSMILES {
             .iter()
             .copied()
             .find(|&atom| written(atom) && heavy(atom) && !lone_pair_centre(atom))
-            .or_else(|| component.iter().copied().find(|&atom| written(atom) && heavy(atom)))
+            .or_else(|| {
+                component
+                    .iter()
+                    .copied()
+                    .find(|&atom| written(atom) && heavy(atom))
+            })
             .or_else(|| component.iter().copied().find(|&atom| written(atom)))
             .unwrap_or(component[0])
     }

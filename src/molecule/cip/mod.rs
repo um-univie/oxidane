@@ -473,17 +473,22 @@ pub(crate) fn normalize_higher_order_references(
     let Some(classes) = mol.chiral_classes() else {
         return;
     };
-    if !classes
-        .iter()
-        .any(|c| matches!(c, ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)))
-    {
+    if !classes.iter().any(|c| {
+        matches!(
+            c,
+            ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)
+        )
+    }) {
         return;
     }
     let classes = classes.to_vec();
     let predicted = mol.smiles_emission_orders();
     let mut updates: Vec<(usize, ChiralClass)> = Vec::new();
     for (center, &class) in classes.iter().enumerate() {
-        if !matches!(class, ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)) {
+        if !matches!(
+            class,
+            ChiralClass::TB(_) | ChiralClass::SP(_) | ChiralClass::OH(_)
+        ) {
             continue;
         }
         let Some(order) = write_orders.get(&center) else {
@@ -598,10 +603,8 @@ pub(crate) fn normalize_tetrahedral_references(
             continue;
         }
         let sorted = index_sorted_neighbors(mol, center);
-        let raw = if crate::molecule::chirality::lone_pair_written_inverts(
-            written.len(),
-            has_from,
-        ) {
+        let raw = if crate::molecule::chirality::lone_pair_written_inverts(written.len(), has_from)
+        {
             3 - raw
         } else {
             raw

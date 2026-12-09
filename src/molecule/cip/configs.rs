@@ -108,7 +108,11 @@ impl Configuration {
         self.foci()[0]
     }
 
-    pub(super) fn new_tetrahedral(focus: usize, neighbours: &[usize], clockwise: bool) -> Option<Self> {
+    pub(super) fn new_tetrahedral(
+        focus: usize,
+        neighbours: &[usize],
+        clockwise: bool,
+    ) -> Option<Self> {
         let mut carriers = [PHANTOM; 4];
         for (slot, &neighbour) in carriers.iter_mut().zip(neighbours.iter()) {
             *slot = neighbour;
@@ -121,13 +125,21 @@ impl Configuration {
             3 => carriers[3] = focus,
             _ => return None,
         }
-        Some(Configuration::Tetrahedral(Tetrahedral { focus, carriers, clockwise }))
+        Some(Configuration::Tetrahedral(Tetrahedral {
+            focus,
+            carriers,
+            clockwise,
+        }))
     }
 
     pub(super) fn new_sp2(focus: usize, other: usize, carriers: [usize; 2], cis: bool) -> Self {
-        Configuration::Sp2Bond(Sp2Bond { focus, other, carriers, cis })
+        Configuration::Sp2Bond(Sp2Bond {
+            focus,
+            other,
+            carriers,
+            cis,
+        })
     }
-
 
     pub(super) fn new_allene(
         centre: usize,
@@ -135,7 +147,12 @@ impl Configuration {
         carriers: [usize; 4],
         clockwise: bool,
     ) -> Self {
-        Configuration::Allene(Allene { centre, terminals, carriers, clockwise })
+        Configuration::Allene(Allene {
+            centre,
+            terminals,
+            carriers,
+            clockwise,
+        })
     }
 
     /// Labels this configuration from the digraph's original root.
@@ -355,18 +372,13 @@ impl Sp2Bond {
     }
 
     fn find_internal_edge(&self, g: &Digraph, edges: &[EdgeId]) -> Option<EdgeId> {
-        edges
-            .iter()
-            .copied()
-            .find(|&e| {
-                !g.node(g.edge(e).beg).is_duplicate()
-                    && !g.node(g.edge(e).end).is_duplicate()
-                    && self.is_internal_edge(g, e)
-            })
+        edges.iter().copied().find(|&e| {
+            !g.node(g.edge(e).beg).is_duplicate()
+                && !g.node(g.edge(e).end).is_duplicate()
+                && self.is_internal_edge(g, e)
+        })
     }
 }
-
-
 
 impl Allene {
     fn label_at(&self, g: &mut Digraph, ctx: &mut Ctx, node: NodeId) -> Descriptor {
@@ -430,6 +442,10 @@ impl Allene {
         }
         // As for a tetrahedral centre, an odd permutation between the stored
         // reference order and the priority order reverses the winding.
-        if self.clockwise ^ (parity == 1) { Descriptor::R } else { Descriptor::S }
+        if self.clockwise ^ (parity == 1) {
+            Descriptor::R
+        } else {
+            Descriptor::S
+        }
     }
 }

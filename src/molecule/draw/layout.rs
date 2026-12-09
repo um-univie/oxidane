@@ -1,6 +1,6 @@
-use crate::portable_math::PortableMath;
 use super::*;
 use crate::molecule::topology::smallest_rings;
+use crate::portable_math::PortableMath;
 use rustc_hash::FxHashMap;
 use std::{collections::VecDeque, f64::consts::PI};
 
@@ -137,7 +137,10 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                 let template: Vec<_> = (0..count)
                     .map(|k| {
                         let t = 2.0 * PI * (k as f64 - anchor as f64) / count as f64;
-                        (radius * t.cos_portable() - radius, radius * t.sin_portable())
+                        (
+                            radius * t.cos_portable() - radius,
+                            radius * t.sin_portable(),
+                        )
                     })
                     .collect();
                 let mut best = (f64::INFINITY, Vec::new());
@@ -256,12 +259,17 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                 let mut score = step as f64 * 1e-6;
                 for b in &neighbors {
                     let v = p[b.target()];
-                    let cos = ((v.0 - p[i].0) * t.cos_portable() + (v.1 - p[i].1) * t.sin_portable())
+                    let cos = ((v.0 - p[i].0) * t.cos_portable()
+                        + (v.1 - p[i].1) * t.sin_portable())
                         / distance(v, p[i]).max(1e-6);
                     score += (cos - if linear { -1.0 } else { -0.5 }).powi_portable(2) * 2.0;
                 }
                 // Labelled atoms (anything but carbon) need more room than a vertex.
-                let clearance = if m.atomic_numbers()[j] == 6 { 1.1 } else { 1.45 };
+                let clearance = if m.atomic_numbers()[j] == 6 {
+                    1.1
+                } else {
+                    1.45
+                };
                 score += grid.penalty(q, clearance, |k| k == i) * 25.0;
                 // A substituent must not be drawn inside a ring: at a fusion
                 // atom no direction meets every neighbour at 120 degrees, and
@@ -306,9 +314,10 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
     // Hidden ordinary hydrogens retain finite coordinates in atom-index order.
     for i in 0..n {
         if !visible[i]
-            && let Some(b) = m.atom_bonds()[i].first() {
-                p[i] = p[b.target()];
-            }
+            && let Some(b) = m.atom_bonds()[i].first()
+        {
+            p[i] = p[b.target()];
+        }
     }
     (p, rings)
 }
@@ -442,7 +451,10 @@ fn place_bridges<M: Molecule>(
                     score += 4.0 * (distance(u, v) - 1.0).powi_portable(2);
                     for &i in component {
                         if placed[i] && i != path[j] && i != path[j + 1] {
-                            score += 100.0 * (0.3 - segment_distance(p[i], u, v)).max(0.0).powi_portable(2);
+                            score += 100.0
+                                * (0.3 - segment_distance(p[i], u, v))
+                                    .max(0.0)
+                                    .powi_portable(2);
                         }
                     }
                     for &(x, y) in &edges {
@@ -453,8 +465,10 @@ fn place_bridges<M: Molecule>(
                             score += 25.0;
                         }
                         if j > 0 {
-                            score +=
-                                50.0 * (0.3 - segment_distance(u, p[x], p[y])).max(0.0).powi_portable(2);
+                            score += 50.0
+                                * (0.3 - segment_distance(u, p[x], p[y]))
+                                    .max(0.0)
+                                    .powi_portable(2);
                         }
                     }
                 }
@@ -569,9 +583,11 @@ mod tests {
                 continue;
             }
             for r in &rings {
-                assert!(!super::inside(p[i], r, &p), "atom {i} drawn inside ring {r:?}");
+                assert!(
+                    !super::inside(p[i], r, &p),
+                    "atom {i} drawn inside ring {r:?}"
+                );
             }
         }
     }
-
 }

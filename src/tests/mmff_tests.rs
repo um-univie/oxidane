@@ -62,7 +62,12 @@ mod tests {
 
     fn assert_charges(smiles: &str, expected: &[f64]) {
         let ours = charges(smiles);
-        assert_eq!(ours.len(), expected.len(), "{smiles} has {} atoms", ours.len());
+        assert_eq!(
+            ours.len(),
+            expected.len(),
+            "{smiles} has {} atoms",
+            ours.len()
+        );
         for (atom, (ours, theirs)) in ours.iter().zip(expected).enumerate() {
             assert!(
                 (ours - theirs).abs() < 1e-4,
@@ -129,10 +134,16 @@ mod tests {
     fn six_membered_aromatic_types() {
         assert_eq!(heavy_types("c1ccccc1"), vec![37; 6]);
         assert_eq!(heavy_types("c1ccncc1"), vec![37, 37, 37, 38, 37, 37]);
-        assert_eq!(heavy_types("c1cc[n+](C)cc1"), vec![37, 37, 37, 58, 1, 37, 37]);
+        assert_eq!(
+            heavy_types("c1cc[n+](C)cc1"),
+            vec![37, 37, 37, 58, 1, 37, 37]
+        );
         // Pyridine N-oxide: the nitrogen is NPOX and the oxygen carries the
         // charge, not a carbonyl's type.
-        assert_eq!(heavy_types("[O-][n+]1ccccc1"), vec![32, 69, 37, 37, 37, 37, 37]);
+        assert_eq!(
+            heavy_types("[O-][n+]1ccccc1"),
+            vec![32, 69, 37, 37, 37, 37, 37]
+        );
     }
 
     /// The delocalized cations, which are typed as a group rather than atom
@@ -177,7 +188,10 @@ mod tests {
     /// families of parameters.
     #[test]
     fn mmff_aromaticity_is_not_this_crate_s_aromaticity() {
-        assert_eq!(heavy_types("O=C1C=CC(=O)C=C1"), vec![7, 3, 2, 2, 3, 7, 2, 2]);
+        assert_eq!(
+            heavy_types("O=C1C=CC(=O)C=C1"),
+            vec![7, 3, 2, 2, 3, 7, 2, 2]
+        );
     }
 
     /// The same molecule written two ways types the same, which is the
@@ -215,7 +229,12 @@ mod tests {
     #[test]
     fn partial_charges_match_rdkit() {
         assert_charges("CCO", &[0.0, 0.28, -0.68, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4]);
-        assert_charges("c1ccccc1", &[-0.15, -0.15, -0.15, -0.15, -0.15, -0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15]);
+        assert_charges(
+            "c1ccccc1",
+            &[
+                -0.15, -0.15, -0.15, -0.15, -0.15, -0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15,
+            ],
+        );
         assert_charges(
             "CC(=O)Nc1ccccc1O",
             &[
@@ -253,7 +272,10 @@ mod tests {
             ("[O-]C(=O)CC(=O)[O-]", -2.0),
         ] {
             let sum: f64 = charges(smiles).iter().sum();
-            assert!((sum - total).abs() < 1e-9, "{smiles} sums to {sum}, not {total}");
+            assert!(
+                (sum - total).abs() < 1e-9,
+                "{smiles} sums to {sum}, not {total}"
+            );
         }
     }
 
@@ -269,8 +291,17 @@ mod tests {
 
         const STEP: f64 = 1e-6;
         for smiles in [
-            "CCO", "CC(C)C", "C=CC", "c1ccccc1", "CC(=O)NC", "C1CC1",
-            "CS(=O)(=O)C", "CC(=O)[O-]", "C[NH3+]", "CC#N", "c1ccsc1",
+            "CCO",
+            "CC(C)C",
+            "C=CC",
+            "c1ccccc1",
+            "CC(=O)NC",
+            "C1CC1",
+            "CS(=O)(=O)C",
+            "CC(=O)[O-]",
+            "C[NH3+]",
+            "CC#N",
+            "c1ccsc1",
         ] {
             let molecule = embedded(smiles);
             let field = mmff::ForceField::new(&molecule).expect("should type");
@@ -322,7 +353,10 @@ mod tests {
     /// finishes with switched off: what these tests want is a structure the
     /// force field has not already had its say in.
     fn embedded(smiles: &str) -> crate::molecule::molecule3d::Molecule3D {
-        let config = crate::molecule::embed::EmbedConfig { relax: false, ..Default::default() };
+        let config = crate::molecule::embed::EmbedConfig {
+            relax: false,
+            ..Default::default()
+        };
         MolecularGraph::from_smiles_single(smiles)
             .expect("should parse")
             .embed_3d_with_config(&config)
@@ -356,7 +390,10 @@ fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
     use crate::molecule::forcefield::mmff;
     let path = std::env::temp_dir().join(format!("napw_{}.sdf", std::process::id()));
     std::fs::write(&path, NAPW).unwrap();
-    let options = SdfParseOptions { hydrogens: false, ..SdfParseOptions::default() };
+    let options = SdfParseOptions {
+        hydrogens: false,
+        ..SdfParseOptions::default()
+    };
     let molecule = Molecule3D::from_sdf_with(&path, options).unwrap().remove(0);
     std::fs::remove_file(&path).ok();
 
@@ -364,7 +401,13 @@ fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
     // The reference geometry has four decimals, which moves the energy by
     // less than a thousandth of a kcal/mol.
     assert!((system.energy(&molecule.positions) - (-24.09511)).abs() < 1e-3);
-    assert!((molecule.energy().unwrap() - (-24.09511)).abs() < 1e-3, "Molecule3D::energy scores the system");
+    assert!(
+        (molecule.energy().unwrap() - (-24.09511)).abs() < 1e-3,
+        "Molecule3D::energy scores the system"
+    );
     let embedder = mmff::ForceField::new(&molecule).unwrap();
-    assert!((embedder.energy(&molecule.positions) - 0.61518).abs() < 1e-3, "the embedder's field leaves them out");
+    assert!(
+        (embedder.energy(&molecule.positions) - 0.61518).abs() < 1e-3,
+        "the embedder's field leaves them out"
+    );
 }

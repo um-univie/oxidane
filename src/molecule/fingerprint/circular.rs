@@ -112,9 +112,9 @@ pub fn circular_fingerprint_with_invariants<M: MoleculeCore + ?Sized>(
     let mut summaries: Vec<(u64, u32)> = (0..(count * (radius + 1)) as u32)
         .map(|entry| {
             let slice = &coverage[entry as usize * words..(entry as usize + 1) * words];
-            let mut summary = slice.iter().fold(0u64, |state, &word| {
-                super::mix64(state ^ word)
-            });
+            let mut summary = slice
+                .iter()
+                .fold(0u64, |state, &word| super::mix64(state ^ word));
             // The population count is the one part of a coverage that cannot
             // collide by accident, so it leads.
             summary = (slice.iter().map(|word| word.count_ones()).sum::<u32>() as u64) << 48
@@ -184,11 +184,7 @@ pub fn circular_fingerprint_with_invariants<M: MoleculeCore + ?Sized>(
 /// [`circular_fingerprint_with_invariants`] over the coverages; a caller that
 /// wants the atom-wise labels themselves -- a minhashed shingle fingerprint,
 /// an atom-resolved model input -- wants these.
-pub(super) fn layer_identifiers(
-    graph: &HeavyGraph,
-    radius: usize,
-    invariants: &[u32],
-) -> Vec<u32> {
+pub(super) fn layer_identifiers(graph: &HeavyGraph, radius: usize, invariants: &[u32]) -> Vec<u32> {
     let count = graph.len();
     let mut identifiers: Vec<u32> = Vec::with_capacity(count * (radius + 1));
     for &atom in &graph.atoms {
@@ -240,9 +236,12 @@ fn layer_coverage(graph: &HeavyGraph, radius: usize) -> Vec<u64> {
         let (older, newer) = coverage.split_at_mut(layer * count * words);
         for vertex in 0..count {
             let target = &mut newer[vertex * words..(vertex + 1) * words];
-            target.copy_from_slice(&older[(previous + vertex) * words..(previous + vertex + 1) * words]);
+            target.copy_from_slice(
+                &older[(previous + vertex) * words..(previous + vertex + 1) * words],
+            );
             for edge in graph.edges(vertex) {
-                let neighbour = &older[(previous + edge.1) * words..(previous + edge.1 + 1) * words];
+                let neighbour =
+                    &older[(previous + edge.1) * words..(previous + edge.1 + 1) * words];
                 for (into, from) in target.iter_mut().zip(neighbour.iter()) {
                     *into |= from;
                 }
@@ -345,7 +344,10 @@ pub fn feature_invariants<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<u32> {
                             .iter()
                             .any(|neighbour| {
                                 neighbour.bond_order() == BondOrder::Double
-                                    && matches!(molecule.get_atomic_number(neighbour.target()), 7 | 8 | 16)
+                                    && matches!(
+                                        molecule.get_atomic_number(neighbour.target()),
+                                        7 | 8 | 16
+                                    )
                             })
                 })
             };

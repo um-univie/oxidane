@@ -75,7 +75,11 @@ pub(super) fn resolve(
             };
             let Some(shared_b) = shared_b else { continue };
 
-            let required = if shared_a == info.a1 { shared_b == info.b1 } else { shared_b == info.b2 };
+            let required = if shared_a == info.a1 {
+                shared_b == info.b1
+            } else {
+                shared_b == info.b2
+            };
             derived = Some(required);
             break;
         }
@@ -85,8 +89,11 @@ pub(super) fn resolve(
 
     let mut atom_map: FxHashMap<usize, usize> = FxHashMap::default();
     for (idx, info) in infos.iter().enumerate() {
-        let (mapped_a1, mapped_a2) =
-            if orientation[idx] { (info.b1, info.b2) } else { (info.b2, info.b1) };
+        let (mapped_a1, mapped_a2) = if orientation[idx] {
+            (info.b1, info.b2)
+        } else {
+            (info.b2, info.b1)
+        };
         atom_map.insert(info.a1, mapped_a1);
         atom_map.insert(info.a2, mapped_a2);
     }

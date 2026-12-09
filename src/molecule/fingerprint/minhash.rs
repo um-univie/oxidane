@@ -97,7 +97,11 @@ impl MinHash {
     /// sketches of nothing agree on everything they say.
     pub fn jaccard(&self, other: &Self) -> f64 {
         if self.values.len() != other.values.len() || self.values.is_empty() {
-            return if self.values == other.values { 1.0 } else { 0.0 };
+            return if self.values == other.values {
+                1.0
+            } else {
+                0.0
+            };
         }
         let agreeing = self
             .values

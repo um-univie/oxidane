@@ -814,10 +814,19 @@ fn a_carbanion_takes_its_proton() {
         assert_eq!(parent, self::parent(acid), "{anion}");
     }
     // The record's choice of carbon for the charge does not choose the diene.
-    assert_eq!(parent("ClCCN(CCCl)Cc1cc[cH-]c1"), parent("ClCCN(CCCl)Cc1[cH-]ccc1"));
+    assert_eq!(
+        parent("ClCCN(CCCl)Cc1cc[cH-]c1"),
+        parent("ClCCN(CCCl)Cc1[cH-]ccc1")
+    );
     assert_eq!(net_charge(&parent("ClCCN(CCCl)Cc1cc[cH-]c1")), 0);
-    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1[cH-]ccc1"));
-    assert_eq!(parent("O=C(c1ccccc1)c1ccc[cH-]1"), parent("O=C(c1ccccc1)c1cc[cH-]c1"));
+    assert_eq!(
+        parent("O=C(c1ccccc1)c1ccc[cH-]1"),
+        parent("O=C(c1ccccc1)c1[cH-]ccc1")
+    );
+    assert_eq!(
+        parent("O=C(c1ccccc1)c1ccc[cH-]1"),
+        parent("O=C(c1ccccc1)c1cc[cH-]c1")
+    );
     for paired in ["[C-]#[O+]", "C[N+]#[C-]"] {
         assert_eq!(parent(paired), canonical(paired), "{paired}");
     }
@@ -855,8 +864,9 @@ fn natural_isotope_labels_are_dropped_and_others_kept() {
 fn fold_and_tautomer_agree_on_pubchem_records() {
     use crate::graph_algorithms::mol_canonization::canonize_mol;
     use crate::molecule::tautomer::{TautomerRules, normalized_smiles};
-    let canonical_of =
-        |smiles: &str| canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
+    let canonical_of = |smiles: &str| {
+        canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles()
+    };
     let rules = TautomerRules::new();
     for smiles in [
         // A terminal [N+]=S keeps its charge: S+ has no valence of one.
@@ -882,7 +892,11 @@ fn fold_and_tautomer_agree_on_pubchem_records() {
         let written = canonical_of(smiles);
         assert_eq!(canonical_of(&written), written, "{smiles}");
         let normal = normalized_smiles(smiles, &rules).expect("normalizes");
-        assert_eq!(normalized_smiles(&normal, &rules).unwrap(), normal, "{smiles}");
+        assert_eq!(
+            normalized_smiles(&normal, &rules).unwrap(),
+            normal,
+            "{smiles}"
+        );
         let once = parent(smiles);
         assert_eq!(parent(&once), once, "{smiles}");
     }

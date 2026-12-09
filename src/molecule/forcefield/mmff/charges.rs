@@ -55,14 +55,15 @@ fn formal_charge(perception: &Perception, types: &[u8], atom: usize) -> f64 {
         // The nitrogen of an aromatic five-ring anion, sharing -1 with the
         // other such nitrogens of its ring.
         76 => {
-            let ring = perception
-                .rings()
-                .iter()
-                .find(|ring| ring.contains(&atom));
+            let ring = perception.rings().iter().find(|ring| ring.contains(&atom));
             match ring {
                 Some(ring) => {
                     let nitrogens = ring.iter().filter(|&&other| types[other] == 76).count();
-                    if nitrogens > 0 { -1.0 / nitrogens as f64 } else { 0.0 }
+                    if nitrogens > 0 {
+                        -1.0 / nitrogens as f64
+                    } else {
+                        0.0
+                    }
                 }
                 None => 0.0,
             }
@@ -117,7 +118,8 @@ fn terminal_chalcogen_charge(perception: &Perception, types: &[u8], atom: usize)
         }
         // A deprotonated sulfonamide's nitrogen is not standing in for one of
         // the sulfone's oxygens, so it must not be counted as one.
-        if perception.element(centre) == 16 && terminal_chalcogens == 2 && secondary_nitrogens == 1 {
+        if perception.element(centre) == 16 && terminal_chalcogens == 2 && secondary_nitrogens == 1
+        {
             secondary_nitrogens = 0;
         }
 
@@ -126,12 +128,20 @@ fn terminal_chalcogen_charge(perception: &Perception, types: &[u8], atom: usize)
         if perception.element(centre) == 6 && terminal_chalcogens > 0 {
             // Carboxylate and thiocarboxylate share -1; a lone terminal
             // oxygen on carbon carries the whole of it.
-            return if terminal_chalcogens == 1 { -1.0 } else { shared(terminal_chalcogens) };
+            return if terminal_chalcogens == 1 {
+                -1.0
+            } else {
+                shared(terminal_chalcogens)
+            };
         }
         match types[centre] {
             45 if terminal_chalcogens == 3 => return -1.0 / 3.0,
             25 | 73 if terminal_chalcogens > 0 => {
-                return if terminal_chalcogens == 1 { 0.0 } else { shared(terminal_chalcogens) };
+                return if terminal_chalcogens == 1 {
+                    0.0
+                } else {
+                    shared(terminal_chalcogens)
+                };
             }
             18 if terminal_chalcogens > 0 => {
                 let attached = secondary_nitrogens + terminal_chalcogens;
@@ -195,7 +205,8 @@ pub(super) fn charges_from_types(perception: &Perception, types: &[u8]) -> Vec<f
         .map(|atom| {
             let properties = params::properties(types[atom]);
             let charge_properties = params::charge_properties(types[atom]);
-            let (Some(properties), Some(charge_properties)) = (properties, charge_properties) else {
+            let (Some(properties), Some(charge_properties)) = (properties, charge_properties)
+            else {
                 return 0.0;
             };
             let connections = properties.connections as f64;
@@ -242,9 +253,7 @@ pub(super) fn charges_from_types(perception: &Perception, types: &[u8]) -> Vec<f
                 neighbouring_formal += formal[other];
             }
 
-            (1.0 - connections * adjustment) * own
-                + adjustment * neighbouring_formal
-                + increments
+            (1.0 - connections * adjustment) * own + adjustment * neighbouring_formal + increments
         })
         .collect()
 }

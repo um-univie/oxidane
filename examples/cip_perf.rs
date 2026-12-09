@@ -10,9 +10,11 @@ const CHOLESTEROL: &str =
     "CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](O)CC[C@]4(C)[C@H]3CC[C@]12C";
 
 fn main() {
-    for (name, smiles) in
-        [("cholesterol", CHOLESTEROL), ("morphine", MORPHINE), ("steroid diester", STEROID)]
-    {
+    for (name, smiles) in [
+        ("cholesterol", CHOLESTEROL),
+        ("morphine", MORPHINE),
+        ("steroid diester", STEROID),
+    ] {
         let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
         let heavy = mol.atomic_numbers().iter().filter(|&&z| z != 1).count();
         let start = Instant::now();
@@ -20,7 +22,10 @@ fn main() {
         for _ in 0..rounds {
             std::hint::black_box(mol.assign_cip_configs());
         }
-        println!("{name:16} {heavy:3} heavy atoms   CIP {:>9.1?}", start.elapsed() / rounds);
+        println!(
+            "{name:16} {heavy:3} heavy atoms   CIP {:>9.1?}",
+            start.elapsed() / rounds
+        );
     }
 
     let a = MolecularGraph::from_smiles_single(STEROID).unwrap();

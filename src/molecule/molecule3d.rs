@@ -1,8 +1,8 @@
-use crate::portable_math::PortableMath;
 use super::neighbor_grid::NeighborGrid;
 use crate::inline_vec::InlineVec;
 use crate::int_map::{IntMap, IntSet};
 use crate::molecule::bond::Bonds;
+use crate::portable_math::PortableMath;
 use crate::{
     atom::{Atom, BOND_CAPACITY, XYZParserError},
     consts::BOND_TOLERANCE,
@@ -163,8 +163,9 @@ impl Molecule3D {
         Self::xyz_frames_from_lines(&lines)
     }
 
-    fn xyz_frames_from_lines(lines: &[String]) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
-
+    fn xyz_frames_from_lines(
+        lines: &[String],
+    ) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
         let mut molecules = Vec::new();
         let mut at = 0;
         while at < lines.len() {

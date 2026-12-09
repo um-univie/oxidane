@@ -19,7 +19,9 @@ fn main() {
             Some(x) => x,
             None => continue,
         };
-        let Ok(m) = MolecularGraph::from_smiles_single(smi) else { continue };
+        let Ok(m) = MolecularGraph::from_smiles_single(smi) else {
+            continue;
+        };
         let ours = m.assign_cip_configs();
         let mut want = vec![CipConfig::None; ours.len()];
         for tok in labels.split(';').filter(|s| !s.is_empty()) {
@@ -43,7 +45,12 @@ fn main() {
 
         // Self-check: descriptors must follow their atoms under renumbering.
         let mut state = 0x2545_f491_4f6c_dd1du64 ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut next = || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state };
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
         for _ in 0..4 {
             let count = ours.len();
             let mut labeling: Vec<usize> = (0..count).collect();
@@ -57,8 +64,10 @@ fn main() {
                 if got[new] != ours[old] {
                     not_invariant += 1;
                     if examples.len() < 15 {
-                        examples.push(format!("{:>14}  atom {old} -> {new}  was {} now {}  {smi}",
-                            "not-invariant", ours[old], got[new]));
+                        examples.push(format!(
+                            "{:>14}  atom {old} -> {new}  was {} now {}  {smi}",
+                            "not-invariant", ours[old], got[new]
+                        ));
                     }
                     break;
                 }
@@ -86,14 +95,19 @@ fn main() {
                 }
             };
             if examples.len() < 15 {
-                examples.push(format!("{kind:>14}  atom {i:>2}  ours={got:<1} rdkit={exp:<1}  {smi}"));
+                examples.push(format!(
+                    "{kind:>14}  atom {i:>2}  ours={got:<1} rdkit={exp:<1}  {smi}"
+                ));
             }
         }
         if clean {
             ok += 1
         }
     }
-    println!("molecules: {n}   fully correct: {ok}   disagreeing: {}", n - ok);
+    println!(
+        "molecules: {n}   fully correct: {ok}   disagreeing: {}",
+        n - ok
+    );
     println!("atoms: false-positive {fp}  false-negative {fneg}  wrong descriptor {wrong}");
     println!("renumbering self-check: {not_invariant} failures");
     println!();

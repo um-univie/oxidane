@@ -86,14 +86,16 @@ fn cell_of(position: &Vector3D, inverse_cell_size: f64) -> [i64; 3] {
 
 #[cfg(test)]
 mod tests {
-    use crate::portable_math::PortableMath;
     use super::*;
+    use crate::portable_math::PortableMath;
 
     fn brute_force(positions: &[Vector3D], index: usize, radius_squared: f64) -> Vec<usize> {
         (0..positions.len())
             .filter(|&other| {
                 let (a, b) = (&positions[index], &positions[other]);
-                let d = (a.x - b.x).powi_portable(2) + (a.y - b.y).powi_portable(2) + (a.z - b.z).powi_portable(2);
+                let d = (a.x - b.x).powi_portable(2)
+                    + (a.y - b.y).powi_portable(2)
+                    + (a.z - b.z).powi_portable(2);
                 other != index && d < radius_squared
             })
             .collect()

@@ -68,7 +68,10 @@ fn elements_without_a_standard_atomic_weight_use_their_longest_lived_nuclide() {
             molecule.molecular_weight()
         );
         let formula = MolecularFormula::from_molecule(&molecule);
-        assert!((formula.molecular_mass() - expected).abs() < 1e-6, "{smiles}");
+        assert!(
+            (formula.molecular_mass() - expected).abs() < 1e-6,
+            "{smiles}"
+        );
     }
     let chloride = MolecularGraph::from_smiles_single("Cl[Cm](Cl)Cl").unwrap();
     assert!((chloride.molecular_weight() - (247.0703541 + 3.0 * 35.4515)).abs() < 1e-6);

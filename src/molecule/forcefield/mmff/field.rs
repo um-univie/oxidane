@@ -14,9 +14,9 @@ use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::featurize::Hybridization;
 use crate::molecule::minimize::{Energy, MinimizationStep, minimize, minimize_with_observer};
-use std::ops::ControlFlow;
 use crate::molecule::topology::{DistanceMatrix, topological_distances};
 use crate::vector::Vector3D;
+use std::ops::ControlFlow;
 
 /// Convergence threshold on the largest force, in kcal/mol per Angstrom,
 /// scaled by each coordinate's own size -- see `minimize`'s convergence
@@ -346,8 +346,7 @@ impl ForceField {
                 {
                     continue;
                 }
-                let (minimum, well) =
-                    assign::van_der_waals(types, i, j).unwrap_or((0.0, 0.0));
+                let (minimum, well) = assign::van_der_waals(types, i, j).unwrap_or((0.0, 0.0));
                 let charge_product = if charges[i] != 0.0 && charges[j] != 0.0 {
                     let scale = if separation == NONBONDED_MIN_SEPARATION {
                         terms::ONE_FOUR_SCALE
@@ -408,10 +407,13 @@ impl ForceField {
     /// pair loop -- is compiled for the instruction set it found.
     #[inline(always)]
     fn energies_in<L: lanes::Lanes>(&self, simd: L, positions: &[Vector3D]) -> TermEnergies {
-        let angle_and_stretch = self.angles.iter().fold((0.0, 0.0), |(bend, stretch), term| {
-            let (one, two) = terms::angle_energies(positions, term);
-            (bend + one, stretch + two)
-        });
+        let angle_and_stretch = self
+            .angles
+            .iter()
+            .fold((0.0, 0.0), |(bend, stretch), term| {
+                let (one, two) = terms::angle_energies(positions, term);
+                (bend + one, stretch + two)
+            });
         TermEnergies {
             bond: self
                 .bonds
@@ -470,7 +472,13 @@ impl ForceField {
     where
         F: FnMut(&MinimizationStep<'_, Vector3D>) -> ControlFlow<()>,
     {
-        minimize_with_observer(positions, self, max_iterations, GRADIENT_TOLERANCE, observer)
+        minimize_with_observer(
+            positions,
+            self,
+            max_iterations,
+            GRADIENT_TOLERANCE,
+            observer,
+        )
     }
 }
 

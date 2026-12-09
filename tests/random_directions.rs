@@ -1,5 +1,5 @@
-use oxidane::vector::Vector3D;
 use oxidane::random::Rng;
+use oxidane::vector::Vector3D;
 
 #[test]
 fn random_directions_have_uniform_area_moments() {

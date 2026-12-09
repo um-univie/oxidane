@@ -161,9 +161,10 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
             _ => continue,
         };
         if let Some(class) = wedge_chirality(molecule, centre, neighbour, sign)
-            && let Some(classes) = molecule.chiral_classes_mut() {
-                classes[centre] = class;
-            }
+            && let Some(classes) = molecule.chiral_classes_mut()
+        {
+            classes[centre] = class;
+        }
     }
 }
 
@@ -174,7 +175,10 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
 /// of the double bond that they are on, which is why such a file cannot be
 /// relaid out freely.
 fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
-    let mut classes = molecule.chiral_classes().map(<[_]>::to_vec).unwrap_or_default();
+    let mut classes = molecule
+        .chiral_classes()
+        .map(<[_]>::to_vec)
+        .unwrap_or_default();
     if classes.len() != molecule.len() {
         return;
     }
@@ -190,9 +194,9 @@ fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
             .iter()
             .find(|bond| bond.bond_order() == BondOrder::Double)
             .map(|bond| bond.target());
-        if partner.is_some_and(|partner| {
-            undefined.contains(&(index.min(partner), index.max(partner)))
-        }) {
+        if partner
+            .is_some_and(|partner| undefined.contains(&(index.min(partner), index.max(partner))))
+        {
             continue;
         }
         let class = molecule.determine_cis_trans_chirality(index, neighbours, &mut classes);
@@ -265,7 +269,11 @@ fn wedge_chirality(
     // the same sign, but matching the drawing's own scale keeps the tetrahedron
     // from being a spike, which matters once the volume is compared to zero.
     let scale = {
-        let lengths: Vec<f64> = vectors.iter().map(|v| v.length()).filter(|&l| l > 1e-9).collect();
+        let lengths: Vec<f64> = vectors
+            .iter()
+            .map(|v| v.length())
+            .filter(|&l| l > 1e-9)
+            .collect();
         if lengths.is_empty() {
             return None;
         }
@@ -430,9 +438,10 @@ pub fn parse_sdf_file<R: BufRead>(reader: R) -> Result<Vec<SDFEntry>, SDFParseEr
 
     // Handle last entry if file doesn't end with $$$$
     if let Some(entry) = entries.last_mut()
-        && !current_data_fields.is_empty() {
-            entry.data_fields = current_data_fields;
-        }
+        && !current_data_fields.is_empty()
+    {
+        entry.data_fields = current_data_fields;
+    }
 
     Ok(entries)
 }

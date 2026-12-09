@@ -17,9 +17,9 @@
 use super::params::{
     self, AngleParameters, BondParameters, StretchBendParameters, TorsionParameters,
 };
-use crate::portable_math::PortableMath;
 use super::perception::Perception;
 use crate::molecule::bond::BondOrder;
+use crate::portable_math::PortableMath;
 
 /// Degrees to radians, which MMFF needs in several places because its angle
 /// parameters are in degrees and its force constants are not.

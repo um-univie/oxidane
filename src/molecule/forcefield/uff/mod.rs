@@ -73,16 +73,16 @@ mod params;
 mod terms;
 pub(crate) mod typing;
 
-use crate::portable_math::PortableMath;
 use super::UntypedAtom;
 use super::lanes;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::{BondOrder, BondTarget};
 use crate::molecule::featurize::{Hybridization, hybridization};
 use crate::molecule::minimize::{Energy, MinimizationStep, minimize, minimize_with_observer};
-use std::ops::ControlFlow;
+use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 use params::UffType;
+use std::ops::ControlFlow;
 use terms::{Angle, Bond, Inversion, Torsion, VanDerWaals, VanDerWaalsPairs};
 
 /// Squared gradient-norm threshold below which minimisation is finished;
@@ -436,7 +436,13 @@ impl ForceField {
     where
         F: FnMut(&MinimizationStep<'_, Vector3D>) -> ControlFlow<()>,
     {
-        minimize_with_observer(positions, self, max_iterations, GRADIENT_TOLERANCE, observer)
+        minimize_with_observer(
+            positions,
+            self,
+            max_iterations,
+            GRADIENT_TOLERANCE,
+            observer,
+        )
     }
 }
 
@@ -617,7 +623,8 @@ pub(crate) fn inversion_parameters<M: MoleculeCore + ?Sized>(
                 .find(|&&(z, _)| z == atomic_number)?
                 .1;
             let (c1, c2) = (-4.0 * omega0.to_radians().cos_portable(), 1.0);
-            let c0 = -(c1 * omega0.to_radians().cos_portable() + c2 * (2.0 * omega0).to_radians().cos_portable());
+            let c0 = -(c1 * omega0.to_radians().cos_portable()
+                + c2 * (2.0 * omega0).to_radians().cos_portable());
             // The coefficient sum is the energy at the flat geometry, so
             // the barrier has to be divided by it: without that, flattening
             // costs 22 times the sum -- 36 kcal/mol for a phosphine, 44 for

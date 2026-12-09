@@ -209,9 +209,7 @@ fn aromatic_atom_type(perception: &Perception, atom: usize) -> u8 {
                     let mut surrounded_by_aromatic = true;
                     for neighbour in perception.neighbours(atom) {
                         let other = neighbour.atom;
-                        if perception.element(other) != 6
-                            || !perception.in_ring_of_size(other, 6)
-                        {
+                        if perception.element(other) != 6 || !perception.in_ring_of_size(other, 6) {
                             surrounded_by_benzene_carbon = false;
                         }
                         if perception.in_same_ring_of_size(5, &[atom, other])
@@ -441,7 +439,9 @@ fn aliphatic_carbon_type(perception: &Perception, atom: usize) -> u8 {
                     }
                 }
             }
-            if trivalent_nitrogens >= 2 && double_bonded_nitrogens == 0 && double_bonded_element == 7
+            if trivalent_nitrogens >= 2
+                && double_bonded_nitrogens == 0
+                && double_bonded_element == 7
             {
                 // CNN+ / CGD+
                 return 57;
@@ -710,8 +710,7 @@ fn aliphatic_nitrogen_type(perception: &Perception, atom: usize) -> u8 {
                 if neighbour.order != BondOrder::Double {
                     continue;
                 }
-                is_nitroso =
-                    perception.element(neighbour.atom) == 8 && terminal_oxygens == 1;
+                is_nitroso = perception.element(neighbour.atom) == 8 && terminal_oxygens == 1;
                 is_imine_or_azo = matches!(perception.element(neighbour.atom), 6 | 7);
             }
             if is_nitroso && !is_imine_or_azo {
@@ -864,8 +863,7 @@ fn aliphatic_oxygen_type(perception: &Perception, atom: usize) -> u8 {
             if perception.element(other) == 16 {
                 is_thiosulfinate = terminal_sulfurs == 1;
                 is_sulfate = order == BondOrder::Single
-                    || (order == BondOrder::Double
-                        && (terminal_oxygens + divalent_nitrogens) > 1);
+                    || (order == BondOrder::Double && (terminal_oxygens + divalent_nitrogens) > 1);
                 is_sulfoxide =
                     order == BondOrder::Double && (terminal_oxygens + divalent_nitrogens) == 1;
             }
@@ -1016,8 +1014,7 @@ fn hydroxyl_hydrogen_type(perception: &Perception, oxygen: usize) -> u8 {
                 if second.atom == oxygen {
                     continue;
                 }
-                let conjugated =
-                    matches!(second.order, BondOrder::Double | BondOrder::Aromatic);
+                let conjugated = matches!(second.order, BondOrder::Double | BondOrder::Aromatic);
                 if matches!(perception.element(second.atom), 6 | 7) && conjugated {
                     is_enolic = true;
                 }
@@ -1053,25 +1050,101 @@ fn hydroxyl_hydrogen_type(perception: &Perception, oxygen: usize) -> u8 {
 /// MMFF94's symbolic name for a numbered type.
 fn symbol(number: u8) -> &'static str {
     match number {
-        1 => "CR", 2 => "C=C", 3 => "C=O", 4 => "CSP", 5 => "HC",
-        6 => "OR", 7 => "O=C", 8 => "NR", 9 => "N=C", 10 => "NC=O",
-        11 => "F", 12 => "CL", 13 => "BR", 14 => "I", 15 => "S",
-        16 => "S=C", 17 => "S=O", 18 => "=SO2", 19 => "SI", 20 => "CR4R",
-        21 => "HOR", 22 => "CR3R", 23 => "HNR", 24 => "HOCO", 25 => "PO4",
-        26 => "P", 27 => "HN=C", 28 => "HNCO", 29 => "HOCC", 30 => "CR4E",
-        31 => "HOH", 32 => "O2CM", 33 => "HOS", 34 => "NR+", 35 => "OM",
-        36 => "HNR+", 37 => "CB", 38 => "NPYD", 39 => "NPYL", 40 => "NC=C",
-        41 => "CO2M", 42 => "NSP", 43 => "NSO2", 44 => "STHI", 45 => "NO2",
-        46 => "N=O", 47 => "NAZT", 48 => "NSO", 49 => "O+", 50 => "HO+",
-        51 => "O=+", 52 => "HO=+", 53 => "=N=", 54 => "N+=C", 55 => "NCN+",
-        56 => "NGD+", 57 => "CNN+", 58 => "NPD+", 59 => "OFUR", 60 => "C%-",
-        61 => "NR%", 62 => "NM", 63 => "C5A", 64 => "C5B", 65 => "N5A",
-        66 => "N5B", 67 => "N2OX", 68 => "N3OX", 69 => "NPOX", 70 => "OH2",
-        71 => "HS", 72 => "SM", 73 => "SSOM", 74 => "=S=O", 75 => "-P=C",
-        76 => "N5M", 77 => "CLO4", 78 => "C5", 79 => "N5", 80 => "CIM+",
-        81 => "NIM+", 82 => "N5AX", 87 => "FE+2", 88 => "FE+3", 89 => "F-",
-        90 => "CL-", 91 => "BR-", 92 => "LI+", 93 => "NA+", 94 => "K+",
-        95 => "ZN+2", 96 => "CA+2", 97 => "CU+1", 98 => "CU+2", 99 => "MG+2",
+        1 => "CR",
+        2 => "C=C",
+        3 => "C=O",
+        4 => "CSP",
+        5 => "HC",
+        6 => "OR",
+        7 => "O=C",
+        8 => "NR",
+        9 => "N=C",
+        10 => "NC=O",
+        11 => "F",
+        12 => "CL",
+        13 => "BR",
+        14 => "I",
+        15 => "S",
+        16 => "S=C",
+        17 => "S=O",
+        18 => "=SO2",
+        19 => "SI",
+        20 => "CR4R",
+        21 => "HOR",
+        22 => "CR3R",
+        23 => "HNR",
+        24 => "HOCO",
+        25 => "PO4",
+        26 => "P",
+        27 => "HN=C",
+        28 => "HNCO",
+        29 => "HOCC",
+        30 => "CR4E",
+        31 => "HOH",
+        32 => "O2CM",
+        33 => "HOS",
+        34 => "NR+",
+        35 => "OM",
+        36 => "HNR+",
+        37 => "CB",
+        38 => "NPYD",
+        39 => "NPYL",
+        40 => "NC=C",
+        41 => "CO2M",
+        42 => "NSP",
+        43 => "NSO2",
+        44 => "STHI",
+        45 => "NO2",
+        46 => "N=O",
+        47 => "NAZT",
+        48 => "NSO",
+        49 => "O+",
+        50 => "HO+",
+        51 => "O=+",
+        52 => "HO=+",
+        53 => "=N=",
+        54 => "N+=C",
+        55 => "NCN+",
+        56 => "NGD+",
+        57 => "CNN+",
+        58 => "NPD+",
+        59 => "OFUR",
+        60 => "C%-",
+        61 => "NR%",
+        62 => "NM",
+        63 => "C5A",
+        64 => "C5B",
+        65 => "N5A",
+        66 => "N5B",
+        67 => "N2OX",
+        68 => "N3OX",
+        69 => "NPOX",
+        70 => "OH2",
+        71 => "HS",
+        72 => "SM",
+        73 => "SSOM",
+        74 => "=S=O",
+        75 => "-P=C",
+        76 => "N5M",
+        77 => "CLO4",
+        78 => "C5",
+        79 => "N5",
+        80 => "CIM+",
+        81 => "NIM+",
+        82 => "N5AX",
+        87 => "FE+2",
+        88 => "FE+3",
+        89 => "F-",
+        90 => "CL-",
+        91 => "BR-",
+        92 => "LI+",
+        93 => "NA+",
+        94 => "K+",
+        95 => "ZN+2",
+        96 => "CA+2",
+        97 => "CU+1",
+        98 => "CU+2",
+        99 => "MG+2",
         _ => "?",
     }
 }

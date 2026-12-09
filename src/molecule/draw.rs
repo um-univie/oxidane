@@ -8,6 +8,7 @@
 //! cis/trans tags constrain alkene geometry. Extended stereo classes (allene,
 //! square planar, etc.) are not depicted. Complex bridged cages and macrocycles
 //! use a best-effort projection.
+use crate::portable_math::PortableMath;
 use crate::molecule::{base::Molecule, bond::BondOrder};
 use std::fmt::Write;
 mod cleanup;
@@ -286,8 +287,8 @@ pub trait Draw<M: Molecule> {
                 for (i, &idx) in cycle.iter().enumerate() {
                     let angle = 2.0 * std::f64::consts::PI * i as f64 / cycle.len() as f64;
                     positions[idx] = (
-                        center.0 + radius * angle.cos(),
-                        center.1 + radius * angle.sin(),
+                        center.0 + radius * angle.cos_portable(),
+                        center.1 + radius * angle.sin_portable(),
                     );
                 }
             }
@@ -609,7 +610,7 @@ fn render_highlighted<M: Molecule>(
             }
             let (x, y) = points[i];
             let (xx, yy) = points[j];
-            let length = (xx - x).hypot(yy - y);
+            let length = (xx - x).hypot_portable(yy - y);
             if length < 1e-8 {
                 continue;
             }
@@ -658,7 +659,7 @@ fn render_highlighted<M: Molecule>(
             if let Some(wedge) = wedges.get(&(i, j)) {
                 let (tip, end) = if wedge.center == i { (a, c) } else { (c, a) };
                 let d = (end.0 - tip.0, end.1 - tip.1);
-                let len = d.0.hypot(d.1);
+                let len = d.0.hypot_portable(d.1);
                 let normal = (-d.1 / len * scale * 0.105, d.0 / len * scale * 0.105);
                 write!(
                     svg,
@@ -742,7 +743,7 @@ fn render_highlighted<M: Molecule>(
             let next = points[ring[(k + 1) % ring.len()]];
             let inward = |a: (f64, f64), b: (f64, f64)| {
                 let d = (b.0 - a.0, b.1 - a.1);
-                let len = d.0.hypot(d.1).max(1e-8);
+                let len = d.0.hypot_portable(d.1).max(1e-8);
                 let mut n = (-d.1 / len, d.0 / len);
                 if n.0 * (center.0 - a.0) + n.1 * (center.1 - a.1) < 0.0 {
                     n = (-n.0, -n.1);
@@ -761,7 +762,7 @@ fn render_highlighted<M: Molecule>(
             .map(|k| {
                 let a = inner[k];
                 let b = inner[(k + 1) % inner.len()];
-                (a.0 - b.0).hypot(a.1 - b.1)
+                (a.0 - b.0).hypot_portable(a.1 - b.1)
             })
             .sum::<f64>();
         let dash = perimeter / (perimeter / (scale * 0.14)).round().max(1.0) / 2.0;
@@ -928,7 +929,7 @@ fn note_layer<M: Molecule>(
             .iter()
             .map(|b| b.target())
             .filter(|&j| visible[j])
-            .map(|j| (points[j].1 - y).atan2(points[j].0 - x))
+            .map(|j| (points[j].1 - y).atan2_portable(points[j].0 - x))
             .filter(|a| a.is_finite())
             .collect();
         angles.sort_by(f64::total_cmp);
@@ -949,7 +950,7 @@ fn note_layer<M: Molecule>(
                 .map(|(gap, start)| start + gap / 2.0)
                 .unwrap(),
         };
-        let d = (angle.cos(), angle.sin());
+        let d = (angle.cos_portable(), angle.sin_portable());
         let half = text.chars().count() as f64 * note_size * 0.3;
         let clearance = if labels[i].is_empty() {
             fs * 0.45
@@ -1042,7 +1043,7 @@ mod tests {
                     if !visible[j] {
                         continue;
                     }
-                    let d = (p[i].0 - p[j].0).hypot(p[i].1 - p[j].1);
+                    let d = (p[i].0 - p[j].0).hypot_portable(p[i].1 - p[j].1);
                     assert!((d - 1.0).abs() < 1e-6, "{s}: bond {i}-{j} length {d}");
                 }
             }
@@ -1050,7 +1051,7 @@ mod tests {
                 for j in i + 1..m.len() {
                     if visible[i] && visible[j] {
                         assert!(
-                            (p[i].0 - p[j].0).hypot(p[i].1 - p[j].1) > 0.5,
+                            (p[i].0 - p[j].0).hypot_portable(p[i].1 - p[j].1) > 0.5,
                             "{s}: overlap {i}-{j}"
                         );
                     }

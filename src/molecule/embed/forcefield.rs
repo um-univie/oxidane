@@ -14,6 +14,7 @@
 /// Bond length in Å below which angle terms have no defined direction.
 const MIN_ANGLE_BOND_LENGTH: f64 = 1e-8;
 
+use crate::portable_math::PortableMath;
 use super::bounds::{Geometry, angle_bounds_for_triple};
 use super::torsion_preferences::TORSION_PREFERENCES;
 use crate::bitset::BitSet;
@@ -194,7 +195,7 @@ pub(super) fn collect_angle_bends<T: MoleculeCore>(
                     i,
                     k,
                     j,
-                    cos_theta0: theta0.cos(),
+                    cos_theta0: theta0.cos_portable(),
                 });
             }
         }
@@ -834,7 +835,7 @@ fn angle_bend_energy_and_grad(positions: &[Vector3D], a: &AngleBend, grad: &mut 
 #[cfg(test)]
 fn dihedral_angle(positions: &[Vector3D], i: usize, b: usize, c: usize, j: usize) -> Option<f64> {
     crate::vector::dihedral_cosine_sine(positions[i], positions[b], positions[c], positions[j])
-        .map(|(cosine, sine)| sine.atan2(cosine))
+        .map(|(cosine, sine)| sine.atan2_portable(cosine))
 }
 
 /// One torsion restraint's energy and `dE/d(phi)`, from the dihedral's
@@ -870,7 +871,7 @@ fn torsion_energy(phi: f64, t: &Torsion) -> f64 {
         .iter()
         .enumerate()
         .map(|(index, &(sign, force_constant))| {
-            force_constant * (1.0 + sign * ((index + 1) as f64 * phi).cos())
+            force_constant * (1.0 + sign * ((index + 1) as f64 * phi).cos_portable())
         })
         .sum()
 }
@@ -1036,7 +1037,7 @@ mod tests {
             i: 1,
             k: 0,
             j: 2,
-            cos_theta0: 109.5_f64.to_radians().cos(),
+            cos_theta0: 109.5_f64.to_radians().cos_portable(),
         };
         let mut positions = vec![
             Vector3D::new(0.0, 0.0, 0.0),
@@ -1056,7 +1057,7 @@ mod tests {
         let v = positions[2] - positions[0];
         let cos_theta = u.dot(&v) / (u.length() * v.length());
         assert!(
-            (cos_theta - 109.5_f64.to_radians().cos()).abs() < 1e-3,
+            (cos_theta - 109.5_f64.to_radians().cos_portable()).abs() < 1e-3,
             "expected angle to relax to 109.5 deg, cos(theta)={cos_theta}"
         );
     }
@@ -1067,7 +1068,7 @@ mod tests {
             i: 0,
             k: 1,
             j: 2,
-            cos_theta0: 100.0_f64.to_radians().cos(),
+            cos_theta0: 100.0_f64.to_radians().cos_portable(),
         };
         let positions = vec![
             Vector3D::new(1.3, -0.2, 0.4),

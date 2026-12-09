@@ -321,6 +321,7 @@ impl Cube {
 
 #[cfg(test)]
 mod tests {
+    use crate::portable_math::PortableMath;
     use super::*;
 
     fn sample() -> (Vec<CubeAtom>, Grid) {
@@ -343,7 +344,7 @@ mod tests {
         )
         .unwrap();
         for (i, v) in grid.values.iter_mut().enumerate() {
-            *v = (i as f64 * 0.37).sin() * 10f64.powi(i as i32 % 7 - 4);
+            *v = (i as f64 * 0.37).sin_portable() * 10f64.powi(i as i32 % 7 - 4);
         }
         (atoms, grid)
     }

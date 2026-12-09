@@ -20,6 +20,7 @@ const MIN_INVERSION_NORMAL_SQUARED: f64 = 1e-16;
 /// Squared out-of-plane bond length below which inversion is undefined (Å²).
 const MIN_INVERSION_BOND_SQUARED: f64 = 1e-16;
 
+use crate::portable_math::PortableMath;
 use super::params::UffType;
 use crate::molecule::forcefield::lanes::{LANES, Lanes, horizontal_sum};
 use crate::vector::Vector3D;
@@ -124,7 +125,7 @@ impl VanDerWaalsPairs {
 /// order and again for the electronegativity difference between the ends.
 pub(super) fn rest_length(first: &UffType, second: &UffType, bond_order: f64) -> f64 {
     let (ri, rj) = (first.bond_radius, second.bond_radius);
-    let bond_order_term = -BOND_ORDER_LAMBDA * (ri + rj) * bond_order.ln();
+    let bond_order_term = -BOND_ORDER_LAMBDA * (ri + rj) * bond_order.ln_portable();
 
     // O'Keeffe and Brese: the more the two ends differ in electronegativity,
     // the shorter the bond than the radii alone predict.
@@ -148,7 +149,7 @@ pub(super) fn angle_force_constant(
     first: &UffType,
     third: &UffType,
 ) -> f64 {
-    let cos_theta0 = theta0.cos();
+    let cos_theta0 = theta0.cos_portable();
     let r13_sq = r12 * r12 + r23 * r23 - 2.0 * r12 * r23 * cos_theta0;
     let r13 = r13_sq.sqrt();
     let beta = 2.0 * COULOMB_PREFACTOR / (r12 * r23);
@@ -171,14 +172,14 @@ fn cos_multiple(fold: u32, cos_x: f64) -> f64 {
             c2 * c2 - 6.0 * c2 * sin_sq + sin_sq * sin_sq
         }
         6 => 1.0 + sin_sq * (-32.0 * sin_sq * sin_sq + 48.0 * sin_sq - 18.0),
-        _ => (fold as f64 * cos_x.acos()).cos(),
+        _ => (fold as f64 * cos_x.acos_portable()).cos_portable(),
     }
 }
 
 /// `d/dx cos(n x)` expressed as `-n * sin(n x)`.
 #[inline(always)]
 fn d_cos_multiple(fold: u32, x: f64) -> f64 {
-    -(fold as f64) * (fold as f64 * x).sin()
+    -(fold as f64) * (fold as f64 * x).sin_portable()
 }
 
 #[inline(always)]
@@ -220,7 +221,7 @@ fn angle_and_gradient(positions: &[Vector3D], angle: &Angle) -> Option<(f64, [Ve
         // The angular derivative has no unique direction at collinearity,
         // but the angle and its energy remain defined. Dropping the whole
         // term creates a false zero-energy minimum at 0 and 180 degrees.
-        return Some((cos_theta.acos(), [Vector3D::default(); 3]));
+        return Some((cos_theta.acos_portable(), [Vector3D::default(); 3]));
     }
 
     // d(cos)/d(first) = second/(r1 r2) - cos * first/r1^2, and symmetrically;
@@ -230,12 +231,12 @@ fn angle_and_gradient(positions: &[Vector3D], angle: &Angle) -> Option<(f64, [Ve
     let to_theta = -1.0 / sin_theta;
     let d_i = d_cos_first * to_theta;
     let d_j = d_cos_second * to_theta;
-    Some((cos_theta.acos(), [d_i, -(d_i + d_j), d_j]))
+    Some((cos_theta.acos_portable(), [d_i, -(d_i + d_j), d_j]))
 }
 
 #[inline(always)]
 fn angle_energy_from(angle: &Angle, theta: f64) -> f64 {
-    let cos_theta = theta.cos();
+    let cos_theta = theta.cos_portable();
     match angle.fold {
         None => {
             angle.force_constant
@@ -272,10 +273,10 @@ pub(super) fn angle_energy_and_gradient(
     let Some((theta, d_theta)) = angle_and_gradient(positions, angle) else {
         return 0.0;
     };
-    let (sin_theta, cos_theta) = theta.sin_cos();
+    let (sin_theta, cos_theta) = theta.sin_cos_portable();
     let d_energy = match angle.fold {
         None => {
-            angle.force_constant * (-angle.c1 * sin_theta - 2.0 * angle.c2 * (2.0 * theta).sin())
+            angle.force_constant * (-angle.c1 * sin_theta - 2.0 * angle.c2 * (2.0 * theta).sin_portable())
         }
         Some(fold) => {
             let d_term = if fold == 1 {
@@ -657,7 +658,7 @@ mod tests {
         let mut positions: Vec<Vector3D> = (0..23)
             .map(|index| {
                 let t = index as f64 * 0.77;
-                Vector3D::new(t.sin() * 4.0, t.cos() * 3.0, index as f64 * 0.31)
+                Vector3D::new(t.sin_portable() * 4.0, t.cos_portable() * 3.0, index as f64 * 0.31)
             })
             .collect();
         positions[7] = positions[3];

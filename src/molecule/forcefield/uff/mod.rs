@@ -73,6 +73,7 @@ mod params;
 mod terms;
 pub(crate) mod typing;
 
+use crate::portable_math::PortableMath;
 use super::UntypedAtom;
 use super::lanes;
 use crate::molecule::base::MoleculeCore;
@@ -247,7 +248,7 @@ impl ForceField {
                     let force_constant =
                         terms::angle_force_constant(theta0, r12, r23, types[i], types[j]);
                     let fold = angle_fold(hybridization(molecule, k));
-                    let (sin0, cos0) = theta0.sin_cos();
+                    let (sin0, cos0) = theta0.sin_cos_portable();
                     let c2 = 1.0 / (4.0 * (sin0 * sin0).max(MIN_EQUILIBRIUM_SINE_SQUARED));
                     angles.push(Angle {
                         i,
@@ -615,8 +616,8 @@ pub(crate) fn inversion_parameters<M: MoleculeCore + ?Sized>(
                 .iter()
                 .find(|&&(z, _)| z == atomic_number)?
                 .1;
-            let (c1, c2) = (-4.0 * omega0.to_radians().cos(), 1.0);
-            let c0 = -(c1 * omega0.to_radians().cos() + c2 * (2.0 * omega0).to_radians().cos());
+            let (c1, c2) = (-4.0 * omega0.to_radians().cos_portable(), 1.0);
+            let c0 = -(c1 * omega0.to_radians().cos_portable() + c2 * (2.0 * omega0).to_radians().cos_portable());
             // The coefficient sum is the energy at the flat geometry, so
             // the barrier has to be divided by it: without that, flattening
             // costs 22 times the sum -- 36 kcal/mol for a phosphine, 44 for
@@ -649,7 +650,7 @@ fn torsion_parameters(
     let conjugated = |order: f64| {
         CONJUGATED_TORSION_PREFACTOR
             * (types[b].sp2_torsion_contribution * types[c].sp2_torsion_contribution).sqrt()
-            * (1.0 + TORSION_BOND_ORDER_SCALE * order.ln())
+            * (1.0 + TORSION_BOND_ORDER_SCALE * order.ln_portable())
     };
 
     Some(match (shape_b, shape_c) {

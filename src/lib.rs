@@ -13,6 +13,7 @@ pub mod io;
 pub mod ml;
 pub mod molecular_formula;
 pub mod molecule;
+pub mod portable_math;
 pub mod prelude;
 pub mod random;
 #[cfg(feature = "surge")]

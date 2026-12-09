@@ -16,6 +16,7 @@
 //! its 0.001 e/bohr³ contour radius is off by -22.5 % (Ne) to +17.0 % (Al),
 //! and too small for most second-row p elements. Every atom is neutral.
 
+use crate::portable_math::PortableMath;
 use rayon::prelude::*;
 
 use super::{Grid, positions_bohr};
@@ -92,9 +93,9 @@ impl AtomicDensity {
             .iter()
             .map(|&(c, p, a)| {
                 if p == 0.0 {
-                    c * (-a * r).exp()
+                    c * (-a * r).exp_portable()
                 } else {
-                    c * r.powf(p) * (-a * r).exp()
+                    c * r.powf_portable(p) * (-a * r).exp_portable()
                 }
             })
             .sum()
@@ -222,7 +223,7 @@ pub fn slater_atom(z: u8, electrons: u32) -> Option<SlaterAtom> {
         .map(|shell| {
             let two_n = 2.0 * shell.effective_n;
             let alpha = 2.0 * shell.exponent;
-            let normalisation = (alpha.ln() * (two_n + 1.0) - ln_gamma(two_n + 1.0)).exp();
+            let normalisation = (alpha.ln_portable() * (two_n + 1.0) - ln_gamma(two_n + 1.0)).exp_portable();
             let c = f64::from(shell.electrons) * normalisation / (4.0 * std::f64::consts::PI);
             (c, two_n - 2.0, alpha)
         })
@@ -273,7 +274,7 @@ fn ln_gamma(x: f64) -> f64 {
             sum + c / (x + (i + 1) as f64)
         });
     let t = x + G + 0.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + series.ln()
+    0.5 * (2.0 * std::f64::consts::PI).ln_portable() + (x + 0.5) * t.ln_portable() - t + series.ln_portable()
 }
 
 /// Promolecular electron density of `molecule` at every point of `grid`,
@@ -411,12 +412,12 @@ mod tests {
         let mut factorial = 1.0f64;
         for n in 1..20 {
             assert!(
-                (ln_gamma(n as f64) - factorial.ln()).abs() < 1e-12,
+                (ln_gamma(n as f64) - factorial.ln_portable()).abs() < 1e-12,
                 "Γ({n})"
             );
             factorial *= n as f64;
         }
-        assert!((ln_gamma(0.5) - PI.sqrt().ln()).abs() < 1e-12);
+        assert!((ln_gamma(0.5) - PI.sqrt().ln_portable()).abs() < 1e-12);
     }
 
     #[test]

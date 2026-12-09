@@ -74,3 +74,38 @@ fn conformer_ensembles_are_reproducible_and_cover_more_than_one_minimum() {
     );
     assert!(molecule.embed_conformers(0, &config).unwrap().is_empty());
 }
+
+/// FNV-1a over the bit patterns, so the expected value below pins every bit.
+fn bits_hash(values: impl IntoIterator<Item = f64>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for value in values {
+        for byte in value.to_bits().to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Embedding, MMFF94 relaxation and torsion search end in the same bits on
+/// every platform and CPU: the elementary functions come from
+/// `crate::portable_math`, not from the platform's maths library, whose
+/// variants differ in the last place by CPU feature (glibc) and by operating
+/// system. Continuous integration runs this on Linux, macOS and Windows, and
+/// on x86-64 and aarch64; one expected value serves them all.
+#[test]
+fn conformers_and_energies_are_the_same_bits_on_every_platform() {
+    use crate::molecule::embed::{Embed3D, EmbedConfig};
+    let molecule = MolecularGraph::from_smiles_single("CC(C)Cc1ccc(cc1)[C@@H](C)C(=O)O").unwrap();
+    let conformer = molecule.embed_3d_with_config(&EmbedConfig::default()).unwrap();
+    let coordinates = bits_hash(conformer.positions.iter().flat_map(|p| [p.x, p.y, p.z]));
+    let energy = conformer.energy().unwrap().to_bits();
+    assert_eq!(
+        (coordinates, energy),
+        (EXPECTED_CONFORMER_BITS, EXPECTED_ENERGY_BITS),
+        "coordinates hash {coordinates:#018x}, energy bits {energy:#018x}"
+    );
+}
+
+const EXPECTED_CONFORMER_BITS: u64 = 0x5b2c_b8cf_033f_9ce3;
+const EXPECTED_ENERGY_BITS: u64 = 0x4037_ca25_c17f_4306;

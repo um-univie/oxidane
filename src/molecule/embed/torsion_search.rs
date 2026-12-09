@@ -55,6 +55,7 @@ const MIN_TRANSFORM_AXIS_NORM: f64 = 1e-9;
 /// Dimensionless sine threshold for treating directions as parallel.
 const PARALLEL_DIRECTION_SINE: f64 = 1e-9;
 
+use crate::portable_math::PortableMath;
 use super::chirality::StereoConstraints;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
@@ -813,8 +814,8 @@ fn invert_ring(positions: &mut [Vector3D], ring: &[usize], branches: &[Vec<(usiz
             }
         } else {
             let axis = axis * (1.0 / sine);
-            let angle = sine.atan2(cosine);
-            let (sin, cos) = angle.sin_cos();
+            let angle = sine.atan2_portable(cosine);
+            let (sin, cos) = angle.sin_cos_portable();
             Box::new(move |offset: Vector3D| {
                 offset * cos + axis.cross(&offset) * sin + axis * (axis.dot(&offset) * (1.0 - cos))
             })

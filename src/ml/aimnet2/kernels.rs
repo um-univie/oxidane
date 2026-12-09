@@ -3,6 +3,7 @@
 //! backward pass, and the [`Real`] trait that lets the network run in single
 //! or double precision.
 
+use crate::portable_math::PortableMath;
 use super::D3Params;
 use super::gemm;
 use chemistry_consts::{BOHR_RADIUS_ANGSTROM, HARTREE_EV};
@@ -106,7 +107,7 @@ impl Real for f64 {
         let inverse_sqrt_two_pi = 0.5 * std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
         for ((o, &x), &g) in out.iter_mut().zip(x).zip(grad) {
             let phi = 0.5 * (1.0 + erf(x * std::f64::consts::FRAC_1_SQRT_2));
-            *o = g * (phi + x * inverse_sqrt_two_pi * (-0.5 * x * x).exp());
+            *o = g * (phi + x * inverse_sqrt_two_pi * (-0.5 * x * x).exp_portable());
         }
     }
     fn convolve(op: &Convolution, features: &[f64], env: &[f64], n: usize, a: usize, s: usize) -> Vec<f64> {
@@ -156,7 +157,7 @@ pub(super) fn erf(x: f64) -> f64 {
                 break;
             }
         }
-        std::f64::consts::FRAC_2_SQRT_PI * (-x2).exp() * sum
+        std::f64::consts::FRAC_2_SQRT_PI * (-x2).exp_portable() * sum
     } else {
         1.0 - erfc_continued_fraction(a)
     };
@@ -182,7 +183,7 @@ fn erfc_continued_fraction(x: f64) -> f64 {
             break;
         }
     }
-    (-x * x).exp() / (f * std::f64::consts::PI.sqrt())
+    (-x * x).exp_portable() / (f * std::f64::consts::PI.sqrt())
 }
 
 /// Which atoms lie within the cutoff of each atom: one row per atom, padded
@@ -249,7 +250,7 @@ impl Environment<'_> {
             return None;
         }
         let u = [r[0] / d, r[1] / d, r[2] / d];
-        let fc = 0.5 * ((std::f64::consts::PI * d.max(1e-6) / self.cutoff).cos() + 1.0);
+        let fc = 0.5 * ((std::f64::consts::PI * d.max(1e-6) / self.cutoff).cos_portable() + 1.0);
         Some((d, u, fc))
     }
 
@@ -260,7 +261,7 @@ impl Environment<'_> {
             for m in 0..w {
                 let Some((d, u, fc)) = self.pair(x, i, self.neighbours[i * w + m]) else { continue };
                 for (k, shift) in self.shifts.iter().enumerate() {
-                    let g = (-self.eta * (d - shift) * (d - shift)).exp() * fc;
+                    let g = (-self.eta * (d - shift) * (d - shift)).exp_portable() * fc;
                     let base = ((i * w + m) * s + k) * 4;
                     out[base] = g;
                     out[base + 1] = g * u[0];
@@ -282,11 +283,11 @@ impl Environment<'_> {
                 let Some((d, u, fc)) = self.pair(x, i, j) else { continue };
                 let j = j as usize;
                 let dfc = -0.5 * (std::f64::consts::PI / self.cutoff)
-                    * (std::f64::consts::PI * d / self.cutoff).sin();
+                    * (std::f64::consts::PI * d / self.cutoff).sin_portable();
                 let mut dl_dd = 0.0;
                 let mut dl_du = [0.0; 3];
                 for (k, shift) in self.shifts.iter().enumerate() {
-                    let e = (-self.eta * (d - shift) * (d - shift)).exp();
+                    let e = (-self.eta * (d - shift) * (d - shift)).exp_portable();
                     let g = e * fc;
                     let base = ((i * w + m) * s + k) * 4;
                     let v = &grad[base + 1..base + 4];
@@ -563,12 +564,12 @@ impl Coulomb {
             // exp(-1 / (1 - x²)) / e, flat at zero and gone at the cutoff.
             let x = (d / self.cutoff).min(1.0 - 1e-6);
             let one_minus = 1.0 - x * x;
-            let fc = (-1.0 / one_minus).exp() / 0.36787944117144233;
+            let fc = (-1.0 / one_minus).exp_portable() / 0.36787944117144233;
             let dfc = if d / self.cutoff < 1.0 - 1e-6 { fc * (-2.0 * x / (one_minus * one_minus)) / self.cutoff } else { 0.0 };
             (fc, dfc)
         } else if d < self.cutoff {
             let arg = std::f64::consts::PI * d.max(1e-6) / self.cutoff;
-            (0.5 * (arg.cos() + 1.0), -0.5 * (std::f64::consts::PI / self.cutoff) * arg.sin())
+            (0.5 * (arg.cos_portable() + 1.0), -0.5 * (std::f64::consts::PI / self.cutoff) * arg.sin_portable())
         } else {
             (0.0, 0.0)
         }
@@ -736,7 +737,7 @@ impl Dispersion<'_> {
 
     /// The counting function of a pair and its derivative in the distance.
     fn counting(d: f64, rcov: f64) -> (f64, f64) {
-        let f = 1.0 / (1.0 + (-D3_K1 * (rcov / d - 1.0)).exp());
+        let f = 1.0 / (1.0 + (-D3_K1 * (rcov / d - 1.0)).exp_portable());
         (f, -f * (1.0 - f) * D3_K1 * rcov / (d * d))
     }
 
@@ -823,7 +824,7 @@ impl Dispersion<'_> {
                         let c6 = t.c6[row_ij + p * refs + q];
                         let di = cn[i] - t.cn_ref[row_ij + p * refs + q];
                         let dj = cn[j] - t.cn_ref[row_ji + q * refs + p];
-                        let l = exponent.exp();
+                        let l = exponent.exp_portable();
                         w += l;
                         z += c6 * l;
                         w_i += l * di;

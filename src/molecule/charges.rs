@@ -145,6 +145,7 @@ fn slater_exponent(n: u8, radius_bohr: f64) -> f64 {
 /// minus its overlap with B's distribution, expanded over the auxiliary
 /// integrals `A_k` and `B_k` ([`fill_auxiliary_a`], [`fill_auxiliary_b`]).
 pub(crate) mod slater {
+    use crate::portable_math::PortableMath;
     use std::f64::consts::PI;
 
     /// Below this internuclear distance, in Bohr, the two-center expansion
@@ -234,13 +235,13 @@ pub(crate) mod slater {
         for k in (0..m).rev() {
             polynomial = polynomial * ar + (m - k) as f64 / (m as f64 * FACTORIAL[k]);
         }
-        (1.0 - (-ar).exp() * polynomial) / r
+        (1.0 - (-ar).exp_portable() * polynomial) / r
     }
 
     /// `A_k(p) = integral from 1 to infinity of x^k e^(-p x) dx`, by upward
     /// recurrence from `A_0 = e^-p / p` -- stable in this direction.
     fn fill_auxiliary_a(values: &mut [f64], max_k: usize, p: f64) {
-        let exp_neg_p = (-p).exp();
+        let exp_neg_p = (-p).exp_portable();
         let inverse_p = 1.0 / p;
         let mut value = exp_neg_p * inverse_p;
         values[0] = value;
@@ -282,7 +283,7 @@ pub(crate) mod slater {
             return;
         }
 
-        let (exp_q, exp_neg_q, inverse_q) = (q.exp(), (-q).exp(), 1.0 / q);
+        let (exp_q, exp_neg_q, inverse_q) = (q.exp_portable(), (-q).exp_portable(), 1.0 / q);
         let mut value = (exp_q - exp_neg_q) * inverse_q;
         values[0] = value;
         for (index, slot) in values[1..=max_k].iter_mut().enumerate() {

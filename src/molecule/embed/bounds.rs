@@ -23,6 +23,7 @@ const DOUBLE_BOND_RADIUS_SCALE: f64 = 0.87;
 const TRIPLE_BOND_RADIUS_SCALE: f64 = 0.78;
 const QUADRUPLE_BOND_RADIUS_SCALE: f64 = 0.70;
 
+use crate::portable_math::PortableMath;
 use super::EmbedError;
 use crate::bitset::BitSet;
 use crate::molecule::forcefield::lanes::{self, LANES, Lanes};
@@ -472,7 +473,7 @@ fn ring_angle_bounds<T: MoleculeCore>(
     };
     let cosine = (r_ik * r_ik + r_kj * r_kj - r_lj * r_lj - r_il * r_il)
         / (2.0 * (r_ik * r_kj + r_lj * r_il));
-    let centre = cosine.clamp(-1.0, 1.0).acos();
+    let centre = cosine.clamp(-1.0, 1.0).acos_portable();
     let tol = 3.0_f64.to_radians();
     (
         (centre - tol).max(0.0),
@@ -496,7 +497,7 @@ fn regular_polygon_angle_bounds(ring_size: usize) -> (f64, f64) {
 fn triangle_angle(a: f64, b: f64, c: f64) -> f64 {
     ((a * a + b * b - c * c) / (2.0 * a * b))
         .clamp(-1.0, 1.0)
-        .acos()
+        .acos_portable()
 }
 
 /// The nominal length of the `a`-`b` bond: the two covalent radii, scaled
@@ -577,7 +578,7 @@ fn cyclic_polygon_angles(sides: &[f64]) -> Option<Vec<f64>> {
     let subtended = |radius: f64| -> f64 {
         sides
             .iter()
-            .map(|side| 2.0 * (side / (2.0 * radius)).min(1.0).asin())
+            .map(|side| 2.0 * (side / (2.0 * radius)).min(1.0).asin_portable())
             .sum()
     };
 
@@ -603,7 +604,7 @@ fn cyclic_polygon_angles(sides: &[f64]) -> Option<Vec<f64>> {
         }
     }
     let radius = 0.5 * (low + high);
-    let half = |side: f64| (side / (2.0 * radius)).min(1.0).asin();
+    let half = |side: f64| (side / (2.0 * radius)).min(1.0).asin_portable();
     Some(
         (0..sides.len())
             .map(|position| {
@@ -1221,11 +1222,11 @@ const MAX_CLOSED_RING: usize = 5;
 /// out in a plane and the two arrangements differ only in the sign of the
 /// far end's perpendicular offset.
 fn fourteen_distance(first: f64, middle: f64, last: f64, near: f64, far: f64, cis: bool) -> f64 {
-    let x = middle - last * far.cos() - first * near.cos();
+    let x = middle - last * far.cos_portable() - first * near.cos_portable();
     let y = if cis {
-        last * far.sin() - first * near.sin()
+        last * far.sin_portable() - first * near.sin_portable()
     } else {
-        last * far.sin() + first * near.sin()
+        last * far.sin_portable() + first * near.sin_portable()
     };
     (x * x + y * y).sqrt()
 }
@@ -1253,7 +1254,7 @@ fn intersect_bounds(bounds: &mut SquareMatrix<f64>, a: usize, b: usize, lower: f
 }
 
 fn law_of_cosines_distance(d1: f64, d2: f64, theta: f64) -> f64 {
-    (d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * theta.cos())
+    (d1 * d1 + d2 * d2 - 2.0 * d1 * d2 * theta.cos_portable())
         .max(0.0)
         .sqrt()
 }
@@ -1475,9 +1476,9 @@ fn apply_aromatic_ring_bounds<T: MoleculeCore>(
         let Some((side_min, side_max)) = regular_chord_bounds(&ring, bounds, size) else {
             continue;
         };
-        let base = (std::f64::consts::PI / size as f64).sin();
+        let base = (std::f64::consts::PI / size as f64).sin_portable();
         for step in 2..=(size / 2) {
-            let ratio = (step as f64 * std::f64::consts::PI / size as f64).sin() / base;
+            let ratio = (step as f64 * std::f64::consts::PI / size as f64).sin_portable() / base;
             let lower = side_min * ratio - RING_CHORD_TOLERANCE;
             let upper = side_max * ratio + RING_CHORD_TOLERANCE;
             for start in 0..size {
@@ -1841,10 +1842,10 @@ mod tests {
             .map(|atom| {
                 let t = atom as f64;
                 crate::vector::Vector4D::new(
-                    (1.3 * t).sin() * 2.0,
-                    (0.7 * t).cos() * 1.5,
+                    (1.3 * t).sin_portable() * 2.0,
+                    (0.7 * t).cos_portable() * 1.5,
                     0.2 * t,
-                    (2.1 * t).sin() * 0.5,
+                    (2.1 * t).sin_portable() * 0.5,
                 )
             })
             .collect();

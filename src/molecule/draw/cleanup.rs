@@ -1,11 +1,12 @@
 //! Optional deterministic 2D refinement, independent of 3D force fields.
+use crate::portable_math::PortableMath;
 use super::*;
 type Point = (f64, f64);
 fn sub(a: Point, b: Point) -> Point {
     (a.0 - b.0, a.1 - b.1)
 }
 fn length(a: Point) -> f64 {
-    a.0.hypot(a.1)
+    a.0.hypot_portable(a.1)
 }
 
 struct Spring {
@@ -162,7 +163,7 @@ impl Problem {
             if r < 1e-8 {
                 // Index-derived perturbation breaks exact coincidences.
                 let t = ((a * 37 + b * 17) % 360) as f64 * std::f64::consts::PI / 180.0;
-                d = (t.cos() * 1e-6, t.sin() * 1e-6);
+                d = (t.cos_portable() * 1e-6, t.sin_portable() * 1e-6);
                 r = 1e-6;
             }
             let error = if repulsive {

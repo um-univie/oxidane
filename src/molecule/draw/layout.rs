@@ -1,3 +1,4 @@
+use crate::portable_math::PortableMath;
 use super::*;
 use crate::molecule::topology::smallest_rings;
 use rustc_hash::FxHashMap;
@@ -44,7 +45,7 @@ fn inside(q: Point, ring: &[usize], p: &[Point]) -> bool {
 }
 
 fn distance(a: Point, b: Point) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    (a.0 - b.0).hypot_portable(a.1 - b.1)
 }
 
 /// Deterministic unit-bond layout. Ring templates are placed before branches.
@@ -130,13 +131,13 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                         || (anchors[1] + 1) % ring.len() == anchors[0]);
                 let bridged = anchors.len() > 2 || (anchors.len() == 2 && !shared_edge);
                 let count = ring.len();
-                let radius = 0.5 / (PI / count as f64).sin();
+                let radius = 0.5 / (PI / count as f64).sin_portable();
                 let anchor = ring.iter().position(|&i| placed[i]).unwrap();
                 let a = ring[anchor];
                 let template: Vec<_> = (0..count)
                     .map(|k| {
                         let t = 2.0 * PI * (k as f64 - anchor as f64) / count as f64;
-                        (radius * t.cos() - radius, radius * t.sin())
+                        (radius * t.cos_portable() - radius, radius * t.sin_portable())
                     })
                     .collect();
                 let mut best = (f64::INFINITY, Vec::new());
@@ -150,10 +151,10 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
                             break;
                         }
                         let angle = second.map_or(step as f64 * PI / 12.0, |(k, &i)| {
-                            (p[i].1 - p[a].1).atan2(p[i].0 - p[a].0)
-                                - (template[k].1 * flip).atan2(template[k].0)
+                            (p[i].1 - p[a].1).atan2_portable(p[i].0 - p[a].0)
+                                - (template[k].1 * flip).atan2_portable(template[k].0)
                         });
-                        let (s, c) = angle.sin_cos();
+                        let (s, c) = angle.sin_cos_portable();
                         let trial: Vec<_> = template
                             .iter()
                             .map(|&(x, y)| {
@@ -240,22 +241,22 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
             let (mut sx, mut sy) = (0.0, 0.0);
             for b in &neighbors {
                 let v = p[b.target()];
-                let phi = (v.1 - p[i].1).atan2(v.0 - p[i].0);
+                let phi = (v.1 - p[i].1).atan2_portable(v.0 - p[i].0);
                 directions.extend([phi + 2.0 * PI / 3.0, phi - 2.0 * PI / 3.0]);
                 let d = distance(v, p[i]).max(1e-6);
                 sx += (v.0 - p[i].0) / d;
                 sy += (v.1 - p[i].1) / d;
             }
-            if neighbors.len() > 1 && sx.hypot(sy) > 1e-6 {
-                directions.push((-sy).atan2(-sx));
+            if neighbors.len() > 1 && sx.hypot_portable(sy) > 1e-6 {
+                directions.push((-sy).atan2_portable(-sx));
             }
             let mut best = (f64::INFINITY, (0.0, 0.0));
             for (step, &t) in directions.iter().enumerate() {
-                let q = (p[i].0 + t.cos(), p[i].1 + t.sin());
+                let q = (p[i].0 + t.cos_portable(), p[i].1 + t.sin_portable());
                 let mut score = step as f64 * 1e-6;
                 for b in &neighbors {
                     let v = p[b.target()];
-                    let cos = ((v.0 - p[i].0) * t.cos() + (v.1 - p[i].1) * t.sin())
+                    let cos = ((v.0 - p[i].0) * t.cos_portable() + (v.1 - p[i].1) * t.sin_portable())
                         / distance(v, p[i]).max(1e-6);
                     score += (cos - if linear { -1.0 } else { -0.5 }).powi(2) * 2.0;
                 }
@@ -345,14 +346,14 @@ fn orient_components<M: Molecule>(m: &M, p: &mut [Point], visible: &[bool]) {
             xy += x * y;
             yy += y * y;
         }
-        let mut angle = if (xx - yy).hypot(2.0 * xy) < 1e-7 {
+        let mut angle = if (xx - yy).hypot_portable(2.0 * xy) < 1e-7 {
             0.0
         } else {
-            -0.5 * (2.0 * xy).atan2(xx - yy)
+            -0.5 * (2.0 * xy).atan2_portable(xx - yy)
         };
         let snapped = (angle / (PI / 6.0)).round() * (PI / 6.0);
         angle = snapped;
-        let (s, c) = angle.sin_cos();
+        let (s, c) = angle.sin_cos_portable();
         for &i in &ids {
             let (x, y) = (p[i].0 - center.0, p[i].1 - center.1);
             p[i] = (x * c - y * s, x * s + y * c);
@@ -428,7 +429,7 @@ fn place_bridges<M: Molecule>(
                 let trial: Vec<_> = (0..path.len())
                     .map(|j| {
                         let t = j as f64 / steps;
-                        let h = height * (PI * t).sin();
+                        let h = height * (PI * t).sin_portable();
                         (a.0 + d.0 * t + normal.0 * h, a.1 + d.1 * t + normal.1 * h)
                     })
                     .collect();
@@ -544,7 +545,7 @@ mod tests {
                 .iter()
                 .map(|b| {
                     let q = p[b.target()];
-                    (q.1 - p[i].1).atan2(q.0 - p[i].0)
+                    (q.1 - p[i].1).atan2_portable(q.0 - p[i].0)
                 })
                 .collect();
             angles.sort_by(f64::total_cmp);

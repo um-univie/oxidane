@@ -1,4 +1,5 @@
 //! Projection of the graph's index-relative stereo tags into drawing geometry.
+use crate::portable_math::PortableMath;
 use super::*;
 use crate::molecule::chirality::ChiralClass;
 use rustc_hash::FxHashSet;
@@ -131,7 +132,7 @@ pub(super) fn enforce_double_bonds<M: Molecule>(m: &M, p: &mut [Point], visible:
                         continue;
                     }
                     let d = sub(p[j], p[i]);
-                    let l = d.0.hypot(d.1).max(1e-8);
+                    let l = d.0.hypot_portable(d.1).max(1e-8);
                     let f = (l - 1.0) * 0.18 / l;
                     if !fixed.contains(&i) {
                         p[i].0 += d.0 * f;
@@ -418,7 +419,7 @@ mod tests {
                         *q = (-q.0, q.1);
                     }
                     if transform == 3 {
-                        let (s, c) = 0.73_f64.sin_cos();
+                        let (s, c) = 0.73_f64.sin_cos_portable();
                         *q = (q.0 * c - q.1 * s, q.0 * s + q.1 * c);
                     }
                 }

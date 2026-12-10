@@ -30,7 +30,7 @@ requirements of SMARTS including:
 */
 
 use crate::bitset::BitSet;
-use crate::graph_algorithms::monomorphism::Monomorphism;
+use crate::graph_algorithms::monomorphism::{Monomorphism, symmetry_breaking_constraints};
 use crate::int_map::IntMap;
 use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::molecule::bond::BondOrder;
@@ -212,6 +212,9 @@ pub struct MoleculeMatchContext {
     /// How many atoms have each number of bonds.
     degree_counts: Vec<u32>,
     pub(crate) ring_info: std::sync::OnceLock<RingInfo>,
+    /// Which atoms lie on a ring, worked out on the first pattern with a
+    /// ring.
+    cyclic_atoms: std::sync::OnceLock<BitSet>,
     atom_count: usize,
 }
 
@@ -222,8 +225,19 @@ impl MoleculeMatchContext {
             element_counts: element_counts(molecule.atomic_numbers()),
             degree_counts: degree_counts(molecule),
             ring_info: std::sync::OnceLock::new(),
+            cyclic_atoms: std::sync::OnceLock::new(),
             atom_count: molecule.number_of_atoms(),
         }
+    }
+
+    /// Which atoms of `molecule`, which this context must describe, lie on a
+    /// ring.
+    fn cyclic_atoms(&self, molecule: &MolecularGraph) -> &BitSet {
+        self.cyclic_atoms
+            .get_or_init(|| match self.ring_info.get() {
+                Some(rings) => rings.cyclic_atoms.clone(),
+                None => molecule.cyclic_atoms(),
+            })
     }
 
     /// The ring analysis of `molecule`, which this context must describe.
@@ -326,6 +340,7 @@ impl MoleculeMatchContext {
             element_counts,
             degree_counts,
             ring_info,
+            cyclic_atoms: std::sync::OnceLock::new(),
             atom_count,
         }
     }
@@ -824,6 +839,315 @@ fn total_hydrogens(molecule: &MolecularGraph, atom: usize) -> usize {
     molecule.number_of_bonded_element(atom, 1)
 }
 
+/// What the search needs to know about a pattern, independent of the
+/// molecule: worked out once by [`CompiledSmarts`], or for each
+/// [`SMARTSMatcher`] made from a bare pattern.
+#[derive(Debug, Clone, Default)]
+struct PatternTables {
+    /// Per pattern atom, whether its expression asks about chirality, which
+    /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
+    /// Worked out once here rather than for every candidate atom, where
+    /// walking the expression tree was a sixth of a MACCS fingerprint.
+    atom_stereo: Vec<bool>,
+    /// Whether anything in the pattern asks about stereochemistry at all.
+    stereo: bool,
+    /// Per pattern atom, the elements and aromaticity its expression allows
+    /// ([`atom_test`]), checked before the expression and in place of it
+    /// when they are the whole expression.
+    tests: Vec<AtomTest>,
+    /// The pattern's bonds as atom pairs, in the pattern's order.
+    edges: Vec<(usize, usize)>,
+    /// Per pattern atom, how many distinct pattern atoms it is bonded to: an
+    /// atom standing for it needs at least that many bonds, since distinct
+    /// pattern atoms stand for distinct molecule atoms.
+    degrees: Vec<usize>,
+    /// Per pattern bond, the bond orders it allows ([`pattern_bond_orders`]),
+    /// or `None` to evaluate its expression.
+    bond_orders: Vec<Option<u16>>,
+    /// Per pattern atom, whether it lies on a cycle of the pattern. A cycle
+    /// laid over a molecule injectively is a cycle of the molecule, so only a
+    /// ring atom can stand for such an atom. Empty when the pattern has no
+    /// cycle.
+    cyclic: Vec<bool>,
+    /// Order constraints from the pattern's automorphisms
+    /// ([`pattern_symmetry`]), for searches that need one mapping per set of
+    /// symmetric ones; empty when not worked out.
+    symmetry: Vec<(usize, usize)>,
+    /// The same for the automorphisms that fix atom 0, for rooted searches.
+    rooted_symmetry: Vec<(usize, usize)>,
+}
+
+impl PatternTables {
+    /// Fills the tables for `pattern`. The pattern's cycles and symmetry are
+    /// worked out only when asked for, for a pattern compiled to be matched
+    /// many times: a one-off match would spend longer on them than they save.
+    fn fill(&mut self, pattern: &CxSMARTSPattern, thorough: bool) {
+        let atom_count = pattern.atoms.len();
+        self.atom_stereo.clear();
+        self.atom_stereo.extend(
+            pattern
+                .atoms
+                .iter()
+                .map(super::smarts_stereo::has_atom_stereo),
+        );
+        self.stereo = super::smarts_stereo::has_stereo(pattern);
+        self.edges.clear();
+        self.edges
+            .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
+        self.degrees.clear();
+        self.degrees.resize(atom_count, 0);
+        for (index, &(a, b)) in self.edges.iter().enumerate() {
+            let repeated = self.edges[..index]
+                .iter()
+                .any(|&(c, d)| (c, d) == (a, b) || (c, d) == (b, a));
+            if a != b && !repeated && a < atom_count && b < atom_count {
+                self.degrees[a] += 1;
+                self.degrees[b] += 1;
+            }
+        }
+        self.bond_orders.clear();
+        self.bond_orders.extend(
+            pattern
+                .bonds
+                .iter()
+                .map(|(_, _, expr)| pattern_bond_orders(expr)),
+        );
+        self.cyclic.clear();
+        if thorough {
+            self.fill_cyclic(atom_count);
+        }
+        self.fill_tests(pattern);
+        self.symmetry.clear();
+        self.rooted_symmetry.clear();
+        if thorough {
+            (self.symmetry, self.rooted_symmetry) = pattern_symmetry(pattern, &self.degrees);
+        }
+    }
+
+    /// Marks the atoms on a cycle of the pattern: an atom of a bond whose
+    /// ends stay connected without it.
+    fn fill_cyclic(&mut self, atom_count: usize) {
+        self.cyclic.clear();
+        // A forest has fewer bonds than atoms by its number of trees, and a
+        // pattern without ring closures is one.
+        let mut parent: Vec<usize> = (0..atom_count).collect();
+        fn root(parent: &mut [usize], mut node: usize) -> usize {
+            while parent[node] != node {
+                parent[node] = parent[parent[node]];
+                node = parent[node];
+            }
+            node
+        }
+        let mut has_cycle = false;
+        for &(a, b) in &self.edges {
+            if a >= atom_count || b >= atom_count || a == b {
+                continue;
+            }
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            if ra == rb {
+                has_cycle = true;
+            } else {
+                parent[ra] = rb;
+            }
+        }
+        if !has_cycle {
+            return;
+        }
+        self.cyclic.resize(atom_count, false);
+        for (skip, &(a, b)) in self.edges.iter().enumerate() {
+            if a >= atom_count || b >= atom_count || a == b {
+                continue;
+            }
+            // Whether `b` is reachable from `a` without bond `skip`.
+            let mut parent: Vec<usize> = (0..atom_count).collect();
+            for (index, &(c, d)) in self.edges.iter().enumerate() {
+                if index != skip && c < atom_count && d < atom_count {
+                    let (rc, rd) = (root(&mut parent, c), root(&mut parent, d));
+                    parent[rc] = rd;
+                }
+            }
+            if root(&mut parent, a) == root(&mut parent, b) {
+                self.cyclic[a] = true;
+                self.cyclic[b] = true;
+            }
+        }
+    }
+
+    fn fill_tests(&mut self, pattern: &CxSMARTSPattern) {
+        self.tests.clear();
+        self.tests.extend(
+            pattern
+                .atoms
+                .iter()
+                .zip(&self.atom_stereo)
+                .map(|(expr, &stereo)| {
+                    if stereo {
+                        // Accepted here and checked once the mapping is
+                        // complete.
+                        AtomTest {
+                            exact: true,
+                            ..AtomTest::OPEN
+                        }
+                    } else {
+                        atom_test(expr)
+                    }
+                }),
+        );
+    }
+}
+
+/// Pairs of pattern atoms whose molecule atoms must come in order; see
+/// [`Monomorphism::order_constraints`].
+type OrderConstraints = Vec<(usize, usize)>;
+
+/// Order constraints breaking a pattern's symmetry, for every mapping and for
+/// mappings with atom 0 held fixed; see
+/// [`symmetry_breaking_constraints`](crate::graph_algorithms::monomorphism::symmetry_breaking_constraints).
+///
+/// An automorphism here maps every atom to one with an equal expression and
+/// every bond to one with an equal expression, so a mapping and its composite
+/// with the automorphism match the same molecules. Patterns with dative or
+/// directional bonds, whose expressions read the bond's direction, or with
+/// repeated bonds get none, and so does a pattern with more than
+/// `MAX_AUTOMORPHISMS` automorphisms.
+fn pattern_symmetry(
+    pattern: &CxSMARTSPattern,
+    degrees: &[usize],
+) -> (OrderConstraints, OrderConstraints) {
+    const MAX_AUTOMORPHISMS: usize = 5040;
+    fn oriented(expr: &BondExpression) -> bool {
+        match expr {
+            BondExpression::Coordinate
+            | BondExpression::CoordinateIn
+            | BondExpression::DirectionalUp
+            | BondExpression::DirectionalDown
+            | BondExpression::DirectionalUpOrUnspec
+            | BondExpression::DirectionalDownOrUnspec => true,
+            BondExpression::Not(inner) => oriented(inner),
+            BondExpression::Logical { operands, .. } => operands.iter().any(oriented),
+            _ => false,
+        }
+    }
+    let n = pattern.atoms.len();
+    let none = (Vec::new(), Vec::new());
+    if n < 2 || pattern.is_reaction || pattern.bonds.iter().any(|(_, _, expr)| oriented(expr)) {
+        return none;
+    }
+    let mut bond_between: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut adjacency = vec![Vec::new(); n];
+    for (index, &(a, b, _)) in pattern.bonds.iter().enumerate() {
+        if a == b || a >= n || b >= n || bond_between.insert((a.min(b), a.max(b)), index).is_some()
+        {
+            return none;
+        }
+        adjacency[a].push(b);
+        adjacency[b].push(a);
+    }
+    let edges: Vec<(usize, usize)> = pattern.bonds.iter().map(|&(a, b, _)| (a, b)).collect();
+    let search = Monomorphism {
+        pattern_node_count: n,
+        pattern_edges: &edges,
+        target_node_count: n,
+        neighbours: |node: usize, out: &mut Vec<usize>| out.extend(&adjacency[node]),
+        node_match: |a: usize, b: usize| {
+            degrees[a] == degrees[b] && pattern.atoms[a] == pattern.atoms[b]
+        },
+        edge_match: |edge: usize, a: usize, b: usize| {
+            bond_between
+                .get(&(a.min(b), a.max(b)))
+                .is_some_and(|&other| pattern.bonds[other].2 == pattern.bonds[edge].2)
+        },
+        node_cost: &[],
+        order_constraints: &[],
+    };
+    // A bijection that keeps every bond, onto a pattern with as many bonds,
+    // is an automorphism.
+    let mut automorphisms = Vec::new();
+    search.run(&mut |assignment| {
+        automorphisms.push(assignment.to_vec());
+        automorphisms.len() <= MAX_AUTOMORPHISMS
+    });
+    if automorphisms.len() > MAX_AUTOMORPHISMS {
+        return none;
+    }
+    let rooted: Vec<Vec<usize>> = automorphisms
+        .iter()
+        .filter(|g| g[0] == 0)
+        .cloned()
+        .collect();
+    (
+        symmetry_breaking_constraints(&automorphisms),
+        symmetry_breaking_constraints(&rooted),
+    )
+}
+
+/// A SMARTS pattern prepared for matching many molecules.
+///
+/// Everything the search works out about the pattern alone -- what each atom
+/// and bond allows, and the order constraints that keep one mapping out of
+/// each set the pattern's symmetry turns into each other -- is worked out once
+/// here rather than once per molecule. A six-membered ring lays over a benzene
+/// twelve ways; asking whether a molecule has one, or how many different
+/// rings it has, then looks at one of the twelve.
+///
+/// ```
+/// use oxidane::prelude::*;
+/// use oxidane::io::{CompiledSmarts, MoleculeMatchContext, parse_cxsmarts};
+///
+/// let ring = CompiledSmarts::new(parse_cxsmarts("*1~*~*~*~*~*~1").unwrap());
+/// let naphthalene = MolecularGraph::from_smiles_single("c1ccc2ccccc2c1").unwrap();
+/// let context = MoleculeMatchContext::new(&naphthalene);
+/// let matcher = ring.matcher(&naphthalene, &context);
+/// assert!(matcher.has_match());
+/// assert_eq!(matcher.find_mappings(true, usize::MAX).len(), 2);
+/// assert_eq!(matcher.find_mappings(false, usize::MAX).len(), 24);
+/// ```
+#[derive(Debug, Clone)]
+pub struct CompiledSmarts {
+    pattern: CxSMARTSPattern,
+    tables: PatternTables,
+}
+
+impl CompiledSmarts {
+    /// Prepares `pattern`.
+    pub fn new(pattern: CxSMARTSPattern) -> Self {
+        let mut tables = PatternTables::default();
+        tables.fill(&pattern, true);
+        Self { pattern, tables }
+    }
+
+    /// The pattern this was prepared from.
+    pub fn pattern(&self) -> &CxSMARTSPattern {
+        &self.pattern
+    }
+
+    /// Binds the pattern to `molecule`, described by `context`.
+    pub fn matcher<'a>(
+        &'a self,
+        molecule: &'a MolecularGraph,
+        context: &'a MoleculeMatchContext,
+    ) -> SMARTSMatcher<'a> {
+        SMARTSMatcher::from_tables(
+            &self.pattern,
+            Some(&self.tables),
+            molecule,
+            std::borrow::Cow::Borrowed(context),
+        )
+    }
+
+    /// Whether the pattern matches `molecule` anywhere:
+    /// [`SMARTSMatcher::has_match`].
+    pub fn matches(&self, molecule: &MolecularGraph, context: &MoleculeMatchContext) -> bool {
+        self.matcher(molecule, context).has_match()
+    }
+}
+
+impl From<CxSMARTSPattern> for CompiledSmarts {
+    fn from(pattern: CxSMARTSPattern) -> Self {
+        Self::new(pattern)
+    }
+}
+
 /// A SMARTS pattern bound to one molecule, ready to search.
 pub struct SMARTSMatcher<'a> {
     pattern: &'a CxSMARTSPattern,
@@ -838,39 +1162,26 @@ pub struct SMARTSMatcher<'a> {
     /// atom, inside a search that is itself exponential, is what makes
     /// recursive SMARTS notoriously slow elsewhere. One search per sub-pattern
     /// per molecule answers it for every atom at once.
-    recursive_roots: std::cell::RefCell<HashMap<String, Vec<bool>>>,
-    /// Whether anything in the pattern asks about stereochemistry at all.
-    /// Per-atom tables, reused from one matcher to the next.
+    ///
+    /// Keyed by where the sub-pattern's source lives, which is unique within
+    /// the pattern and needs no hashing of the text on every candidate atom.
+    recursive_roots: std::cell::RefCell<Vec<(usize, Vec<bool>)>>,
+    /// The tables of a [`CompiledSmarts`]; `None` to use `buffers.tables`.
+    compiled: Option<&'a PatternTables>,
+    /// Tables and costs, reused from one matcher to the next.
     buffers: MatcherBuffers,
-    stereo: bool,
     /// False when the molecule has fewer atoms of some element than the
     /// pattern requires, so no mapping exists.
     possible: bool,
 }
 
-/// What a [`SMARTSMatcher`] works out about its pattern's atoms and bonds.
+/// What a [`SMARTSMatcher`] keeps that is worth reusing.
 #[derive(Default)]
 struct MatcherBuffers {
-    /// Per pattern atom, whether its expression asks about chirality, which
-    /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
-    /// Worked out once here rather than for every candidate atom, where
-    /// walking the expression tree was a sixth of a MACCS fingerprint.
-    atom_stereo: Vec<bool>,
-    /// Per pattern atom, the elements and aromaticity its expression allows
-    /// ([`atom_test`]), checked before the expression and in place of it
-    /// when they are the whole expression.
-    tests: Vec<AtomTest>,
-    /// The pattern's bonds as atom pairs, in the pattern's order.
-    edges: Vec<(usize, usize)>,
-    /// Per pattern atom, how many distinct pattern atoms it is bonded to: an
-    /// atom standing for it needs at least that many bonds, since distinct
-    /// pattern atoms stand for distinct molecule atoms.
-    degrees: Vec<usize>,
-    /// Per pattern bond, the bond orders it allows ([`pattern_bond_orders`]),
-    /// or `None` to evaluate its expression.
-    bond_orders: Vec<Option<u16>>,
-    /// Per pattern atom, how many molecule atoms have an element it allows:
-    /// the search starts at the rarest.
+    /// The pattern's tables, when it was not compiled.
+    tables: PatternTables,
+    /// Per pattern atom, how many molecule atoms could stand for it: the
+    /// search starts at the rarest.
     costs: Vec<usize>,
 }
 
@@ -892,21 +1203,23 @@ impl Drop for SMARTSMatcher<'_> {
 }
 
 thread_local! {
-    /// Every recursive sub-pattern this thread has met, parsed. The source of
-    /// a `[$(...)]` is all the pattern keeps, and parsing it again for every
-    /// molecule it was asked of cost more than matching it.
-    static RECURSIVE_PATTERNS: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<CxSMARTSPattern>>>> =
+    /// Every recursive sub-pattern this thread has met, compiled. The source
+    /// of a `[$(...)]` is all the pattern keeps, and parsing it again for
+    /// every molecule it was asked of cost more than matching it.
+    static RECURSIVE_PATTERNS: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<CompiledSmarts>>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
-/// The inside of a `[$(...)]`, parsed once per thread; `None` if it does not
-/// parse.
-fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
+/// The inside of a `[$(...)]`, compiled once per thread; `None` if it does
+/// not parse.
+fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CompiledSmarts>> {
     RECURSIVE_PATTERNS.with(|cache| {
         if let Some(parsed) = cache.borrow().get(source) {
             return parsed.clone();
         }
-        let parsed = crate::io::parse_cxsmarts(source).ok().map(std::rc::Rc::new);
+        let parsed = crate::io::parse_cxsmarts(source)
+            .ok()
+            .map(|pattern| std::rc::Rc::new(CompiledSmarts::new(pattern)));
         cache
             .borrow_mut()
             .insert(source.to_string(), parsed.clone());
@@ -917,8 +1230,9 @@ fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
 impl<'a> SMARTSMatcher<'a> {
     /// Binds `pattern` to `molecule`.
     pub fn new(pattern: &'a CxSMARTSPattern, molecule: &'a MolecularGraph) -> Self {
-        Self::build(
+        Self::from_tables(
             pattern,
+            None,
             molecule,
             std::borrow::Cow::Owned(MoleculeMatchContext::new(molecule)),
         )
@@ -930,88 +1244,42 @@ impl<'a> SMARTSMatcher<'a> {
         molecule: &'a MolecularGraph,
         context: &'a MoleculeMatchContext,
     ) -> Self {
-        Self::build(pattern, molecule, std::borrow::Cow::Borrowed(context))
+        Self::from_tables(pattern, None, molecule, std::borrow::Cow::Borrowed(context))
     }
 
-    fn build(
+    fn from_tables(
         pattern: &'a CxSMARTSPattern,
+        compiled: Option<&'a PatternTables>,
         molecule: &'a MolecularGraph,
         context: std::borrow::Cow<'a, MoleculeMatchContext>,
     ) -> Self {
         let mut buffers = MATCHER_BUFFERS
             .with(|pool| pool.borrow_mut().pop())
             .unwrap_or_default();
-        buffers.atom_stereo.clear();
-        buffers.atom_stereo.extend(
-            pattern
-                .atoms
-                .iter()
-                .map(super::smarts_stereo::has_atom_stereo),
-        );
-        buffers.edges.clear();
-        buffers
-            .edges
-            .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
-        buffers.degrees.clear();
-        buffers.degrees.resize(pattern.atoms.len(), 0);
-        for (index, &(a, b)) in buffers.edges.iter().enumerate() {
-            let repeated = buffers.edges[..index]
-                .iter()
-                .any(|&(c, d)| (c, d) == (a, b) || (c, d) == (b, a));
-            if a != b && !repeated && a < pattern.atoms.len() && b < pattern.atoms.len() {
-                buffers.degrees[a] += 1;
-                buffers.degrees[b] += 1;
-            }
+        if compiled.is_none() {
+            buffers.tables.fill(pattern, false);
         }
-        buffers.bond_orders.clear();
-        buffers.bond_orders.extend(
-            pattern
-                .bonds
-                .iter()
-                .map(|(_, _, expr)| pattern_bond_orders(expr)),
-        );
         Self {
             pattern,
             molecule,
             context,
-            recursive_roots: std::cell::RefCell::new(HashMap::new()),
+            recursive_roots: std::cell::RefCell::new(Vec::new()),
+            compiled,
             buffers,
-            stereo: super::smarts_stereo::has_stereo(pattern),
             possible: true,
         }
-        .with_labels()
+        .with_costs()
     }
 
-    /// Fills in the atom tests, their costs and whether the molecule has
-    /// enough atoms of each element the pattern names. A pattern atom whose
-    /// expression is left to the stereo check is tested for nothing here.
-    fn with_labels(mut self) -> Self {
-        let MatcherBuffers {
-            atom_stereo,
-            tests,
-            costs,
-            degrees,
-            ..
-        } = &mut self.buffers;
-        tests.clear();
-        tests.extend(
-            self.pattern
-                .atoms
-                .iter()
-                .zip(atom_stereo.iter())
-                .map(|(expr, &stereo)| {
-                    if stereo {
-                        // Accepted here and checked once the mapping is
-                        // complete.
-                        AtomTest {
-                            exact: true,
-                            ..AtomTest::OPEN
-                        }
-                    } else {
-                        atom_test(expr)
-                    }
-                }),
-        );
+    fn tables(&self) -> &PatternTables {
+        self.compiled.unwrap_or(&self.buffers.tables)
+    }
+
+    /// Fills in the costs of the pattern atoms and whether the molecule has
+    /// enough atoms of each element the pattern names.
+    fn with_costs(mut self) -> Self {
+        let mut costs = std::mem::take(&mut self.buffers.costs);
+        let tables = self.tables();
         let available = &self.context.element_counts;
         let count = |z: usize| available.get(z).copied().unwrap_or(0) as usize;
         // Pattern atoms that must be element z, per z: a molecule with fewer
@@ -1020,7 +1288,7 @@ impl<'a> SMARTSMatcher<'a> {
         let mut possible = true;
         let degree_counts = &self.context.degree_counts;
         costs.clear();
-        for (test, &degree) in tests.iter().zip(degrees.iter()) {
+        for (test, &degree) in tables.tests.iter().zip(&tables.degrees) {
             // Atoms with enough bonds to stand for this one.
             let connected: usize = degree_counts
                 .get(degree..)
@@ -1054,6 +1322,7 @@ impl<'a> SMARTSMatcher<'a> {
             costs.push(cost.min(connected));
         }
         self.possible = possible;
+        self.buffers.costs = costs;
         self
     }
 
@@ -1073,9 +1342,25 @@ impl<'a> SMARTSMatcher<'a> {
     /// assert_eq!(SMARTSMatcher::new(&q, &m).ignoring_stereo().find_mappings(true, 1).len(), 1);
     /// ```
     pub fn ignoring_stereo(mut self) -> Self {
-        self.stereo = false;
-        self.buffers.atom_stereo.fill(false);
-        self.with_labels()
+        if let Some(compiled) = self.compiled.take() {
+            self.buffers.tables.clone_from(compiled);
+        }
+        let tables = &mut self.buffers.tables;
+        tables.stereo = false;
+        tables.atom_stereo.fill(false);
+        tables.fill_tests(self.pattern);
+        self.with_costs()
+    }
+
+    /// The order constraints a search may use: the pattern's symmetry, unless
+    /// a stereo check, which can tell symmetric mappings apart, follows it.
+    fn symmetry(&self, rooted: bool) -> &[(usize, usize)] {
+        let tables = self.tables();
+        match (tables.stereo, rooted) {
+            (true, _) => &[],
+            (false, false) => &tables.symmetry,
+            (false, true) => &tables.rooted_symmetry,
+        }
     }
 
     /// Which atoms `source` -- the inside of a `[$(...)]` -- can be rooted at.
@@ -1084,14 +1369,15 @@ impl<'a> SMARTSMatcher<'a> {
     /// is what makes `[$(CC=O)]` a carbon next to a carbonyl rather than a
     /// three-atom fragment.
     fn recursive_roots(&self, source: &str) -> Vec<bool> {
-        let Some(pattern) = parsed_recursive(source) else {
+        let Some(compiled) = parsed_recursive(source) else {
             // An unreadable sub-pattern matches nothing. Saying it matches
             // everything -- which is what leaving it unimplemented did -- turns
             // every key built on it into a bit that is always set.
             return vec![false; self.molecule.number_of_atoms()];
         };
-        let inner = SMARTSMatcher::build(
-            &pattern,
+        let inner = SMARTSMatcher::from_tables(
+            &compiled.pattern,
+            Some(&compiled.tables),
             self.molecule,
             std::borrow::Cow::Borrowed(&*self.context),
         );
@@ -1099,7 +1385,7 @@ impl<'a> SMARTSMatcher<'a> {
         // question is only ever whether a root has one, and listing every
         // mapping to find out enumerated the symmetric ones many times over.
         inner
-            .monomorphism()
+            .monomorphism(inner.symmetry(true))
             .rooted_matches(&mut |assignment| inner.stereo_matches(assignment))
     }
 
@@ -1111,7 +1397,7 @@ impl<'a> SMARTSMatcher<'a> {
     /// `crate::graph_algorithms::monomorphism`.
     pub fn find_all_matches(&self) -> Vec<HashMap<usize, usize>> {
         let mut matches = Vec::new();
-        self.monomorphism().run(&mut |assignment| {
+        self.monomorphism(&[]).run(&mut |assignment| {
             if self.stereo_matches(assignment) {
                 matches.push(assignment.iter().copied().enumerate().collect());
             }
@@ -1135,7 +1421,10 @@ impl<'a> SMARTSMatcher<'a> {
             return matches;
         }
         let mut seen = HashSet::new();
-        self.monomorphism().run(&mut |assignment| {
+        // Symmetric mappings cover the same atoms, so one per symmetry class
+        // still reaches every set of atoms.
+        let constraints = if uniquify { self.symmetry(false) } else { &[] };
+        self.monomorphism(constraints).run(&mut |assignment| {
             if self.stereo_matches(assignment) {
                 if uniquify {
                     let mut atoms = assignment.to_vec();
@@ -1154,11 +1443,11 @@ impl<'a> SMARTSMatcher<'a> {
     /// Whether the pattern matches anywhere, stopping at the first complete
     /// mapping that satisfies both constitution and stereochemistry.
     pub fn has_match(&self) -> bool {
-        if !self.stereo {
-            return self.monomorphism().any();
+        if !self.tables().stereo {
+            return self.monomorphism(self.symmetry(false)).any();
         }
         let mut found = false;
-        self.monomorphism().run(&mut |assignment| {
+        self.monomorphism(&[]).run(&mut |assignment| {
             found = self.stereo_matches(assignment);
             !found
         });
@@ -1166,7 +1455,7 @@ impl<'a> SMARTSMatcher<'a> {
     }
 
     fn stereo_matches(&self, assignment: &[usize]) -> bool {
-        if !self.stereo {
+        if !self.tables().stereo {
             return true;
         }
         self.pattern
@@ -1196,17 +1485,21 @@ impl<'a> SMARTSMatcher<'a> {
         clippy::type_complexity,
         reason = "closure types cannot be named in a type alias on stable Rust"
     )]
-    fn monomorphism(
-        &self,
+    fn monomorphism<'s>(
+        &'s self,
+        order_constraints: &'s [(usize, usize)],
     ) -> Monomorphism<
-        '_,
-        impl Fn(usize, &mut Vec<usize>) + '_,
-        impl Fn(usize, usize) -> bool + '_,
-        impl Fn(usize, usize, usize) -> bool + '_,
+        's,
+        impl Fn(usize, &mut Vec<usize>) + 's,
+        impl Fn(usize, usize) -> bool + 's,
+        impl Fn(usize, usize, usize) -> bool + 's,
     > {
+        let tables = self.tables();
+        let cyclic_atoms =
+            (!tables.cyclic.is_empty()).then(|| self.context.cyclic_atoms(self.molecule));
         Monomorphism {
             pattern_node_count: self.pattern.atoms.len(),
-            pattern_edges: &self.buffers.edges,
+            pattern_edges: &tables.edges,
             // No mapping exists when an element runs short, and a search over
             // no target atoms finds none without looking.
             target_node_count: if self.possible {
@@ -1221,13 +1514,16 @@ impl<'a> SMARTSMatcher<'a> {
                         .map(|bond| bond.target()),
                 )
             },
-            node_match: |pattern_atom: usize, molecule_atom: usize| {
-                let test = &self.buffers.tests[pattern_atom];
+            node_match: move |pattern_atom: usize, molecule_atom: usize| {
+                let test = &tables.tests[pattern_atom];
                 if !test.passes(
                     self.molecule.atomic_numbers()[molecule_atom],
                     self.context.aromatic[molecule_atom],
                 ) || self.molecule.atom_bonds()[molecule_atom].len()
-                    < self.buffers.degrees[pattern_atom]
+                    < tables.degrees[pattern_atom]
+                    || cyclic_atoms.is_some_and(|cyclic| {
+                        tables.cyclic[pattern_atom] && !cyclic.contains(molecule_atom)
+                    })
                 {
                     return false;
                 }
@@ -1235,11 +1531,11 @@ impl<'a> SMARTSMatcher<'a> {
                     || self
                         .evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
             },
-            edge_match: |edge_index: usize, first: usize, second: usize| {
+            edge_match: move |edge_index: usize, first: usize, second: usize| {
                 let Some(order) = self.get_bond_order(first, second) else {
                     return false;
                 };
-                if let Some(orders) = self.buffers.bond_orders[edge_index] {
+                if let Some(orders) = tables.bond_orders[edge_index] {
                     return orders >> order as u16 & 1 == 1;
                 }
                 let expr = &self.pattern.bonds[edge_index].2;
@@ -1248,6 +1544,7 @@ impl<'a> SMARTSMatcher<'a> {
                 })
             },
             node_cost: &self.buffers.costs,
+            order_constraints,
         }
     }
 
@@ -1337,14 +1634,18 @@ impl<'a> SMARTSMatcher<'a> {
             AtomExpression::AtomClass(_) => true,
 
             AtomExpression::Recursive(source) => {
-                if let Some(roots) = self.recursive_roots.borrow().get(source) {
+                let key = source.as_ptr() as usize;
+                if let Some((_, roots)) = self
+                    .recursive_roots
+                    .borrow()
+                    .iter()
+                    .find(|(known, _)| *known == key)
+                {
                     return roots.get(molecule_atom).copied().unwrap_or(false);
                 }
                 let roots = self.recursive_roots(source);
                 let answer = roots.get(molecule_atom).copied().unwrap_or(false);
-                self.recursive_roots
-                    .borrow_mut()
-                    .insert(source.clone(), roots);
+                self.recursive_roots.borrow_mut().push((key, roots));
                 answer
             }
 

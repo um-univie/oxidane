@@ -410,6 +410,7 @@ pub trait MoleculeGraph: MoleculeCore {
                     == Some(pattern_bond_orders[edge_index])
             },
             node_cost: &[],
+            order_constraints: &[],
         };
 
         let matches: Vec<std::collections::HashMap<usize, usize>> = search

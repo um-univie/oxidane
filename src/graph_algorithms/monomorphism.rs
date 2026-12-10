@@ -41,6 +41,11 @@ pub(crate) struct Monomorphism<'p, Neighbours, NodeMatch, EdgeMatch> {
     /// cheapest node, which changes only how fast it runs: every mapping is
     /// still found. Empty to search in breadth-first order from node 0.
     pub node_cost: &'p [usize],
+    /// Pairs `(a, b)` whose targets must come in order: `a`'s below `b`'s.
+    /// Constraints derived from the pattern's automorphisms
+    /// ([`symmetry_breaking_constraints`]) keep one mapping out of each set
+    /// the automorphisms turn into each other. Empty to find every mapping.
+    pub order_constraints: &'p [(usize, usize)],
 }
 
 impl<Neighbours, NodeMatch, EdgeMatch> Monomorphism<'_, Neighbours, NodeMatch, EdgeMatch>
@@ -218,12 +223,14 @@ where
             placed,
             steps,
             back_edges,
+            order_checks,
             ..
         } = scratch;
         placed.clear();
         placed.resize(n, false);
         steps.clear();
         back_edges.clear();
+        order_checks.clear();
         for &node in order.iter() {
             let mut anchor = None;
             let start = back_edges.len();
@@ -241,11 +248,20 @@ where
                 anchor.get_or_insert(other);
                 back_edges.push((edge_index, other, node_is_first));
             }
+            let checks_start = order_checks.len();
+            for &(lower, upper) in self.order_constraints {
+                if lower == node && upper < n && placed[upper] {
+                    order_checks.push((upper, true));
+                } else if upper == node && lower < n && placed[lower] {
+                    order_checks.push((lower, false));
+                }
+            }
             placed[node] = true;
             steps.push(Step {
                 node,
                 anchor,
                 back_edges: start..back_edges.len(),
+                order_checks: checks_start..order_checks.len(),
             });
         }
     }
@@ -259,6 +275,9 @@ struct Step {
     node: usize,
     anchor: Option<usize>,
     back_edges: std::ops::Range<usize>,
+    /// Where in [`Scratch::order_checks`] the order constraints with the
+    /// other node already placed are.
+    order_checks: std::ops::Range<usize>,
 }
 
 /// Buffers for planning and running one search, kept between searches so
@@ -273,6 +292,9 @@ struct Scratch {
     /// The edge, the placed node at its other end, and whether the step's
     /// node is the edge's first.
     back_edges: Vec<(usize, usize, bool)>,
+    /// The placed node a step's node is ordered against, and whether the
+    /// step's node must take the lower target.
+    order_checks: Vec<(usize, bool)>,
     assignment: Vec<usize>,
     used: Vec<bool>,
     candidates: Vec<Vec<usize>>,
@@ -299,6 +321,7 @@ struct Search<'s, Neighbours, NodeMatch, EdgeMatch> {
     problem: &'s Monomorphism<'s, Neighbours, NodeMatch, EdgeMatch>,
     steps: &'s [Step],
     back_edges: &'s [(usize, usize, bool)],
+    order_checks: &'s [(usize, bool)],
     assignment: &'s mut Vec<usize>,
     used: &'s mut Vec<bool>,
     candidates: &'s mut Vec<Vec<usize>>,
@@ -317,6 +340,7 @@ where
         let Scratch {
             steps,
             back_edges,
+            order_checks,
             assignment,
             used,
             candidates,
@@ -333,6 +357,7 @@ where
             problem,
             steps,
             back_edges,
+            order_checks,
             assignment,
             used,
             candidates,
@@ -358,7 +383,13 @@ where
 
         let mut keep_going = true;
         for &target in &candidates {
-            if self.used[target] || !(self.problem.node_match)(step.node, target) {
+            if self.used[target]
+                || (!step.order_checks.is_empty()
+                    && !self.order_checks[step.order_checks.clone()]
+                        .iter()
+                        .all(|&(other, lower)| (target < self.assignment[other]) == lower))
+                || !(self.problem.node_match)(step.node, target)
+            {
                 continue;
             }
             if !self.back_edges[step.back_edges.clone()].iter().all(
@@ -385,4 +416,38 @@ where
         self.candidates[depth] = candidates;
         keep_going
     }
+}
+
+/// Order constraints that keep exactly one mapping out of each set of
+/// mappings an automorphism group turns into each other.
+///
+/// `automorphisms` lists every element of the group, the identity included,
+/// as images of the pattern nodes. Two mappings `f` and `f ∘ g` lay the
+/// pattern over the same target nodes, and a group acts on injective mappings
+/// without fixed points, so each orbit has `|G|` mappings. Following Grochow
+/// and Kellis (RECOMB 2007), the constraints come from a stabilizer chain:
+/// take the lowest node `b` some element moves, require `b`'s target to be
+/// lower than that of every other node of `b`'s orbit, and continue with the
+/// elements that fix `b`. Exactly one mapping of each orbit satisfies them
+/// all.
+pub(crate) fn symmetry_breaking_constraints(automorphisms: &[Vec<usize>]) -> Vec<(usize, usize)> {
+    let mut group: Vec<&Vec<usize>> = automorphisms.iter().collect();
+    let mut constraints = Vec::new();
+    while group.len() > 1 {
+        let Some(base) = (0..group[0].len()).find(|&node| group.iter().any(|g| g[node] != node))
+        else {
+            break;
+        };
+        let mut orbit: Vec<usize> = group.iter().map(|g| g[base]).collect();
+        orbit.sort_unstable();
+        orbit.dedup();
+        constraints.extend(
+            orbit
+                .into_iter()
+                .filter(|&node| node != base)
+                .map(|node| (base, node)),
+        );
+        group.retain(|g| g[base] == base);
+    }
+    constraints
 }

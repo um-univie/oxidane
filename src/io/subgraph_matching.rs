@@ -551,6 +551,63 @@ fn atom_test(expr: &AtomExpression) -> AtomTest {
     }
 }
 
+/// Every bond order, one bit per [`BondOrder`].
+const ALL_BOND_ORDERS: u16 = (1 << (BondOrder::Down as u16 + 1)) - 1;
+
+/// The bond orders a bond between two candidate atoms may have for `expr` to
+/// hold, bit `order as u16` per order, or `None` when that depends on more
+/// than the order: ring membership, or bond directions under a logical
+/// operator, which the stereo check pairs up.
+fn bond_orders(expr: &BondExpression) -> Option<u16> {
+    let bit = |order: BondOrder| 1u16 << order as u16;
+    Some(match expr {
+        BondExpression::Any => ALL_BOND_ORDERS,
+        BondExpression::Single => bit(BondOrder::Single),
+        BondExpression::Double => bit(BondOrder::Double),
+        BondExpression::Triple => bit(BondOrder::Triple),
+        BondExpression::Quadruple => bit(BondOrder::Quadruple),
+        BondExpression::Aromatic => bit(BondOrder::Aromatic),
+        BondExpression::Coordinate => bit(BondOrder::Coordinate),
+        BondExpression::CoordinateIn => bit(BondOrder::CoordinateIn),
+        BondExpression::SingleOrAromatic => bit(BondOrder::Single) | bit(BondOrder::Aromatic),
+        BondExpression::Ring
+        | BondExpression::DirectionalUp
+        | BondExpression::DirectionalDown
+        | BondExpression::DirectionalUpOrUnspec
+        | BondExpression::DirectionalDownOrUnspec => return None,
+        BondExpression::Not(inner) => ALL_BOND_ORDERS & !bond_orders(inner)?,
+        BondExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => operands
+                .iter()
+                .try_fold(ALL_BOND_ORDERS, |orders, operand| {
+                    Some(orders & bond_orders(operand)?)
+                })?,
+            LogicalOperator::Or => operands
+                .iter()
+                .try_fold(0, |orders, operand| Some(orders | bond_orders(operand)?))?,
+            LogicalOperator::Not => match operands.as_slice() {
+                [operand] => ALL_BOND_ORDERS & !bond_orders(operand)?,
+                // What `evaluate_bond_expression` makes of it.
+                _ => 0,
+            },
+        },
+    })
+}
+
+/// [`bond_orders`] for a bond of a pattern, as the search asks it: whether
+/// the bond can stand for a molecule bond in some direction. A bare
+/// direction, `/` or `\`, allows a single or aromatic bond, and the stereo
+/// check reads the direction once the mapping is complete.
+fn pattern_bond_orders(expr: &BondExpression) -> Option<u16> {
+    match expr {
+        BondExpression::DirectionalUp
+        | BondExpression::DirectionalDown
+        | BondExpression::DirectionalUpOrUnspec
+        | BondExpression::DirectionalDownOrUnspec => bond_orders(&BondExpression::SingleOrAromatic),
+        _ => bond_orders(expr),
+    }
+}
+
 /// The labels every atom matching `expr` must carry: a necessary condition
 /// for [`SMARTSMatcher`] to accept an atom, used to reject candidates before
 /// evaluating the expression and by the substructure screen.
@@ -748,6 +805,9 @@ struct MatcherBuffers {
     tests: Vec<AtomTest>,
     /// The pattern's bonds as atom pairs, in the pattern's order.
     edges: Vec<(usize, usize)>,
+    /// Per pattern bond, the bond orders it allows ([`pattern_bond_orders`]),
+    /// or `None` to evaluate its expression.
+    bond_orders: Vec<Option<u16>>,
     /// Per pattern atom, how many molecule atoms have an element it allows:
     /// the search starts at the rarest.
     costs: Vec<usize>,
@@ -831,6 +891,13 @@ impl<'a> SMARTSMatcher<'a> {
         buffers
             .edges
             .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
+        buffers.bond_orders.clear();
+        buffers.bond_orders.extend(
+            pattern
+                .bonds
+                .iter()
+                .map(|(_, _, expr)| pattern_bond_orders(expr)),
+        );
         Self {
             pattern,
             molecule,
@@ -1080,8 +1147,11 @@ impl<'a> SMARTSMatcher<'a> {
                         .evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
             },
             edge_match: |edge_index: usize, first: usize, second: usize| {
-                if self.get_bond_order(first, second).is_none() {
+                let Some(order) = self.get_bond_order(first, second) else {
                     return false;
+                };
+                if let Some(orders) = self.buffers.bond_orders[edge_index] {
+                    return orders >> order as u16 & 1 == 1;
                 }
                 let expr = &self.pattern.bonds[edge_index].2;
                 super::smarts_stereo::bond_candidate(expr, &|expr| {

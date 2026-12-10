@@ -13,8 +13,8 @@ use oxidane::graph_algorithms::mol_canonization::{
     canonize_mol_with_atom_classes,
 };
 use oxidane::io::{
-    CxSMARTSPattern, MOLParseError, SDFParseError, SMARTSMatcher, SMILESParseError, SMILESParser,
-    SmilesParseOptions, ToSMILES, parse_cxsmarts,
+    CxSMARTSPattern, MOLParseError, MoleculeMatchContext, SDFParseError, SMARTSMatcher,
+    SMILESParseError, SMILESParser, SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
 use oxidane::io::{ReactionRecord, ReactionRecordError};
 use oxidane::molecule::base::MoleculeCore;
@@ -167,11 +167,23 @@ fn type_name(value: &Bound<'_, PyAny>) -> String {
         .map_or_else(|_| "an unknown type".to_string(), |name| name.to_string())
 }
 
-fn contains(graph: &MolecularGraph, query: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// Whether `graph` contains `query`, reusing `context` when the caller keeps
+/// one for this molecule.
+fn contains(
+    graph: &MolecularGraph,
+    context: Option<&MoleculeMatchContext>,
+    query: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let search = |pattern: &CxSMARTSPattern| match context {
+        Some(context) if !pattern.is_reaction => {
+            SMARTSMatcher::with_context(pattern, graph, context).has_match()
+        }
+        _ => graph.contains(pattern),
+    };
     if let Ok(pattern) = query.extract::<PyRef<'_, Smarts>>() {
-        Ok(graph.contains(&pattern.inner))
+        Ok(search(&pattern.inner))
     } else if let Ok(source) = query.extract::<String>() {
-        graph.contains_smarts(&source).map_err(value_error)
+        Ok(search(&parse_cxsmarts(&source).map_err(value_error)?))
     } else {
         Err(PyTypeError::new_err(
             "query must be a SMARTS string or an oxidane.Smarts; to search for a molecule, pass molecule.to_smarts() or molecule.to_query_smarts()[0]",
@@ -181,6 +193,7 @@ fn contains(graph: &MolecularGraph, query: &Bound<'_, PyAny>) -> PyResult<bool> 
 
 fn find_matches(
     graph: &MolecularGraph,
+    context: Option<&MoleculeMatchContext>,
     query: &Bound<'_, PyAny>,
     uniquify: bool,
     max_matches: usize,
@@ -192,7 +205,10 @@ fn find_matches(
                 "expected a molecular SMARTS, not a reaction",
             ));
         }
-        let matcher = SMARTSMatcher::new(pattern, graph);
+        let matcher = match context {
+            Some(context) => SMARTSMatcher::with_context(pattern, graph, context),
+            None => SMARTSMatcher::new(pattern, graph),
+        };
         let matcher = if use_chirality {
             matcher
         } else {
@@ -298,6 +314,7 @@ impl Smarts {
     /// '[C]=O'
     fn as_graph(&self) -> PyResult<PyMolecule> {
         Ok(PyMolecule {
+            context: OnceLock::new(),
             inner: self.display_graph()?,
         })
     }
@@ -316,6 +333,7 @@ impl Smarts {
         let graph = Py::new(
             py,
             PyMolecule {
+                context: OnceLock::new(),
                 inner: self.display_graph()?,
             },
         )?;
@@ -397,6 +415,17 @@ impl Smarts {
 #[pyclass(module = "oxidane")]
 struct PyMolecule {
     inner: MolecularGraph,
+    /// Ring and aromaticity analysis for substructure search, computed on the
+    /// first search and reused by every later one. A molecule is immutable
+    /// from Python except through `canonize`, which resets it.
+    context: OnceLock<MoleculeMatchContext>,
+}
+
+impl PyMolecule {
+    fn match_context(&self) -> &MoleculeMatchContext {
+        self.context
+            .get_or_init(|| MoleculeMatchContext::new(&self.inner))
+    }
 }
 
 #[pymethods]
@@ -422,6 +451,7 @@ impl PyMolecule {
             return Err(PyValueError::new_err("InChI must contain a molecule"));
         }
         Ok(Self {
+            context: OnceLock::new(),
             inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()),
         })
     }
@@ -457,6 +487,7 @@ impl PyMolecule {
         let mut molecules = Molecule3D::from_sdf_entries(entries)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
+            context: OnceLock::new(),
             inner: molecules.remove(0).to_graph(),
         })
     }
@@ -528,7 +559,10 @@ impl PyMolecule {
         use oxidane::molecule::experimental::MoleculeExperimental;
         let mut inner = self.inner.clone();
         inner.kekulize().map_err(PyValueError::new_err)?;
-        Ok(Self { inner })
+        Ok(Self {
+            context: OnceLock::new(),
+            inner,
+        })
     }
     /// A copy with every tetrahedral and double-bond configuration removed, for
     /// comparing constitutions.
@@ -539,7 +573,10 @@ impl PyMolecule {
     fn without_stereochemistry(&self) -> Self {
         let mut inner = self.inner.clone();
         inner.remove_stereochemistry();
-        Self { inner }
+        Self {
+            context: OnceLock::new(),
+            inner,
+        }
     }
     /// Tetrahedral stereocentres as ``(atom, label)``.
     ///
@@ -608,7 +645,10 @@ impl PyMolecule {
         } else {
             ChiralClass::TH(tag)
         };
-        Ok(Self { inner })
+        Ok(Self {
+            context: OnceLock::new(),
+            inner,
+        })
     }
     /// Build a molecule from element numbers and bonds exactly as given, without
     /// perceiving aromaticity or adding hydrogens.
@@ -632,6 +672,7 @@ impl PyMolecule {
         check_valence: bool,
     ) -> PyResult<Self> {
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::from_graph(
                 atomic_numbers,
                 bonds,
@@ -655,6 +696,7 @@ impl PyMolecule {
     #[pyo3(signature = (*, drop_stereo=false))]
     fn with_hydrogens_last(&self, drop_stereo: bool) -> PyResult<Self> {
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::hydrogens_last(&self.inner, drop_stereo)?,
         })
     }
@@ -719,6 +761,7 @@ impl PyMolecule {
             (bonds, _) => bonds,
         };
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::subgraph(&self.inner, &atoms, bonds, drop_stereo)?,
         })
     }
@@ -731,6 +774,7 @@ impl PyMolecule {
     /// 'C.O'
     fn combine(&self, other: &PyMolecule) -> Self {
         Self {
+            context: OnceLock::new(),
             inner: MolecularGraph::combine(&[&self.inner, &other.inner]),
         }
     }
@@ -759,6 +803,7 @@ impl PyMolecule {
         if adjust_hydrogens {
             let order = graph_edit::parse_bond_order(order)?;
             return Ok(Self {
+                context: OnceLock::new(),
                 inner: graph_edit::rebond_adjusting_hydrogens(
                     &self.inner,
                     begin,
@@ -770,6 +815,7 @@ impl PyMolecule {
             });
         }
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::with_bond(
                 &self.inner,
                 begin,
@@ -805,6 +851,7 @@ impl PyMolecule {
                 return Err(PyValueError::new_err("bond does not exist"));
             }
             return Ok(Self {
+                context: OnceLock::new(),
                 inner: graph_edit::rebond_adjusting_hydrogens(
                     &self.inner,
                     begin,
@@ -816,6 +863,7 @@ impl PyMolecule {
             });
         }
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::without_bond(&self.inner, begin, end, drop_stereo)?,
         })
     }
@@ -829,6 +877,7 @@ impl PyMolecule {
     #[pyo3(signature = (*, drop_stereo=false))]
     fn with_hydrogens(&self, drop_stereo: bool) -> PyResult<Self> {
         Ok(Self {
+            context: OnceLock::new(),
             inner: graph_edit::with_hydrogens(&self.inner, drop_stereo)?,
         })
     }
@@ -855,6 +904,7 @@ impl PyMolecule {
         }
         let references = molecules.iter().collect::<Vec<_>>();
         Ok(Self {
+            context: OnceLock::new(),
             inner: MolecularGraph::combine(&references),
         })
     }
@@ -914,7 +964,10 @@ impl PyMolecule {
             *slot = class.unwrap_or(0);
         }
         *inner.atom_classes_mut() = all.iter().any(|&class| class > 0).then_some(all);
-        Ok(Self { inner })
+        Ok(Self {
+            context: OnceLock::new(),
+            inner,
+        })
     }
     /// This molecule's parent compound, as :func:`parent_compound` describes
     /// it, as a molecule. Atom classes stay on the atoms they were on, so a
@@ -952,6 +1005,7 @@ impl PyMolecule {
         let components = self.inner.split_components().map_err(value_error)?;
         let parents = parent_components(components, &options);
         Ok(Self {
+            context: OnceLock::new(),
             inner: MolecularGraph::combine(&parents.iter().collect::<Vec<_>>()),
         })
     }
@@ -965,6 +1019,7 @@ impl PyMolecule {
     fn largest_fragment(&self) -> PyResult<Self> {
         let components = self.inner.split_components().map_err(value_error)?;
         Ok(Self {
+            context: OnceLock::new(),
             inner: largest_component(components).unwrap_or_else(|| self.inner.clone()),
         })
     }
@@ -980,7 +1035,10 @@ impl PyMolecule {
     fn without_natural_isotopes(&self) -> Self {
         let mut inner = self.inner.clone();
         inner.remove_natural_isotope_labels();
-        Self { inner }
+        Self {
+            context: OnceLock::new(),
+            inner,
+        }
     }
     /// A copy with every isotope label removed.
     ///
@@ -990,7 +1048,10 @@ impl PyMolecule {
     fn without_isotopes(&self) -> Self {
         let mut inner = self.inner.clone();
         *inner.isotopes_mut() = None;
-        Self { inner }
+        Self {
+            context: OnceLock::new(),
+            inner,
+        }
     }
     /// A readable SMARTS query over the heavy atoms, written as
     /// :func:`find_common_core` writes a core, and the molecule atom behind each
@@ -1076,6 +1137,7 @@ impl PyMolecule {
     /// 'OCC'
     fn canonize_mol(&self) -> Self {
         Self {
+            context: OnceLock::new(),
             inner: canonize_mol(&self.inner),
         }
     }
@@ -1089,6 +1151,7 @@ impl PyMolecule {
     /// 'OCC'
     fn canonize(&mut self) {
         canonize_mol_inplace(&mut self.inner);
+        self.context = OnceLock::new();
     }
     /// This molecule's canonical SMILES; the same string :func:`canonical_smiles`
     /// gives for its SMILES.
@@ -1202,7 +1265,12 @@ impl PyMolecule {
     /// >>> ox.Molecule("c1ccccc1O").contains_smarts("c[OH]")
     /// True
     fn contains_smarts(&self, smarts: &str) -> PyResult<bool> {
-        self.inner.contains_smarts(smarts).map_err(value_error)
+        let pattern = parse_cxsmarts(smarts).map_err(value_error)?;
+        Ok(if pattern.is_reaction {
+            self.inner.contains(&pattern)
+        } else {
+            SMARTSMatcher::with_context(&pattern, &self.inner, self.match_context()).has_match()
+        })
     }
     /// Whether the molecule contains a SMARTS pattern.
     ///
@@ -1214,7 +1282,7 @@ impl PyMolecule {
     /// >>> ox.Molecule("CC(=O)O").contains(acid), ox.Molecule("CCO").contains(acid)
     /// (True, False)
     fn contains(&self, query: &Bound<'_, PyAny>) -> PyResult<bool> {
-        contains(&self.inner, query)
+        contains(&self.inner, Some(self.match_context()), query)
     }
 
     /// Every match of a SMARTS pattern, as lists of molecule atoms in query order.
@@ -1238,7 +1306,14 @@ impl PyMolecule {
         max_matches: usize,
         use_chirality: bool,
     ) -> PyResult<Vec<Vec<usize>>> {
-        find_matches(&self.inner, query, uniquify, max_matches, use_chirality)
+        find_matches(
+            &self.inner,
+            Some(self.match_context()),
+            query,
+            uniquify,
+            max_matches,
+            use_chirality,
+        )
     }
 
     /// The Hill formula, with explicit isotope labels. ``charge=True`` appends the
@@ -1638,6 +1713,7 @@ impl PyMolecule {
     /// 'c1ccccc1'
     fn murcko_scaffold(&self) -> PyMolecule {
         PyMolecule {
+            context: OnceLock::new(),
             inner: self.inner.murcko_scaffold(),
         }
     }
@@ -1649,6 +1725,7 @@ impl PyMolecule {
     /// 'C(C1CCCCC1)C2CCCC2'
     fn murcko_framework(&self) -> PyMolecule {
         PyMolecule {
+            context: OnceLock::new(),
             inner: self.inner.murcko_framework(),
         }
     }
@@ -1957,6 +2034,7 @@ impl PyMolecule3D {
     /// 'H2O'
     fn to_graph(&self) -> PyMolecule {
         PyMolecule {
+            context: OnceLock::new(),
             inner: self.inner.to_graph(),
         }
     }
@@ -1982,7 +2060,7 @@ impl PyMolecule3D {
     /// >>> water.contains(ox.Smarts("[OX2H2]"))
     /// True
     fn contains(&self, query: &Bound<'_, PyAny>) -> PyResult<bool> {
-        contains(&self.inner.to_graph(), query)
+        contains(&self.inner.to_graph(), None, query)
     }
     /// A 2D drawing of the stored bonds as SVG text; the coordinates are not
     /// changed.
@@ -2200,6 +2278,7 @@ fn molecules(graphs: &[MolecularGraph]) -> Vec<PyMolecule> {
     graphs
         .iter()
         .map(|inner| PyMolecule {
+            context: OnceLock::new(),
             inner: inner.clone(),
         })
         .collect()
@@ -2462,7 +2541,10 @@ impl PyReactionSmarts {
             .inner
             .apply(&molecule)
             .into_iter()
-            .map(|inner| PyMolecule { inner })
+            .map(|inner| PyMolecule {
+                context: OnceLock::new(),
+                inner,
+            })
             .collect())
     }
     /// Apply the template to one molecule per reactant template, in order.
@@ -2481,7 +2563,10 @@ impl PyReactionSmarts {
             .inner
             .apply_to(&references)
             .into_iter()
-            .map(|inner| PyMolecule { inner })
+            .map(|inner| PyMolecule {
+                context: OnceLock::new(),
+                inner,
+            })
             .collect())
     }
     /// The template as SVG text, or every concrete outcome when ``reactants`` are

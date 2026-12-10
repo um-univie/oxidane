@@ -30,7 +30,7 @@ requirements of SMARTS including:
 */
 
 use crate::bitset::BitSet;
-use crate::graph_algorithms::monomorphism::Monomorphism;
+use crate::graph_algorithms::monomorphism::{Monomorphism, symmetry_breaking_constraints};
 use crate::int_map::IntMap;
 use crate::io::cxsmarts::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::molecule::bond::BondOrder;
@@ -201,21 +201,48 @@ impl MappingState {
 /// ```
 ///
 /// It describes one molecule and is only valid while that molecule is
-/// unchanged.
+/// unchanged. The ring analysis is computed on the first pattern that asks
+/// about rings; most patterns never do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoleculeMatchContext {
-    pub(crate) ring_info: RingInfo,
-    pub(crate) aromaticity_info: AromaticityInfo,
+    /// Per atom: whether it is aromatic.
+    pub(crate) aromatic: Vec<bool>,
+    /// How many atoms of each atomic number the molecule has.
+    pub(crate) element_counts: Vec<u32>,
+    /// How many atoms have each number of bonds.
+    degree_counts: Vec<u32>,
+    pub(crate) ring_info: std::sync::OnceLock<RingInfo>,
+    /// Which atoms lie on a ring, worked out on the first pattern with a
+    /// ring.
+    cyclic_atoms: std::sync::OnceLock<BitSet>,
     atom_count: usize,
 }
 
 impl MoleculeMatchContext {
     pub fn new(molecule: &MolecularGraph) -> Self {
         Self {
-            ring_info: compute_ring_info(molecule),
-            aromaticity_info: compute_aromaticity_info(molecule),
+            aromatic: aromatic_atoms(molecule),
+            element_counts: element_counts(molecule.atomic_numbers()),
+            degree_counts: degree_counts(molecule),
+            ring_info: std::sync::OnceLock::new(),
+            cyclic_atoms: std::sync::OnceLock::new(),
             atom_count: molecule.number_of_atoms(),
         }
+    }
+
+    /// Which atoms of `molecule`, which this context must describe, lie on a
+    /// ring.
+    fn cyclic_atoms(&self, molecule: &MolecularGraph) -> &BitSet {
+        self.cyclic_atoms
+            .get_or_init(|| match self.ring_info.get() {
+                Some(rings) => rings.cyclic_atoms.clone(),
+                None => molecule.cyclic_atoms(),
+            })
+    }
+
+    /// The ring analysis of `molecule`, which this context must describe.
+    pub(crate) fn ring_info(&self, molecule: &MolecularGraph) -> &RingInfo {
+        self.ring_info.get_or_init(|| compute_ring_info(molecule))
     }
 
     /// The context of [`MolecularGraph::combine`] of the molecules these
@@ -227,6 +254,8 @@ impl MoleculeMatchContext {
     /// against pairs of molecules this way analyses each molecule once
     /// rather than once per pair -- see
     /// [`ReactionSmarts::apply_to_with`](crate::molecule::reaction::ReactionSmarts::apply_to_with).
+    /// Ring analyses are carried over when every context has one; otherwise
+    /// the combined context computes its own when a pattern first asks.
     ///
     /// ```
     /// use oxidane::prelude::*;
@@ -242,61 +271,77 @@ impl MoleculeMatchContext {
     /// assert_eq!(combined, MoleculeMatchContext::new(&both));
     /// ```
     pub fn combine(contexts: &[&MoleculeMatchContext]) -> Self {
-        let mut ring_info = RingInfo {
-            atom_ring_count: IntMap::default(),
-            atom_smallest_ring: IntMap::default(),
-            atom_ring_sizes: IntMap::default(),
-            cyclic_bonds: BondSet::new(),
-            cyclic_atoms: BitSet::new(),
-        };
-        let mut aromaticity_info = AromaticityInfo {
-            is_aromatic: IntMap::default(),
-            aromatic_bonds: BondSet::new(),
-        };
-        let mut offset = 0;
+        let aromatic = contexts
+            .iter()
+            .flat_map(|c| c.aromatic.iter().copied())
+            .collect();
+        let mut element_counts: Vec<u32> = Vec::new();
         for context in contexts {
-            let rings = &context.ring_info;
-            let shift = |&(a, b): &(usize, usize)| (a + offset, b + offset);
-            ring_info.atom_ring_count.extend(
-                rings
-                    .atom_ring_count
-                    .iter()
-                    .map(|(&atom, &n)| (atom + offset, n)),
-            );
-            ring_info.atom_smallest_ring.extend(
-                rings
-                    .atom_smallest_ring
-                    .iter()
-                    .map(|(&atom, &n)| (atom + offset, n)),
-            );
-            ring_info.atom_ring_sizes.extend(
-                rings
-                    .atom_ring_sizes
-                    .iter()
-                    .map(|(&atom, sizes)| (atom + offset, sizes.clone())),
-            );
-            ring_info
-                .cyclic_bonds
-                .extend(rings.cyclic_bonds.iter().map(shift));
-            ring_info
-                .cyclic_atoms
-                .extend(rings.cyclic_atoms.iter().map(|atom| atom + offset));
-            let aromaticity = &context.aromaticity_info;
-            aromaticity_info.is_aromatic.extend(
-                aromaticity
-                    .is_aromatic
-                    .iter()
-                    .map(|(&atom, &yes)| (atom + offset, yes)),
-            );
-            aromaticity_info
-                .aromatic_bonds
-                .extend(aromaticity.aromatic_bonds.iter().map(shift));
-            offset += context.atom_count;
+            if element_counts.len() < context.element_counts.len() {
+                element_counts.resize(context.element_counts.len(), 0);
+            }
+            for (total, &count) in element_counts.iter_mut().zip(&context.element_counts) {
+                *total += count;
+            }
+        }
+        let mut degree_counts: Vec<u32> = Vec::new();
+        for context in contexts {
+            if degree_counts.len() < context.degree_counts.len() {
+                degree_counts.resize(context.degree_counts.len(), 0);
+            }
+            for (total, &count) in degree_counts.iter_mut().zip(&context.degree_counts) {
+                *total += count;
+            }
+        }
+        let atom_count = contexts.iter().map(|c| c.atom_count).sum();
+        let ring_info = std::sync::OnceLock::new();
+        if contexts.iter().all(|c| c.ring_info.get().is_some()) {
+            let mut combined = RingInfo {
+                atom_ring_count: IntMap::default(),
+                atom_smallest_ring: IntMap::default(),
+                atom_ring_sizes: IntMap::default(),
+                cyclic_bonds: BondSet::new(),
+                cyclic_atoms: BitSet::new(),
+            };
+            let mut offset = 0;
+            for context in contexts {
+                let rings = context.ring_info.get().expect("checked above");
+                let shift = |&(a, b): &(usize, usize)| (a + offset, b + offset);
+                combined.atom_ring_count.extend(
+                    rings
+                        .atom_ring_count
+                        .iter()
+                        .map(|(&atom, &n)| (atom + offset, n)),
+                );
+                combined.atom_smallest_ring.extend(
+                    rings
+                        .atom_smallest_ring
+                        .iter()
+                        .map(|(&atom, &n)| (atom + offset, n)),
+                );
+                combined.atom_ring_sizes.extend(
+                    rings
+                        .atom_ring_sizes
+                        .iter()
+                        .map(|(&atom, sizes)| (atom + offset, sizes.clone())),
+                );
+                combined
+                    .cyclic_bonds
+                    .extend(rings.cyclic_bonds.iter().map(shift));
+                combined
+                    .cyclic_atoms
+                    .extend(rings.cyclic_atoms.iter().map(|atom| atom + offset));
+                offset += context.atom_count;
+            }
+            let _ = ring_info.set(combined);
         }
         Self {
+            aromatic,
+            element_counts,
+            degree_counts,
             ring_info,
-            aromaticity_info,
-            atom_count: offset,
+            cyclic_atoms: std::sync::OnceLock::new(),
+            atom_count,
         }
     }
 }
@@ -399,6 +444,318 @@ fn compute_ring_info(molecule: &MolecularGraph) -> RingInfo {
 ///
 /// This is the most reliable approach as it uses the same logic that would be
 /// used when the molecule is processed normally.
+/// What an atom's labels say, with `None` where the query leaves it open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AtomLabel {
+    pub(crate) element: Option<u8>,
+    pub(crate) aromatic: Option<bool>,
+}
+
+impl AtomLabel {
+    pub(crate) const OPEN: AtomLabel = AtomLabel {
+        element: None,
+        aromatic: None,
+    };
+
+    /// Both constraints hold at once.
+    fn and(self, other: AtomLabel) -> AtomLabel {
+        AtomLabel {
+            element: self.element.or(other.element),
+            aromatic: self.aromatic.or(other.aromatic),
+        }
+    }
+
+    /// One of the two holds: only what they share is implied.
+    fn or(self, other: AtomLabel) -> AtomLabel {
+        AtomLabel {
+            element: self.element.filter(|_| self.element == other.element),
+            aromatic: self.aromatic.filter(|_| self.aromatic == other.aromatic),
+        }
+    }
+}
+
+/// What the search checks of a pattern atom before evaluating its
+/// expression: the elements and aromaticity it allows, and whether those two
+/// are the whole expression, so that passing them is matching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AtomTest {
+    /// Bit `z` is set when the atom may have atomic number `z`.
+    elements: u128,
+    aromatic: Option<bool>,
+    exact: bool,
+}
+
+impl AtomTest {
+    const OPEN: AtomTest = AtomTest {
+        elements: u128::MAX,
+        aromatic: None,
+        exact: false,
+    };
+
+    fn passes(&self, atomic_number: u8, aromatic: bool) -> bool {
+        (atomic_number < 128 && self.elements >> atomic_number & 1 == 1)
+            && self.aromatic.is_none_or(|a| a == aromatic)
+    }
+}
+
+/// The atomic number an element symbol names, either case: `c` is carbon.
+fn symbol_atomic_number(symbol: &str) -> Option<u8> {
+    let bytes = symbol.as_bytes();
+    if bytes.is_empty() || bytes.len() > 3 {
+        return None;
+    }
+    let mut normalized = [0u8; 3];
+    normalized[0] = bytes[0].to_ascii_uppercase();
+    for (out, &byte) in normalized[1..].iter_mut().zip(&bytes[1..]) {
+        *out = byte.to_ascii_lowercase();
+    }
+    let normalized = std::str::from_utf8(&normalized[..bytes.len()]).ok()?;
+    chemistry_consts::ElementProperties::atomic_number(&normalized)
+}
+
+/// The [`AtomTest`] of `expr`. Its elements and aromaticity are a necessary
+/// condition for any atom that matches `expr`, and a sufficient one when it
+/// is `exact`.
+fn atom_test(expr: &AtomExpression) -> AtomTest {
+    let element = |z: u8| if z < 128 { 1u128 << z } else { 0 };
+    match expr {
+        AtomExpression::Element(symbol) => match symbol_atomic_number(symbol) {
+            Some(z) => AtomTest {
+                elements: element(z),
+                aromatic: Some(symbol.as_bytes()[0].is_ascii_lowercase()),
+                exact: true,
+            },
+            None => AtomTest::OPEN,
+        },
+        AtomExpression::AtomicNumber(z) => AtomTest {
+            elements: element(*z),
+            aromatic: None,
+            exact: true,
+        },
+        AtomExpression::Aromatic | AtomExpression::Aliphatic => AtomTest {
+            elements: u128::MAX,
+            aromatic: Some(matches!(expr, AtomExpression::Aromatic)),
+            exact: true,
+        },
+        // A map number constrains nothing; see `evaluate_atom_expression`.
+        AtomExpression::Wildcard | AtomExpression::AtomClass(_) => AtomTest {
+            exact: true,
+            ..AtomTest::OPEN
+        },
+        AtomExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => {
+                let mut test = AtomTest {
+                    exact: true,
+                    ..AtomTest::OPEN
+                };
+                for operand in operands.iter().map(atom_test) {
+                    test.elements &= operand.elements;
+                    test.exact &= operand.exact;
+                    match (test.aromatic, operand.aromatic) {
+                        // Aromatic and aliphatic at once: nothing matches.
+                        (Some(a), Some(b)) if a != b => test.elements = 0,
+                        (None, b) => test.aromatic = b,
+                        _ => {}
+                    }
+                }
+                test
+            }
+            LogicalOperator::Or => {
+                let mut tests = operands.iter().map(atom_test);
+                let Some(first) = tests.next() else {
+                    return AtomTest::OPEN;
+                };
+                tests.fold(first, |test, operand| AtomTest {
+                    elements: test.elements | operand.elements,
+                    // `[C,n]` allows aromatic and aliphatic atoms, but not an
+                    // aromatic carbon: only agreeing operands stay exact.
+                    aromatic: test.aromatic.filter(|_| test.aromatic == operand.aromatic),
+                    exact: test.exact && operand.exact && test.aromatic == operand.aromatic,
+                })
+            }
+            LogicalOperator::Not => match operands.as_slice() {
+                [operand] => {
+                    let inner = atom_test(operand);
+                    match inner {
+                        // `[!#1]`: every element but the ones named.
+                        AtomTest {
+                            aromatic: None,
+                            exact: true,
+                            ..
+                        } => AtomTest {
+                            elements: !inner.elements,
+                            aromatic: None,
+                            exact: true,
+                        },
+                        // `[!a]`: aliphatic, of any element.
+                        AtomTest {
+                            elements: u128::MAX,
+                            aromatic: Some(aromatic),
+                            exact: true,
+                        } => AtomTest {
+                            elements: u128::MAX,
+                            aromatic: Some(!aromatic),
+                            exact: true,
+                        },
+                        _ => AtomTest::OPEN,
+                    }
+                }
+                // What `evaluate_logical_expression` makes of it: nothing.
+                _ => AtomTest {
+                    elements: 0,
+                    aromatic: None,
+                    exact: true,
+                },
+            },
+        },
+        _ => AtomTest::OPEN,
+    }
+}
+
+/// Every bond order, one bit per [`BondOrder`].
+const ALL_BOND_ORDERS: u16 = (1 << (BondOrder::Down as u16 + 1)) - 1;
+
+/// The bond orders a bond between two candidate atoms may have for `expr` to
+/// hold, bit `order as u16` per order, or `None` when that depends on more
+/// than the order: ring membership, or bond directions under a logical
+/// operator, which the stereo check pairs up.
+fn bond_orders(expr: &BondExpression) -> Option<u16> {
+    let bit = |order: BondOrder| 1u16 << order as u16;
+    Some(match expr {
+        BondExpression::Any => ALL_BOND_ORDERS,
+        BondExpression::Single => bit(BondOrder::Single),
+        BondExpression::Double => bit(BondOrder::Double),
+        BondExpression::Triple => bit(BondOrder::Triple),
+        BondExpression::Quadruple => bit(BondOrder::Quadruple),
+        BondExpression::Aromatic => bit(BondOrder::Aromatic),
+        BondExpression::Coordinate => bit(BondOrder::Coordinate),
+        BondExpression::CoordinateIn => bit(BondOrder::CoordinateIn),
+        BondExpression::SingleOrAromatic => bit(BondOrder::Single) | bit(BondOrder::Aromatic),
+        BondExpression::Ring
+        | BondExpression::DirectionalUp
+        | BondExpression::DirectionalDown
+        | BondExpression::DirectionalUpOrUnspec
+        | BondExpression::DirectionalDownOrUnspec => return None,
+        BondExpression::Not(inner) => ALL_BOND_ORDERS & !bond_orders(inner)?,
+        BondExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => operands
+                .iter()
+                .try_fold(ALL_BOND_ORDERS, |orders, operand| {
+                    Some(orders & bond_orders(operand)?)
+                })?,
+            LogicalOperator::Or => operands
+                .iter()
+                .try_fold(0, |orders, operand| Some(orders | bond_orders(operand)?))?,
+            LogicalOperator::Not => match operands.as_slice() {
+                [operand] => ALL_BOND_ORDERS & !bond_orders(operand)?,
+                // What `evaluate_bond_expression` makes of it.
+                _ => 0,
+            },
+        },
+    })
+}
+
+/// [`bond_orders`] for a bond of a pattern, as the search asks it: whether
+/// the bond can stand for a molecule bond in some direction. A bare
+/// direction, `/` or `\`, allows a single or aromatic bond, and the stereo
+/// check reads the direction once the mapping is complete.
+fn pattern_bond_orders(expr: &BondExpression) -> Option<u16> {
+    match expr {
+        BondExpression::DirectionalUp
+        | BondExpression::DirectionalDown
+        | BondExpression::DirectionalUpOrUnspec
+        | BondExpression::DirectionalDownOrUnspec => bond_orders(&BondExpression::SingleOrAromatic),
+        _ => bond_orders(expr),
+    }
+}
+
+/// The labels every atom matching `expr` must carry: a necessary condition
+/// for [`SMARTSMatcher`] to accept an atom, used to reject candidates before
+/// evaluating the expression and by the substructure screen.
+pub(crate) fn implied(expr: &AtomExpression) -> AtomLabel {
+    match expr {
+        AtomExpression::Element(symbol) => {
+            let mut chars = symbol.chars();
+            let Some(first) = chars.next() else {
+                return AtomLabel::OPEN;
+            };
+            let normalized: String =
+                first.to_ascii_uppercase().to_string() + &chars.as_str().to_ascii_lowercase();
+            AtomLabel {
+                element: chemistry_consts::ElementProperties::atomic_number(&normalized.as_str()),
+                aromatic: Some(first.is_ascii_lowercase()),
+            }
+        }
+        AtomExpression::AtomicNumber(z) => AtomLabel {
+            element: Some(*z),
+            aromatic: None,
+        },
+        AtomExpression::Aromatic => AtomLabel {
+            element: None,
+            aromatic: Some(true),
+        },
+        AtomExpression::Aliphatic => AtomLabel {
+            element: None,
+            aromatic: Some(false),
+        },
+        AtomExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => operands
+                .iter()
+                .map(implied)
+                .fold(AtomLabel::OPEN, AtomLabel::and),
+            LogicalOperator::Or => operands
+                .iter()
+                .map(implied)
+                .reduce(AtomLabel::or)
+                .unwrap_or(AtomLabel::OPEN),
+            LogicalOperator::Not => AtomLabel::OPEN,
+        },
+        _ => AtomLabel::OPEN,
+    }
+}
+
+/// How many atoms of each atomic number there are, indexed by atomic number
+/// and only as long as the heaviest element needs.
+fn element_counts(atomic_numbers: &[u8]) -> Vec<u32> {
+    let mut counts = vec![0u32; atomic_numbers.iter().max().map_or(0, |&z| z as usize + 1)];
+    for &z in atomic_numbers {
+        counts[z as usize] += 1;
+    }
+    counts
+}
+
+fn degree_counts(molecule: &MolecularGraph) -> Vec<u32> {
+    let mut counts = Vec::new();
+    for bonds in molecule.atom_bonds() {
+        if counts.len() <= bonds.len() {
+            counts.resize(bonds.len() + 1, 0);
+        }
+        counts[bonds.len()] += 1;
+    }
+    counts
+}
+
+/// Per atom, whether it is aromatic, read as [`compute_aromaticity_info`]
+/// reads it: from the aromatic bonds the molecule has, or from perception when
+/// it has none.
+fn aromatic_atoms(molecule: &MolecularGraph) -> Vec<bool> {
+    let bonds = molecule.atom_bonds();
+    let mut aromatic: Vec<bool> = bonds
+        .iter()
+        .map(|bonds| {
+            bonds
+                .iter()
+                .any(|bond| bond.bond_order() == crate::molecule::bond::BondOrder::Aromatic)
+        })
+        .collect();
+    if !aromatic.iter().any(|&a| a) {
+        for atom in molecule.get_aromatic_atoms() {
+            aromatic[atom] = true;
+        }
+    }
+    aromatic
+}
+
 pub(crate) fn compute_aromaticity_info(molecule: &MolecularGraph) -> AromaticityInfo {
     let mut is_aromatic = IntMap::default();
     let mut aromatic_bonds = BondSet::new();
@@ -482,12 +839,320 @@ fn total_hydrogens(molecule: &MolecularGraph, atom: usize) -> usize {
     molecule.number_of_bonded_element(atom, 1)
 }
 
+/// What the search needs to know about a pattern, independent of the
+/// molecule: worked out once by [`CompiledSmarts`], or for each
+/// [`SMARTSMatcher`] made from a bare pattern.
+#[derive(Debug, Clone, Default)]
+struct PatternTables {
+    /// Per pattern atom, whether its expression asks about chirality, which
+    /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
+    /// Worked out once here rather than for every candidate atom, where
+    /// walking the expression tree was a sixth of a MACCS fingerprint.
+    atom_stereo: Vec<bool>,
+    /// Whether anything in the pattern asks about stereochemistry at all.
+    stereo: bool,
+    /// Per pattern atom, the elements and aromaticity its expression allows
+    /// ([`atom_test`]), checked before the expression and in place of it
+    /// when they are the whole expression.
+    tests: Vec<AtomTest>,
+    /// The pattern's bonds as atom pairs, in the pattern's order.
+    edges: Vec<(usize, usize)>,
+    /// Per pattern atom, how many distinct pattern atoms it is bonded to: an
+    /// atom standing for it needs at least that many bonds, since distinct
+    /// pattern atoms stand for distinct molecule atoms.
+    degrees: Vec<usize>,
+    /// Per pattern bond, the bond orders it allows ([`pattern_bond_orders`]),
+    /// or `None` to evaluate its expression.
+    bond_orders: Vec<Option<u16>>,
+    /// Per pattern atom, whether it lies on a cycle of the pattern. A cycle
+    /// laid over a molecule injectively is a cycle of the molecule, so only a
+    /// ring atom can stand for such an atom. Empty when the pattern has no
+    /// cycle.
+    cyclic: Vec<bool>,
+    /// Order constraints from the pattern's automorphisms
+    /// ([`pattern_symmetry`]), for searches that need one mapping per set of
+    /// symmetric ones; empty when not worked out.
+    symmetry: Vec<(usize, usize)>,
+    /// The same for the automorphisms that fix atom 0, for rooted searches.
+    rooted_symmetry: Vec<(usize, usize)>,
+}
+
+impl PatternTables {
+    /// Fills the tables for `pattern`. The pattern's cycles and symmetry are
+    /// worked out only when asked for, for a pattern compiled to be matched
+    /// many times: a one-off match would spend longer on them than they save.
+    fn fill(&mut self, pattern: &CxSMARTSPattern, thorough: bool) {
+        let atom_count = pattern.atoms.len();
+        self.atom_stereo.clear();
+        self.atom_stereo.extend(
+            pattern
+                .atoms
+                .iter()
+                .map(super::smarts_stereo::has_atom_stereo),
+        );
+        self.stereo = super::smarts_stereo::has_stereo(pattern);
+        self.edges.clear();
+        self.edges
+            .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
+        self.degrees.clear();
+        self.degrees.resize(atom_count, 0);
+        for (index, &(a, b)) in self.edges.iter().enumerate() {
+            let repeated = self.edges[..index]
+                .iter()
+                .any(|&(c, d)| (c, d) == (a, b) || (c, d) == (b, a));
+            if a != b && !repeated && a < atom_count && b < atom_count {
+                self.degrees[a] += 1;
+                self.degrees[b] += 1;
+            }
+        }
+        self.bond_orders.clear();
+        self.bond_orders.extend(
+            pattern
+                .bonds
+                .iter()
+                .map(|(_, _, expr)| pattern_bond_orders(expr)),
+        );
+        self.cyclic.clear();
+        if thorough {
+            self.fill_cyclic(atom_count);
+        }
+        self.fill_tests(pattern);
+        self.symmetry.clear();
+        self.rooted_symmetry.clear();
+        if thorough {
+            (self.symmetry, self.rooted_symmetry) = pattern_symmetry(pattern, &self.degrees);
+        }
+    }
+
+    /// Marks the atoms on a cycle of the pattern: an atom of a bond whose
+    /// ends stay connected without it.
+    fn fill_cyclic(&mut self, atom_count: usize) {
+        self.cyclic.clear();
+        // A forest has fewer bonds than atoms by its number of trees, and a
+        // pattern without ring closures is one.
+        let mut parent: Vec<usize> = (0..atom_count).collect();
+        fn root(parent: &mut [usize], mut node: usize) -> usize {
+            while parent[node] != node {
+                parent[node] = parent[parent[node]];
+                node = parent[node];
+            }
+            node
+        }
+        let mut has_cycle = false;
+        for &(a, b) in &self.edges {
+            if a >= atom_count || b >= atom_count || a == b {
+                continue;
+            }
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            if ra == rb {
+                has_cycle = true;
+            } else {
+                parent[ra] = rb;
+            }
+        }
+        if !has_cycle {
+            return;
+        }
+        self.cyclic.resize(atom_count, false);
+        for (skip, &(a, b)) in self.edges.iter().enumerate() {
+            if a >= atom_count || b >= atom_count || a == b {
+                continue;
+            }
+            // Whether `b` is reachable from `a` without bond `skip`.
+            let mut parent: Vec<usize> = (0..atom_count).collect();
+            for (index, &(c, d)) in self.edges.iter().enumerate() {
+                if index != skip && c < atom_count && d < atom_count {
+                    let (rc, rd) = (root(&mut parent, c), root(&mut parent, d));
+                    parent[rc] = rd;
+                }
+            }
+            if root(&mut parent, a) == root(&mut parent, b) {
+                self.cyclic[a] = true;
+                self.cyclic[b] = true;
+            }
+        }
+    }
+
+    fn fill_tests(&mut self, pattern: &CxSMARTSPattern) {
+        self.tests.clear();
+        self.tests.extend(
+            pattern
+                .atoms
+                .iter()
+                .zip(&self.atom_stereo)
+                .map(|(expr, &stereo)| {
+                    if stereo {
+                        // Accepted here and checked once the mapping is
+                        // complete.
+                        AtomTest {
+                            exact: true,
+                            ..AtomTest::OPEN
+                        }
+                    } else {
+                        atom_test(expr)
+                    }
+                }),
+        );
+    }
+}
+
+/// Pairs of pattern atoms whose molecule atoms must come in order; see
+/// [`Monomorphism::order_constraints`].
+type OrderConstraints = Vec<(usize, usize)>;
+
+/// Order constraints breaking a pattern's symmetry, for every mapping and for
+/// mappings with atom 0 held fixed; see
+/// [`symmetry_breaking_constraints`](crate::graph_algorithms::monomorphism::symmetry_breaking_constraints).
+///
+/// An automorphism here maps every atom to one with an equal expression and
+/// every bond to one with an equal expression, so a mapping and its composite
+/// with the automorphism match the same molecules. Patterns with dative or
+/// directional bonds, whose expressions read the bond's direction, or with
+/// repeated bonds get none, and so does a pattern with more than
+/// `MAX_AUTOMORPHISMS` automorphisms.
+fn pattern_symmetry(
+    pattern: &CxSMARTSPattern,
+    degrees: &[usize],
+) -> (OrderConstraints, OrderConstraints) {
+    const MAX_AUTOMORPHISMS: usize = 5040;
+    fn oriented(expr: &BondExpression) -> bool {
+        match expr {
+            BondExpression::Coordinate
+            | BondExpression::CoordinateIn
+            | BondExpression::DirectionalUp
+            | BondExpression::DirectionalDown
+            | BondExpression::DirectionalUpOrUnspec
+            | BondExpression::DirectionalDownOrUnspec => true,
+            BondExpression::Not(inner) => oriented(inner),
+            BondExpression::Logical { operands, .. } => operands.iter().any(oriented),
+            _ => false,
+        }
+    }
+    let n = pattern.atoms.len();
+    let none = (Vec::new(), Vec::new());
+    if n < 2 || pattern.is_reaction || pattern.bonds.iter().any(|(_, _, expr)| oriented(expr)) {
+        return none;
+    }
+    let mut bond_between: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut adjacency = vec![Vec::new(); n];
+    for (index, &(a, b, _)) in pattern.bonds.iter().enumerate() {
+        if a == b || a >= n || b >= n || bond_between.insert((a.min(b), a.max(b)), index).is_some()
+        {
+            return none;
+        }
+        adjacency[a].push(b);
+        adjacency[b].push(a);
+    }
+    let edges: Vec<(usize, usize)> = pattern.bonds.iter().map(|&(a, b, _)| (a, b)).collect();
+    let search = Monomorphism {
+        pattern_node_count: n,
+        pattern_edges: &edges,
+        target_node_count: n,
+        neighbours: |node: usize, out: &mut Vec<usize>| out.extend(&adjacency[node]),
+        node_match: |a: usize, b: usize| {
+            degrees[a] == degrees[b] && pattern.atoms[a] == pattern.atoms[b]
+        },
+        edge_match: |edge: usize, a: usize, b: usize| {
+            bond_between
+                .get(&(a.min(b), a.max(b)))
+                .is_some_and(|&other| pattern.bonds[other].2 == pattern.bonds[edge].2)
+        },
+        node_cost: &[],
+        order_constraints: &[],
+    };
+    // A bijection that keeps every bond, onto a pattern with as many bonds,
+    // is an automorphism.
+    let mut automorphisms = Vec::new();
+    search.run(&mut |assignment| {
+        automorphisms.push(assignment.to_vec());
+        automorphisms.len() <= MAX_AUTOMORPHISMS
+    });
+    if automorphisms.len() > MAX_AUTOMORPHISMS {
+        return none;
+    }
+    let rooted: Vec<Vec<usize>> = automorphisms
+        .iter()
+        .filter(|g| g[0] == 0)
+        .cloned()
+        .collect();
+    (
+        symmetry_breaking_constraints(&automorphisms),
+        symmetry_breaking_constraints(&rooted),
+    )
+}
+
+/// A SMARTS pattern prepared for matching many molecules.
+///
+/// Everything the search works out about the pattern alone -- what each atom
+/// and bond allows, and the order constraints that keep one mapping out of
+/// each set the pattern's symmetry turns into each other -- is worked out once
+/// here rather than once per molecule. A six-membered ring lays over a benzene
+/// twelve ways; asking whether a molecule has one, or how many different
+/// rings it has, then looks at one of the twelve.
+///
+/// ```
+/// use oxidane::prelude::*;
+/// use oxidane::io::{CompiledSmarts, MoleculeMatchContext, parse_cxsmarts};
+///
+/// let ring = CompiledSmarts::new(parse_cxsmarts("*1~*~*~*~*~*~1").unwrap());
+/// let naphthalene = MolecularGraph::from_smiles_single("c1ccc2ccccc2c1").unwrap();
+/// let context = MoleculeMatchContext::new(&naphthalene);
+/// let matcher = ring.matcher(&naphthalene, &context);
+/// assert!(matcher.has_match());
+/// assert_eq!(matcher.find_mappings(true, usize::MAX).len(), 2);
+/// assert_eq!(matcher.find_mappings(false, usize::MAX).len(), 24);
+/// ```
+#[derive(Debug, Clone)]
+pub struct CompiledSmarts {
+    pattern: CxSMARTSPattern,
+    tables: PatternTables,
+}
+
+impl CompiledSmarts {
+    /// Prepares `pattern`.
+    pub fn new(pattern: CxSMARTSPattern) -> Self {
+        let mut tables = PatternTables::default();
+        tables.fill(&pattern, true);
+        Self { pattern, tables }
+    }
+
+    /// The pattern this was prepared from.
+    pub fn pattern(&self) -> &CxSMARTSPattern {
+        &self.pattern
+    }
+
+    /// Binds the pattern to `molecule`, described by `context`.
+    pub fn matcher<'a>(
+        &'a self,
+        molecule: &'a MolecularGraph,
+        context: &'a MoleculeMatchContext,
+    ) -> SMARTSMatcher<'a> {
+        SMARTSMatcher::from_tables(
+            &self.pattern,
+            Some(&self.tables),
+            molecule,
+            std::borrow::Cow::Borrowed(context),
+        )
+    }
+
+    /// Whether the pattern matches `molecule` anywhere:
+    /// [`SMARTSMatcher::has_match`].
+    pub fn matches(&self, molecule: &MolecularGraph, context: &MoleculeMatchContext) -> bool {
+        self.matcher(molecule, context).has_match()
+    }
+}
+
+impl From<CxSMARTSPattern> for CompiledSmarts {
+    fn from(pattern: CxSMARTSPattern) -> Self {
+        Self::new(pattern)
+    }
+}
+
 /// A SMARTS pattern bound to one molecule, ready to search.
 pub struct SMARTSMatcher<'a> {
     pattern: &'a CxSMARTSPattern,
     molecule: &'a MolecularGraph,
-    ring_info: std::borrow::Cow<'a, RingInfo>,
-    aromaticity_info: std::borrow::Cow<'a, AromaticityInfo>,
+    context: std::borrow::Cow<'a, MoleculeMatchContext>,
     /// Which atoms each recursive sub-pattern can be rooted at, worked out the
     /// first time that sub-pattern is asked about.
     ///
@@ -497,32 +1162,64 @@ pub struct SMARTSMatcher<'a> {
     /// atom, inside a search that is itself exponential, is what makes
     /// recursive SMARTS notoriously slow elsewhere. One search per sub-pattern
     /// per molecule answers it for every atom at once.
-    recursive_roots: std::cell::RefCell<HashMap<String, Vec<bool>>>,
-    /// Per pattern atom, whether its expression asks about chirality, which
-    /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
-    /// Worked out once here rather than for every candidate atom, where
-    /// walking the expression tree was a sixth of a MACCS fingerprint.
-    atom_stereo: Vec<bool>,
-    /// Whether anything in the pattern asks about stereochemistry at all.
-    stereo: bool,
+    ///
+    /// Keyed by where the sub-pattern's source lives, which is unique within
+    /// the pattern and needs no hashing of the text on every candidate atom.
+    recursive_roots: std::cell::RefCell<Vec<(usize, Vec<bool>)>>,
+    /// The tables of a [`CompiledSmarts`]; `None` to use `buffers.tables`.
+    compiled: Option<&'a PatternTables>,
+    /// Tables and costs, reused from one matcher to the next.
+    buffers: MatcherBuffers,
+    /// False when the molecule has fewer atoms of some element than the
+    /// pattern requires, so no mapping exists.
+    possible: bool,
+}
+
+/// What a [`SMARTSMatcher`] keeps that is worth reusing.
+#[derive(Default)]
+struct MatcherBuffers {
+    /// The pattern's tables, when it was not compiled.
+    tables: PatternTables,
+    /// Per pattern atom, how many molecule atoms could stand for it: the
+    /// search starts at the rarest.
+    costs: Vec<usize>,
 }
 
 thread_local! {
-    /// Every recursive sub-pattern this thread has met, parsed. The source of
-    /// a `[$(...)]` is all the pattern keeps, and parsing it again for every
-    /// molecule it was asked of cost more than matching it.
-    static RECURSIVE_PATTERNS: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<CxSMARTSPattern>>>> =
+    /// Buffers of matchers that have been dropped. Matching a molecule
+    /// against a dozen patterns would otherwise allocate these tables a dozen
+    /// times; matchers alive at once, such as a recursive pattern's inside its
+    /// parent's, each take their own.
+    static MATCHER_BUFFERS: std::cell::RefCell<Vec<MatcherBuffers>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for SMARTSMatcher<'_> {
+    fn drop(&mut self) {
+        let buffers = std::mem::take(&mut self.buffers);
+        // Ignored during thread teardown, when the pool is already gone.
+        let _ = MATCHER_BUFFERS.try_with(|pool| pool.borrow_mut().push(buffers));
+    }
+}
+
+thread_local! {
+    /// Every recursive sub-pattern this thread has met, compiled. The source
+    /// of a `[$(...)]` is all the pattern keeps, and parsing it again for
+    /// every molecule it was asked of cost more than matching it.
+    static RECURSIVE_PATTERNS: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<CompiledSmarts>>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
-/// The inside of a `[$(...)]`, parsed once per thread; `None` if it does not
-/// parse.
-fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
+/// The inside of a `[$(...)]`, compiled once per thread; `None` if it does
+/// not parse.
+fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CompiledSmarts>> {
     RECURSIVE_PATTERNS.with(|cache| {
         if let Some(parsed) = cache.borrow().get(source) {
             return parsed.clone();
         }
-        let parsed = crate::io::parse_cxsmarts(source).ok().map(std::rc::Rc::new);
+        let parsed = crate::io::parse_cxsmarts(source)
+            .ok()
+            .map(|pattern| std::rc::Rc::new(CompiledSmarts::new(pattern)));
         cache
             .borrow_mut()
             .insert(source.to_string(), parsed.clone());
@@ -533,11 +1230,11 @@ fn parsed_recursive(source: &str) -> Option<std::rc::Rc<CxSMARTSPattern>> {
 impl<'a> SMARTSMatcher<'a> {
     /// Binds `pattern` to `molecule`.
     pub fn new(pattern: &'a CxSMARTSPattern, molecule: &'a MolecularGraph) -> Self {
-        Self::build(
+        Self::from_tables(
             pattern,
+            None,
             molecule,
-            std::borrow::Cow::Owned(compute_ring_info(molecule)),
-            std::borrow::Cow::Owned(compute_aromaticity_info(molecule)),
+            std::borrow::Cow::Owned(MoleculeMatchContext::new(molecule)),
         )
     }
 
@@ -547,33 +1244,90 @@ impl<'a> SMARTSMatcher<'a> {
         molecule: &'a MolecularGraph,
         context: &'a MoleculeMatchContext,
     ) -> Self {
-        Self::build(
-            pattern,
-            molecule,
-            std::borrow::Cow::Borrowed(&context.ring_info),
-            std::borrow::Cow::Borrowed(&context.aromaticity_info),
-        )
+        Self::from_tables(pattern, None, molecule, std::borrow::Cow::Borrowed(context))
     }
 
-    fn build(
+    fn from_tables(
         pattern: &'a CxSMARTSPattern,
+        compiled: Option<&'a PatternTables>,
         molecule: &'a MolecularGraph,
-        ring_info: std::borrow::Cow<'a, RingInfo>,
-        aromaticity_info: std::borrow::Cow<'a, AromaticityInfo>,
+        context: std::borrow::Cow<'a, MoleculeMatchContext>,
     ) -> Self {
+        let mut buffers = MATCHER_BUFFERS
+            .with(|pool| pool.borrow_mut().pop())
+            .unwrap_or_default();
+        if compiled.is_none() {
+            buffers.tables.fill(pattern, false);
+        }
         Self {
             pattern,
             molecule,
-            ring_info,
-            aromaticity_info,
-            recursive_roots: std::cell::RefCell::new(HashMap::new()),
-            atom_stereo: pattern
-                .atoms
-                .iter()
-                .map(super::smarts_stereo::has_atom_stereo)
-                .collect(),
-            stereo: super::smarts_stereo::has_stereo(pattern),
+            context,
+            recursive_roots: std::cell::RefCell::new(Vec::new()),
+            compiled,
+            buffers,
+            possible: true,
         }
+        .with_costs()
+    }
+
+    fn tables(&self) -> &PatternTables {
+        self.compiled.unwrap_or(&self.buffers.tables)
+    }
+
+    /// Fills in the costs of the pattern atoms and whether the molecule has
+    /// enough atoms of each element the pattern names.
+    fn with_costs(mut self) -> Self {
+        let mut costs = std::mem::take(&mut self.buffers.costs);
+        let tables = self.tables();
+        let available = &self.context.element_counts;
+        let count = |z: usize| available.get(z).copied().unwrap_or(0) as usize;
+        // Pattern atoms that must be element z, per z: a molecule with fewer
+        // atoms of z than that has no mapping.
+        let mut required = [0u16; 128];
+        let mut possible = true;
+        let degree_counts = &self.context.degree_counts;
+        costs.clear();
+        for (test, &degree) in tables.tests.iter().zip(&tables.degrees) {
+            // Atoms with enough bonds to stand for this one.
+            let connected: usize = degree_counts
+                .get(degree..)
+                .map_or(0, |counts| counts.iter().map(|&c| c as usize).sum());
+            possible &= connected > 0;
+            if test.elements.count_ones() > 64 {
+                // A wide set such as `[!#1]`: count what it leaves out.
+                let mut excluded = !test.elements;
+                let mut cost = self.context.atom_count;
+                while excluded != 0 {
+                    cost -= count(excluded.trailing_zeros() as usize).min(cost);
+                    excluded &= excluded - 1;
+                }
+                possible &= cost > 0;
+                costs.push(cost.min(connected));
+                continue;
+            }
+            if test.elements.count_ones() == 1 {
+                let z = test.elements.trailing_zeros() as usize;
+                required[z] = required[z].saturating_add(1);
+                possible &= usize::from(required[z]) <= count(z);
+            }
+            let mut elements = test.elements;
+            let mut cost = 0;
+            while elements != 0 {
+                cost += count(elements.trailing_zeros() as usize);
+                elements &= elements - 1;
+            }
+            // An atom no molecule atom can stand for: no mapping exists.
+            possible &= cost > 0;
+            costs.push(cost.min(connected));
+        }
+        self.possible = possible;
+        self.buffers.costs = costs;
+        self
+    }
+
+    fn rings(&self) -> &RingInfo {
+        self.context.ring_info(self.molecule)
     }
 
     /// Match constitution only: `@`/`@@` and `/`/`\\` in the pattern are read
@@ -588,9 +1342,25 @@ impl<'a> SMARTSMatcher<'a> {
     /// assert_eq!(SMARTSMatcher::new(&q, &m).ignoring_stereo().find_mappings(true, 1).len(), 1);
     /// ```
     pub fn ignoring_stereo(mut self) -> Self {
-        self.stereo = false;
-        self.atom_stereo.fill(false);
-        self
+        if let Some(compiled) = self.compiled.take() {
+            self.buffers.tables.clone_from(compiled);
+        }
+        let tables = &mut self.buffers.tables;
+        tables.stereo = false;
+        tables.atom_stereo.fill(false);
+        tables.fill_tests(self.pattern);
+        self.with_costs()
+    }
+
+    /// The order constraints a search may use: the pattern's symmetry, unless
+    /// a stereo check, which can tell symmetric mappings apart, follows it.
+    fn symmetry(&self, rooted: bool) -> &[(usize, usize)] {
+        let tables = self.tables();
+        match (tables.stereo, rooted) {
+            (true, _) => &[],
+            (false, false) => &tables.symmetry,
+            (false, true) => &tables.rooted_symmetry,
+        }
     }
 
     /// Which atoms `source` -- the inside of a `[$(...)]` -- can be rooted at.
@@ -599,23 +1369,23 @@ impl<'a> SMARTSMatcher<'a> {
     /// is what makes `[$(CC=O)]` a carbon next to a carbonyl rather than a
     /// three-atom fragment.
     fn recursive_roots(&self, source: &str) -> Vec<bool> {
-        let Some(pattern) = parsed_recursive(source) else {
+        let Some(compiled) = parsed_recursive(source) else {
             // An unreadable sub-pattern matches nothing. Saying it matches
             // everything -- which is what leaving it unimplemented did -- turns
             // every key built on it into a bit that is always set.
             return vec![false; self.molecule.number_of_atoms()];
         };
-        let inner = SMARTSMatcher::build(
-            &pattern,
+        let inner = SMARTSMatcher::from_tables(
+            &compiled.pattern,
+            Some(&compiled.tables),
             self.molecule,
-            std::borrow::Cow::Borrowed(&self.ring_info),
-            std::borrow::Cow::Borrowed(&self.aromaticity_info),
+            std::borrow::Cow::Borrowed(&*self.context),
         );
         // One rooted search per atom, each stopping at its first match: the
         // question is only ever whether a root has one, and listing every
         // mapping to find out enumerated the symmetric ones many times over.
         inner
-            .monomorphism()
+            .monomorphism(inner.symmetry(true))
             .rooted_matches(&mut |assignment| inner.stereo_matches(assignment))
     }
 
@@ -627,7 +1397,7 @@ impl<'a> SMARTSMatcher<'a> {
     /// `crate::graph_algorithms::monomorphism`.
     pub fn find_all_matches(&self) -> Vec<HashMap<usize, usize>> {
         let mut matches = Vec::new();
-        self.monomorphism().run(&mut |assignment| {
+        self.monomorphism(&[]).run(&mut |assignment| {
             if self.stereo_matches(assignment) {
                 matches.push(assignment.iter().copied().enumerate().collect());
             }
@@ -651,7 +1421,10 @@ impl<'a> SMARTSMatcher<'a> {
             return matches;
         }
         let mut seen = HashSet::new();
-        self.monomorphism().run(&mut |assignment| {
+        // Symmetric mappings cover the same atoms, so one per symmetry class
+        // still reaches every set of atoms.
+        let constraints = if uniquify { self.symmetry(false) } else { &[] };
+        self.monomorphism(constraints).run(&mut |assignment| {
             if self.stereo_matches(assignment) {
                 if uniquify {
                     let mut atoms = assignment.to_vec();
@@ -670,11 +1443,11 @@ impl<'a> SMARTSMatcher<'a> {
     /// Whether the pattern matches anywhere, stopping at the first complete
     /// mapping that satisfies both constitution and stereochemistry.
     pub fn has_match(&self) -> bool {
-        if !self.stereo {
-            return self.monomorphism().any();
+        if !self.tables().stereo {
+            return self.monomorphism(self.symmetry(false)).any();
         }
         let mut found = false;
-        self.monomorphism().run(&mut |assignment| {
+        self.monomorphism(&[]).run(&mut |assignment| {
             found = self.stereo_matches(assignment);
             !found
         });
@@ -682,7 +1455,7 @@ impl<'a> SMARTSMatcher<'a> {
     }
 
     fn stereo_matches(&self, assignment: &[usize]) -> bool {
-        if !self.stereo {
+        if !self.tables().stereo {
             return true;
         }
         self.pattern
@@ -712,17 +1485,28 @@ impl<'a> SMARTSMatcher<'a> {
         clippy::type_complexity,
         reason = "closure types cannot be named in a type alias on stable Rust"
     )]
-    fn monomorphism(
-        &self,
+    fn monomorphism<'s>(
+        &'s self,
+        order_constraints: &'s [(usize, usize)],
     ) -> Monomorphism<
-        impl Fn(usize, &mut Vec<usize>) + '_,
-        impl Fn(usize, usize) -> bool + '_,
-        impl Fn(usize, usize, usize) -> bool + '_,
+        's,
+        impl Fn(usize, &mut Vec<usize>) + 's,
+        impl Fn(usize, usize) -> bool + 's,
+        impl Fn(usize, usize, usize) -> bool + 's,
     > {
+        let tables = self.tables();
+        let cyclic_atoms =
+            (!tables.cyclic.is_empty()).then(|| self.context.cyclic_atoms(self.molecule));
         Monomorphism {
             pattern_node_count: self.pattern.atoms.len(),
-            pattern_edges: self.pattern.bonds.iter().map(|&(a, b, _)| (a, b)).collect(),
-            target_node_count: self.molecule.number_of_atoms(),
+            pattern_edges: &tables.edges,
+            // No mapping exists when an element runs short, and a search over
+            // no target atoms finds none without looking.
+            target_node_count: if self.possible {
+                self.molecule.number_of_atoms()
+            } else {
+                0
+            },
             neighbours: |atom: usize, out: &mut Vec<usize>| {
                 out.extend(
                     self.molecule.atom_bonds()[atom]
@@ -730,20 +1514,37 @@ impl<'a> SMARTSMatcher<'a> {
                         .map(|bond| bond.target()),
                 )
             },
-            node_match: |pattern_atom: usize, molecule_atom: usize| {
-                self.atom_stereo[pattern_atom]
+            node_match: move |pattern_atom: usize, molecule_atom: usize| {
+                let test = &tables.tests[pattern_atom];
+                if !test.passes(
+                    self.molecule.atomic_numbers()[molecule_atom],
+                    self.context.aromatic[molecule_atom],
+                ) || self.molecule.atom_bonds()[molecule_atom].len()
+                    < tables.degrees[pattern_atom]
+                    || cyclic_atoms.is_some_and(|cyclic| {
+                        tables.cyclic[pattern_atom] && !cyclic.contains(molecule_atom)
+                    })
+                {
+                    return false;
+                }
+                test.exact
                     || self
                         .evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
             },
-            edge_match: |edge_index: usize, first: usize, second: usize| {
-                if self.get_bond_order(first, second).is_none() {
+            edge_match: move |edge_index: usize, first: usize, second: usize| {
+                let Some(order) = self.get_bond_order(first, second) else {
                     return false;
+                };
+                if let Some(orders) = tables.bond_orders[edge_index] {
+                    return orders >> order as u16 & 1 == 1;
                 }
                 let expr = &self.pattern.bonds[edge_index].2;
                 super::smarts_stereo::bond_candidate(expr, &|expr| {
                     self.evaluate_bond_expression(expr, first, second)
                 })
             },
+            node_cost: &self.buffers.costs,
+            order_constraints,
         }
     }
 
@@ -764,21 +1565,10 @@ impl<'a> SMARTSMatcher<'a> {
                     // `eq_ignore_ascii_case` rather than uppercasing the
                     // pattern into a fresh String on every candidate atom.
                     atomic_symbol.eq_ignore_ascii_case(element)
-                        && self
-                            .aromaticity_info
-                            .is_aromatic
-                            .get(&molecule_atom)
-                            .copied()
-                            .unwrap_or(false)
+                        && self.context.aromatic[molecule_atom]
                 } else {
                     // For aliphatic elements like "C", "N", "O", check element type and non-aromatic
-                    atomic_symbol == element
-                        && !self
-                            .aromaticity_info
-                            .is_aromatic
-                            .get(&molecule_atom)
-                            .copied()
-                            .unwrap_or(false)
+                    atomic_symbol == element && !self.context.aromatic[molecule_atom]
                 }
             }
 
@@ -786,19 +1576,9 @@ impl<'a> SMARTSMatcher<'a> {
                 self.molecule.atomic_numbers()[molecule_atom] == *atomic_number
             }
 
-            AtomExpression::Aromatic => self
-                .aromaticity_info
-                .is_aromatic
-                .get(&molecule_atom)
-                .copied()
-                .unwrap_or(false),
+            AtomExpression::Aromatic => self.context.aromatic[molecule_atom],
 
-            AtomExpression::Aliphatic => !self
-                .aromaticity_info
-                .is_aromatic
-                .get(&molecule_atom)
-                .copied()
-                .unwrap_or(false),
+            AtomExpression::Aliphatic => !self.context.aromatic[molecule_atom],
 
             AtomExpression::Degree(degree) => {
                 self.molecule.atom_bonds()[molecule_atom].len() == (*degree as usize)
@@ -854,25 +1634,29 @@ impl<'a> SMARTSMatcher<'a> {
             AtomExpression::AtomClass(_) => true,
 
             AtomExpression::Recursive(source) => {
-                if let Some(roots) = self.recursive_roots.borrow().get(source) {
+                let key = source.as_ptr() as usize;
+                if let Some((_, roots)) = self
+                    .recursive_roots
+                    .borrow()
+                    .iter()
+                    .find(|(known, _)| *known == key)
+                {
                     return roots.get(molecule_atom).copied().unwrap_or(false);
                 }
                 let roots = self.recursive_roots(source);
                 let answer = roots.get(molecule_atom).copied().unwrap_or(false);
-                self.recursive_roots
-                    .borrow_mut()
-                    .insert(source.clone(), roots);
+                self.recursive_roots.borrow_mut().push((key, roots));
                 answer
             }
 
             // Bare `R`: on a ring, however many. Exact for every ring
             // size, where the simple-cycle enumeration behind
             // `atom_ring_count` stops at `MAX_RING_SIZE`.
-            AtomExpression::InRing => self.ring_info.cyclic_atoms.contains(molecule_atom),
+            AtomExpression::InRing => self.rings().cyclic_atoms.contains(molecule_atom),
 
             AtomExpression::RingMembership(ring_count) => {
                 let actual_ring_count = self
-                    .ring_info
+                    .rings()
                     .atom_ring_count
                     .get(&molecule_atom)
                     .copied()
@@ -884,7 +1668,7 @@ impl<'a> SMARTSMatcher<'a> {
             // Not "is in a ring of that size" -- an indane bridgehead is in a
             // five- and a six-membered ring and is `r5` alone.
             AtomExpression::RingSize(ring_size) => {
-                self.ring_info
+                self.rings()
                     .atom_smallest_ring
                     .get(&molecule_atom)
                     .copied()
@@ -897,7 +1681,7 @@ impl<'a> SMARTSMatcher<'a> {
             // atom shared between a six-ring and a macrocycle is both
             // `r{5-8}` and `r{9-}`.
             AtomExpression::RingSizeRange(minimum, maximum) => self
-                .ring_info
+                .rings()
                 .atom_ring_sizes
                 .get(&molecule_atom)
                 .is_some_and(|sizes| {
@@ -1044,7 +1828,7 @@ impl<'a> SMARTSMatcher<'a> {
     /// molecule whose rings touch.
     fn is_bond_in_ring(&self, atom1: usize, atom2: usize) -> bool {
         let pair = (atom1.min(atom2), atom1.max(atom2));
-        self.ring_info.cyclic_bonds.contains(&pair)
+        self.rings().cyclic_bonds.contains(&pair)
     }
 }
 

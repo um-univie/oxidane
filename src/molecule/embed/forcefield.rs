@@ -18,7 +18,7 @@ use super::bounds::{Geometry, angle_bounds_for_triple};
 use super::torsion_preferences::TORSION_PREFERENCES;
 use crate::bitset::BitSet;
 use crate::io::{AtomExpression, LogicalOperator};
-use crate::io::{CxSMARTSPattern, find_smarts_matches, parse_cxsmarts};
+use crate::io::{CompiledSmarts, CxSMARTSPattern, MoleculeMatchContext, parse_cxsmarts};
 use crate::molecule::bond::BondSet;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::utils::order_tuple;
@@ -313,7 +313,7 @@ fn collect_stereo_planarity_torsions<T: MoleculeCore>(
 /// every term (only periodicity is modeled, not a specific rotamer).
 /// One experimental rule, ready to match: its SMARTS compiled, and the six
 /// `(sign, force constant)` terms it applies.
-type CompiledPreference = (CxSMARTSPattern, [(f64, f64); 6], Vec<u128>);
+type CompiledPreference = (CompiledSmarts, [(f64, f64); 6], Vec<u128>);
 
 /// Which elements each of a pattern's atoms insists on, as a bit per atomic
 /// number, leaving out the atoms that insist on nothing.
@@ -448,7 +448,7 @@ fn compile(rules: &[(&str, [(f64, f64); 6])]) -> Vec<CompiledPreference> {
         .filter_map(|&(smarts, terms)| {
             let pattern = parse_cxsmarts(smarts).ok()?;
             let elements = required_elements(&pattern);
-            Some((pattern, terms, elements))
+            Some((CompiledSmarts::new(pattern), terms, elements))
         })
         .collect()
 }
@@ -631,12 +631,15 @@ fn experimental_torsions_by_bond(
     candidates: &BondSet,
 ) -> FxHashMap<(usize, usize), Vec<Torsion>> {
     let mut by_bond: FxHashMap<(usize, usize), Vec<Torsion>> = FxHashMap::default();
-    for (pattern, terms, _) in patterns.iter().copied() {
+    // One analysis of the molecule for every rule.
+    let context = MoleculeMatchContext::new(graph);
+    for (compiled, terms, _) in patterns.iter().copied() {
+        let pattern = compiled.pattern();
         // Held aside until the pattern is done, so that its own matches can
         // share a bond with each other while still losing any bond an
         // earlier pattern already claimed.
         let mut from_this_pattern: FxHashMap<(usize, usize), Vec<Torsion>> = FxHashMap::default();
-        for mapping in find_smarts_matches(pattern, graph) {
+        for mapping in compiled.matcher(graph, &context).find_all_matches() {
             let mut atoms = [usize::MAX; 4];
             for (pattern_atom, &map) in &pattern.atom_classes {
                 if (1..=4).contains(&map)

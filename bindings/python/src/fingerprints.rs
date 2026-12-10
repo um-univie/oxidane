@@ -39,7 +39,9 @@ pub(crate) fn maccs(graph: &MolecularGraph) -> Vec<u8> {
 
 pub(crate) fn check_bits(n_bits: usize) -> PyResult<()> {
     if n_bits == 0 {
-        return Err(PyValueError::new_err("n_bits must be positive, for example 2048"));
+        return Err(PyValueError::new_err(
+            "n_bits must be positive, for example 2048",
+        ));
     }
     Ok(())
 }
@@ -222,7 +224,11 @@ fn tanimoto_of(a: &[u8], b: &[u8]) -> f64 {
         shared += (x & y).count_ones();
         either += (x | y).count_ones();
     }
-    if either == 0 { 1.0 } else { f64::from(shared) / f64::from(either) }
+    if either == 0 {
+        1.0
+    } else {
+        f64::from(shared) / f64::from(either)
+    }
 }
 
 fn same_length(a: &[u8], b: &[u8]) -> PyResult<()> {
@@ -270,7 +276,9 @@ pub(crate) fn bulk_tanimoto(
         same_length(&query, fingerprint)?;
     }
     let score = |fingerprint: &Option<Vec<u8>>| {
-        fingerprint.as_deref().map(|fingerprint| tanimoto_of(&query, fingerprint))
+        fingerprint
+            .as_deref()
+            .map(|fingerprint| tanimoto_of(&query, fingerprint))
     };
     Ok(py.detach(|| match threads {
         Some(1) => fingerprints.iter().map(score).collect(),

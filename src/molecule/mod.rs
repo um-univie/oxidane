@@ -37,11 +37,11 @@ pub mod traits;
 pub mod utils;
 
 pub use base::Molecule;
-pub use neighbor_grid::NeighborGrid;
 pub use bond::{BondAngle, BondChange, BondState};
 pub use molecular_graph::{MolecularGraph, SplitError};
 pub use molecular_system::MolecularSystem;
 pub use molecule3d::Molecule3D;
+pub use neighbor_grid::NeighborGrid;
 
 pub use crate::{
     atom::Atom,

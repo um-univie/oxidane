@@ -64,3 +64,70 @@ fn ignoring_stereo_drops_double_bond_geometry() {
     assert!(matcher.find_mappings(true, 10).is_empty());
     assert_eq!(matcher.ignoring_stereo().find_mappings(true, 10).len(), 1);
 }
+
+/// A compiled pattern skips mappings its symmetry turns into each other, and
+/// must still reach every set of atoms and give every mapping when asked.
+#[test]
+fn compiled_patterns_find_what_bare_patterns_find() {
+    use oxidane::io::{CompiledSmarts, MoleculeMatchContext};
+    let patterns = [
+        "*1~*~*~*~*~*~1",
+        "*1~*~*~*~*~1",
+        "*~*(~*)(~*)~*",
+        "c1ccccc1",
+        "C(=O)O",
+        "[#6]~[#6]~[#6]",
+        "[!#1]1~[!#1]~[!#1]~[!#1]~1",
+        "[$(*~[CH2]~[CH2]~*),$(*1~[CH2]~[CH2]1)]",
+        "[$([CH3]~*~*~[CH2]~*)]",
+        "C1CC1.C1CC1",
+        "[O;!R]~C~[O;!R]",
+        "N[C@H](C)C(=O)O",
+        "*@*!@*@*",
+    ];
+    let molecules = [
+        "c1ccc2ccccc2c1",
+        "C1CC1C1CC1",
+        "CC(C)(C)C(C)(C)C",
+        "OC(=O)CC(=O)O",
+        "C1CC2CCC1C2",
+        "c1ccc2c(c1)ccc1ccccc12",
+        "C1CCC2(CC1)CCCC2",
+        "N[C@@H](C)C(=O)O",
+        "CCCCCCCC",
+        "C12C3C4C1C5C2C3C45",
+    ];
+    for smiles in molecules {
+        let molecule = MolecularGraph::from_smiles_single(smiles).unwrap();
+        let context = MoleculeMatchContext::new(&molecule);
+        for source in patterns {
+            let pattern = parse_cxsmarts(source).unwrap();
+            let compiled = CompiledSmarts::new(pattern.clone());
+            let bare = SMARTSMatcher::with_context(&pattern, &molecule, &context);
+            let fast = compiled.matcher(&molecule, &context);
+            let sets = |mappings: Vec<Vec<usize>>| {
+                let mut sets: Vec<Vec<usize>> = mappings
+                    .into_iter()
+                    .map(|mut atoms| {
+                        atoms.sort_unstable();
+                        atoms
+                    })
+                    .collect();
+                sets.sort();
+                sets.dedup();
+                sets
+            };
+            let mut all_bare = bare.find_mappings(false, usize::MAX);
+            let mut all_fast = fast.find_mappings(false, usize::MAX);
+            all_bare.sort();
+            all_fast.sort();
+            assert_eq!(all_fast, all_bare, "{source} on {smiles}");
+            assert_eq!(
+                sets(fast.find_mappings(true, usize::MAX)),
+                sets(bare.find_mappings(true, usize::MAX)),
+                "{source} on {smiles}"
+            );
+            assert_eq!(fast.has_match(), bare.has_match(), "{source} on {smiles}");
+        }
+    }
+}

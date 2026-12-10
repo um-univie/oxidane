@@ -36,7 +36,7 @@
 //! ```
 
 use super::BitFingerprint;
-use crate::io::{CxSMARTSPattern, MoleculeMatchContext, parse_cxsmarts};
+use crate::io::{CompiledSmarts, MoleculeMatchContext, parse_cxsmarts};
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::molecular_graph::MolecularGraph;
@@ -249,7 +249,7 @@ const PATTERNS: &[(usize, &str, usize)] = &[
 ///
 /// Parsing 165 SMARTS costs far more than matching them, and the set never
 /// changes, so it happens on first use and never again.
-static COMPILED: LazyLock<Vec<(usize, CxSMARTSPattern, usize)>> = LazyLock::new(|| {
+static COMPILED: LazyLock<Vec<(usize, CompiledSmarts, usize)>> = LazyLock::new(|| {
     PATTERNS
         .iter()
         .map(|&(key, smarts, threshold)| {
@@ -261,7 +261,22 @@ static COMPILED: LazyLock<Vec<(usize, CxSMARTSPattern, usize)>> = LazyLock::new(
             let pattern = parse_cxsmarts(&smarts).unwrap_or_else(|error| {
                 panic!("MACCS key {key} ({smarts}) does not parse: {error}")
             });
-            (key, pattern, threshold)
+            (key, CompiledSmarts::new(pattern), threshold)
+        })
+        .collect()
+});
+
+/// For each pattern, the index of the first pattern with the same SMARTS.
+/// Seven SMARTS serve two keys each, at different thresholds, and are matched
+/// once.
+static FIRST: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    PATTERNS
+        .iter()
+        .map(|&(_, smarts, _)| {
+            PATTERNS
+                .iter()
+                .position(|&(_, other, _)| other == smarts)
+                .expect("the pattern itself is in the list")
         })
         .collect()
 });
@@ -274,11 +289,25 @@ pub fn maccs_keys(molecule: &MolecularGraph) -> BitFingerprint {
     // sixty-five times, which is the whole cost of the fingerprint.
     let context = MoleculeMatchContext::new(molecule);
 
-    for (key, pattern, threshold) in COMPILED.iter() {
+    // Per first pattern of a SMARTS: its distinct match count, or whether it
+    // matches at all, once either is known.
+    let mut counts: Vec<Option<usize>> = vec![None; COMPILED.len()];
+    let mut matched: Vec<Option<bool>> = vec![None; COMPILED.len()];
+    for (index, (key, pattern, threshold)) in COMPILED.iter().enumerate() {
+        let first = FIRST[index];
         let set = if *threshold == 0 {
-            pattern.matches_with(molecule, &context)
+            match (counts[first], matched[first]) {
+                (Some(count), _) => count > 0,
+                (None, Some(any)) => any,
+                (None, None) => {
+                    let any = pattern.matches(molecule, &context);
+                    matched[first] = Some(any);
+                    any
+                }
+            }
         } else {
-            distinct_matches(pattern, molecule, &context) > *threshold
+            *counts[first].get_or_insert_with(|| distinct_matches(pattern, molecule, &context))
+                > *threshold
         };
         if set {
             keys.set(*key);
@@ -301,21 +330,14 @@ pub fn maccs_keys(molecule: &MolecularGraph) -> BitFingerprint {
 /// are, which is one. Counting the atom sets rather than the mappings is what
 /// makes "more than one" mean what a chemist reading the key list expects.
 fn distinct_matches(
-    pattern: &CxSMARTSPattern,
+    pattern: &CompiledSmarts,
     molecule: &MolecularGraph,
     context: &MoleculeMatchContext,
 ) -> usize {
-    let mut covered: Vec<Vec<usize>> = pattern
-        .find_matches_with(molecule, context)
-        .into_iter()
-        .map(|mut atoms| {
-            atoms.sort_unstable();
-            atoms
-        })
-        .collect();
-    covered.sort_unstable();
-    covered.dedup();
-    covered.len()
+    pattern
+        .matcher(molecule, context)
+        .find_mappings(true, usize::MAX)
+        .len()
 }
 
 /// How many rings the aromatic part of the molecule has.

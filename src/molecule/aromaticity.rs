@@ -1795,10 +1795,12 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
             weight: &weight,
             pi: &pi,
             reach: vec![0u8; n * (limit_max + 1)],
+            reach_start: usize::MAX,
+            reach_rows: 0,
+            component: Vec::new(),
             distance: vec![usize::MAX; n],
             on_path: vec![false; n],
             path: Vec::with_capacity(limit_max + 1),
-            limit_max,
         };
         for &(u, v) in &edges {
             if aromatic_bonds.contains(&(u, v)) {
@@ -1811,6 +1813,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 if search.distance[v] + 1 > limit {
                     continue;
                 }
+                search.fill_rows(limit);
                 if search.find(u, v, limit) {
                     let cycle = &search.path;
                     for (i, &a) in cycle.iter().enumerate() {
@@ -1909,15 +1912,23 @@ struct CycleSearch<'a> {
     /// the start, visiting at most `k` atoms before the start, adds weights
     /// summing to `m` (mod 4) and passes a π atom exactly when `p` is 1.
     reach: Vec<u8>,
+    /// The start atom the rows of `reach` belong to. The table does not
+    /// depend on the bond's other end, so bonds sharing a start reuse it.
+    reach_start: usize,
+    /// Rows `0..=reach_rows` of `reach` are filled for `reach_start`.
+    reach_rows: usize,
+    /// The atoms of the start's connected component other than the start:
+    /// no walk to the start leaves it, so the table is zero elsewhere.
+    component: Vec<usize>,
     distance: Vec<usize>,
     on_path: Vec<bool>,
     path: Vec<usize>,
-    limit_max: usize,
 }
 
 impl CycleSearch<'_> {
-    /// Distances to `u` without the bond `u`-`v`, and the walk table. `false`
-    /// when no cycle through the bond exists at all.
+    /// Distances to `u` without the bond `u`-`v`, and the first row of the walk
+    /// table. `false` when no cycle through the bond exists at all. Further
+    /// rows are filled on demand by [`Self::fill_rows`].
     fn prepare(&mut self, u: usize, v: usize) -> bool {
         let n = self.adjacency.len();
         self.distance.iter_mut().for_each(|d| *d = usize::MAX);
@@ -1937,19 +1948,42 @@ impl CycleSearch<'_> {
         if self.distance[v] == usize::MAX {
             return false;
         }
-        // reach[1][x]: x is a neighbour of u (one atom, x itself, before u).
-        self.reach.iter_mut().for_each(|r| *r = 0);
-        for x in 0..n {
-            if self.adjacency[x].contains(&u) && x != u {
+        if self.reach_start != u {
+            let used = (self.reach_rows + 1) * n;
+            self.reach[..used].iter_mut().for_each(|r| *r = 0);
+            // The component of `u` over all its bonds, `u` itself left out.
+            self.component.clear();
+            let mut seen = vec![false; n];
+            seen[u] = true;
+            let mut stack = vec![u];
+            while let Some(x) = stack.pop() {
+                for &y in &self.adjacency[x] {
+                    if !seen[y] {
+                        seen[y] = true;
+                        self.component.push(y);
+                        stack.push(y);
+                    }
+                }
+            }
+            // reach[1][x]: x is a neighbour of u (one atom, x itself, before u).
+            for &x in &self.adjacency[u] {
                 let bit = (self.weight[x] & 3) + 4 * usize::from(self.pi[x]);
                 self.reach[n + x] = 1 << bit;
             }
+            self.reach_start = u;
+            self.reach_rows = 1;
         }
-        for k in 2..=self.limit_max {
-            for x in 0..n {
-                if x == u {
-                    continue;
-                }
+        true
+    }
+
+    /// Fills the rows of the walk table up to `rows` for the current start.
+    /// A search with limit `l` reads rows up to `l` only, so most bonds, whose
+    /// cycle is found at the smallest limit, never pay for the deeper rows.
+    fn fill_rows(&mut self, rows: usize) {
+        let n = self.adjacency.len();
+        let u = self.reach_start;
+        for k in self.reach_rows + 1..=rows {
+            for &x in &self.component {
                 let mut mask = self.reach[(k - 1) * n + x];
                 let (w, p) = (self.weight[x] & 3, usize::from(self.pi[x]));
                 for &y in &self.adjacency[x] {
@@ -1970,7 +2004,7 @@ impl CycleSearch<'_> {
                 self.reach[k * n + x] = mask;
             }
         }
-        true
+        self.reach_rows = self.reach_rows.max(rows);
     }
 
     /// Whether some state in `mask` completes `sum` (mod 4) and `seen_pi` to

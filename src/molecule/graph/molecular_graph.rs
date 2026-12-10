@@ -394,7 +394,7 @@ pub trait MoleculeGraph: MoleculeCore {
         // `crate::io::find_cxsmarts_matches` for the latter.
         let search = Monomorphism {
             pattern_node_count: other.len(),
-            pattern_edges,
+            pattern_edges: &pattern_edges,
             target_node_count: self.len(),
             neighbours: |atom: usize, out: &mut Vec<usize>| {
                 out.extend(self.atom_bonds()[atom].iter().map(|bond| bond.target()))
@@ -409,6 +409,8 @@ pub trait MoleculeGraph: MoleculeCore {
                     .map(|bond| bond.bond_order())
                     == Some(pattern_bond_orders[edge_index])
             },
+            node_cost: &[],
+            order_constraints: &[],
         };
 
         let matches: Vec<std::collections::HashMap<usize, usize>> = search

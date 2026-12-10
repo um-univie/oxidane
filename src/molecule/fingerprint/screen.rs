@@ -25,11 +25,10 @@
 //! ch. 6) and RDKit's pattern fingerprint.
 
 use super::{BitFingerprint, StableHasher};
+use crate::io::CxSMARTSPattern;
 use crate::io::smarts_stereo::has_atom_stereo;
-use crate::io::subgraph_matching::compute_aromaticity_info;
-use crate::io::{AtomExpression, CxSMARTSPattern, LogicalOperator};
+use crate::io::subgraph_matching::{AtomLabel as Label, compute_aromaticity_info, implied};
 use crate::prelude::*;
-use chemistry_consts::ElementProperties;
 
 /// Longest path, in atoms, that sets a bit. Seven atoms (six bonds) follows
 /// the default maximum path length of the Daylight fingerprint. Longer paths
@@ -46,78 +45,6 @@ pub const SCREEN_DEFAULT_BITS: usize = 1024;
 const SEED_ELEMENT: u64 = 0x5c_7e_e1;
 const SEED_AROMATIC: u64 = 0x5c_7e_a2;
 const HYDROGEN: u8 = 1;
-
-/// What an atom's labels say, with `None` where the query leaves it open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Label {
-    element: Option<u8>,
-    aromatic: Option<bool>,
-}
-
-impl Label {
-    const OPEN: Label = Label {
-        element: None,
-        aromatic: None,
-    };
-
-    /// Both constraints hold at once.
-    fn and(self, other: Label) -> Label {
-        Label {
-            element: self.element.or(other.element),
-            aromatic: self.aromatic.or(other.aromatic),
-        }
-    }
-
-    /// One of the two holds: only what they share is implied.
-    fn or(self, other: Label) -> Label {
-        Label {
-            element: self.element.filter(|_| self.element == other.element),
-            aromatic: self.aromatic.filter(|_| self.aromatic == other.aromatic),
-        }
-    }
-}
-
-/// The labels every atom matching `expr` must carry.
-fn implied(expr: &AtomExpression) -> Label {
-    match expr {
-        AtomExpression::Element(symbol) => {
-            let mut chars = symbol.chars();
-            let Some(first) = chars.next() else {
-                return Label::OPEN;
-            };
-            let normalized: String =
-                first.to_ascii_uppercase().to_string() + &chars.as_str().to_ascii_lowercase();
-            Label {
-                element: normalized.as_str().atomic_number(),
-                aromatic: Some(first.is_ascii_lowercase()),
-            }
-        }
-        AtomExpression::AtomicNumber(z) => Label {
-            element: Some(*z),
-            aromatic: None,
-        },
-        AtomExpression::Aromatic => Label {
-            element: None,
-            aromatic: Some(true),
-        },
-        AtomExpression::Aliphatic => Label {
-            element: None,
-            aromatic: Some(false),
-        },
-        AtomExpression::Logical { operator, operands } => match operator {
-            LogicalOperator::HighAnd | LogicalOperator::LowAnd => {
-                operands.iter().map(implied).fold(Label::OPEN, Label::and)
-            }
-            LogicalOperator::Or => operands
-                .iter()
-                .map(implied)
-                .reduce(Label::or)
-                .unwrap_or(Label::OPEN),
-            LogicalOperator::Not => Label::OPEN,
-        },
-        _ => Label::OPEN,
-    }
-}
 
 /// Simple-path enumeration over the atoms with a known element.
 struct Paths<'a> {

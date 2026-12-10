@@ -72,16 +72,18 @@ pub const USRCAT_SUBSETS: [(&str, &str); 4] = [
     ("donor", "[N!H0v3,N!H0+v4,OH+0,SH+0,nH+0]"),
 ];
 
-/// The subset patterns, parsed once.
-static SUBSET_PATTERNS: LazyLock<Vec<crate::io::CxSMARTSPattern>> = LazyLock::new(|| {
-    USRCAT_SUBSETS
-        .iter()
-        .map(|(name, smarts)| {
-            parse_cxsmarts(smarts)
-                .unwrap_or_else(|error| panic!("USRCAT {name} ({smarts}) does not parse: {error}"))
-        })
-        .collect()
-});
+/// The subset patterns, parsed and compiled once.
+static SUBSET_PATTERNS: LazyLock<Vec<crate::io::CompiledSmarts>> =
+    LazyLock::new(|| {
+        USRCAT_SUBSETS
+            .iter()
+            .map(|(name, smarts)| {
+                crate::io::CompiledSmarts::new(parse_cxsmarts(smarts).unwrap_or_else(|error| {
+                    panic!("USRCAT {name} ({smarts}) does not parse: {error}")
+                }))
+            })
+            .collect()
+    });
 
 /// The four reference points USR measures from.
 ///
@@ -213,12 +215,14 @@ pub fn usrcat(molecule: &MolecularGraph, positions: &[Vector3D]) -> Vec<f64> {
     let mut subset: Vec<Vector3D> = Vec::new();
     for pattern in SUBSET_PATTERNS.iter() {
         // A pattern here names one atom, so every match is one atom; a pattern
-        // that named two would have its first atom taken, which is what the
-        // reference implementations do.
+        // that named two would have its lowest-numbered atom taken, which is
+        // what the reference implementations do. That atom depends only on
+        // which atoms a match covers, so one mapping per set is enough.
         let mut atoms: Vec<usize> = pattern
-            .find_matches_with(molecule, &context)
+            .matcher(molecule, &context)
+            .find_mappings(true, usize::MAX)
             .into_iter()
-            .filter_map(|atoms| atoms.first().copied())
+            .filter_map(|atoms| atoms.iter().copied().min())
             .collect();
         atoms.sort_unstable();
         atoms.dedup();

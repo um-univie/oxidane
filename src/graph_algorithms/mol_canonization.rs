@@ -428,8 +428,10 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
-        self.clear_tags_that_are_not_stereogenic(&mut molecule);
-        self.canonize_settled(molecule)
+        match self.clear_tags_that_are_not_stereogenic(&mut molecule) {
+            Some(canonical) => canonical,
+            None => self.canonize_settled(molecule),
+        }
     }
 
     /// Takes off every stereo tag that does not make a stereoisomer.
@@ -454,10 +456,13 @@ impl Canonizer {
     ///
     /// One convention comes first: a double bond in a ring of fewer than eight
     /// atoms has no geometry (the ring fixes it), as in InChI.
+    ///
+    /// Returns the canonical form when the test computed it for the tags that
+    /// remain, so the caller need not compute it again.
     fn clear_tags_that_are_not_stereogenic<T: Molecule + Clone + ToSMILES>(
         &mut self,
         molecule: &mut T,
-    ) {
+    ) -> Option<T> {
         let geometry_ends = |molecule: &T| -> Vec<(usize, usize)> {
             let mut pairs = Vec::new();
             for atom in 0..molecule.len() {
@@ -525,7 +530,7 @@ impl Canonizer {
                 .collect();
             let bonds = geometry_ends(molecule);
             if centres.is_empty() && bonds.is_empty() {
-                return;
+                return None;
             }
             // An element whose centre (or both of whose ends) is alone in its
             // class, with its neighbours in distinct classes, is stereogenic
@@ -563,24 +568,29 @@ impl Canonizer {
                 .filter(|&(left, right)| !clearly_stereogenic(&[left, right]))
                 .collect();
             if centres.is_empty() && bonds.is_empty() {
-                return;
+                return None;
             }
-            // Compared as canonical graphs, tags included, not only as SMILES:
+            // Compared as canonical graphs, tags included, not as SMILES:
             // the writer cannot spell every double-bond geometry of a fully
             // conjugated ring, and wrote a [16]annulene with one bond inverted
             // as the annulene itself, so the inversion test took a stereogenic
             // bond for one that is not and dropped it.
             let reference = self.canonize_settled(molecule.clone());
-            let reference_smiles = reference.to_smiles();
+            // The canonizer reports the automorphisms of its last call, and
+            // the inversion tests below replace them with those of an
+            // inverted copy; they are put back when the reference is returned.
+            let reference_automorphisms =
+                (self.automorphisms.clone(), self.graph_automorphisms.clone());
             let mut doomed: Vec<usize> = Vec::new();
             let inverted_is_the_same = |this: &mut Self, flip: usize| -> bool {
                 let mut inverted = molecule.clone();
                 if let Some(classes) = inverted.chiral_classes_mut() {
                     classes[flip] = classes[flip].invert();
                 }
+                // The canonical graph fixes the canonical SMILES (both copies
+                // carry the same atom classes), so comparing graphs suffices.
                 let inverted = this.canonize_settled(inverted);
-                inverted.to_smiles() == reference_smiles
-                    && same_canonical_graph(&inverted, &reference)
+                same_canonical_graph(&inverted, &reference)
             };
             for centre in centres {
                 if inverted_is_the_same(self, centre) {
@@ -594,7 +604,10 @@ impl Canonizer {
                 }
             }
             if doomed.is_empty() {
-                return;
+                // Every tag stays, so the reference is the canonical form of
+                // the molecule as it now stands.
+                (self.automorphisms, self.graph_automorphisms) = reference_automorphisms;
+                return Some(reference);
             }
             if let Some(classes) = molecule.chiral_classes_mut() {
                 for atom in doomed {
@@ -1561,67 +1574,70 @@ fn perception_had_a_choice_to_make<T: Molecule>(molecule: &T) -> bool {
                 .any(|bond| bond.bond_order() == BondOrder::Aromatic)
         })
         .collect();
-    let an_atom_left_between_two_rings =
-        molecule
-            .atom_bonds()
-            .iter()
-            .enumerate()
-            .any(|(atom, bonds)| {
-                !aromatic[atom]
-                    && bonds
-                        .iter()
-                        .filter(|bond| aromatic.get(bond.target()).copied().unwrap_or(false))
-                        .count()
-                        >= 2
-            });
+    // A non-aromatic atom between two aromatic neighbours ...
+    let atom_candidate = |atom: usize, bonds: &[crate::molecule::bond::BondTarget]| {
+        !aromatic[atom]
+            && bonds
+                .iter()
+                .filter(|bond| aromatic.get(bond.target()).copied().unwrap_or(false))
+                .count()
+                >= 2
+    };
     // ... or a bond perception left out of a system it lies *inside*. A
     // fullerene has no atom outside to be noticed by the test above -- every
     // carbon of the cage is aromatic -- and yet the same cage comes back with
     // twenty-four of its bonds written `=` from the deposited Kekule form and
     // none of them from its own canonical SMILES. The atoms agreed; the bonds
     // did not.
-    //
-    // The bond has to be one of a *ring*. A plain bond between two aromatic
-    // atoms is biphenyl, where nothing was left out and the two rings are
-    // simply not one system; firing on that would put every biaryl in the
-    // corpus through a re-settle it does not need. Inside a ring the same bond
-    // means the opposite -- perception took the ring's atoms and left this bond
-    // behind -- and a fullerene shows it as twenty-four bonds written `=` from
-    // the deposited Kekule form and none from its own canonical SMILES, while a
-    // porphyrazine shows it as a handful written `-`.
-    //
-    // Ring membership is only asked for once a candidate bond exists, which is
-    // what keeps it off the hot path: a molecule whose aromatic atoms are
-    // joined to each other by aromatic bonds alone never pays for it.
-    let a_candidate = molecule
+    let bond_candidate = |atom: usize, bond: &crate::molecule::bond::BondTarget| {
+        aromatic[atom]
+            && bond.bond_order() != BondOrder::Aromatic
+            && aromatic.get(bond.target()).copied().unwrap_or(false)
+    };
+    let any_candidate = molecule
         .atom_bonds()
         .iter()
         .enumerate()
         .any(|(atom, bonds)| {
-            aromatic[atom]
-                && bonds.iter().any(|bond| {
-                    bond.bond_order() != BondOrder::Aromatic
-                        && aromatic.get(bond.target()).copied().unwrap_or(false)
-                })
+            atom_candidate(atom, bonds) || bonds.iter().any(|bond| bond_candidate(atom, bond))
         });
-    if !a_candidate {
-        return an_atom_left_between_two_rings;
+    if !any_candidate {
+        return false;
     }
+    // Both only count on a *ring*. A plain bond between two aromatic atoms is
+    // biphenyl, and a chain atom between two aromatic atoms is the CH2 of
+    // diphenylmethane or the N of a diarylamine: nothing was left out, the
+    // rings are simply not one system, and perception had no choice to make
+    // about an atom or bond that lies on no ring. Inside a ring the same atom
+    // or bond means the opposite -- perception took the ring's other atoms and
+    // left this one behind -- as a fullerene shows with twenty-four bonds
+    // written `=` from the deposited Kekule form and none from its own
+    // canonical SMILES, and a porphyrazine with a handful written `-`.
+    //
+    // Ring membership is only asked for once a candidate exists, which keeps
+    // it off the hot path.
     let (_, cyclic) = molecule.find_cyclic_bonds_and_atoms();
-    let a_ring_bond_left_out = molecule
+    let ring_bond =
+        |a: usize, b: usize| cyclic.contains(&crate::molecule::utils::order_tuple(a, b));
+    molecule
         .atom_bonds()
         .iter()
         .enumerate()
         .any(|(atom, bonds)| {
-            aromatic[atom]
-                && bonds.iter().any(|bond| {
-                    bond.bond_order() != BondOrder::Aromatic
-                        && aromatic.get(bond.target()).copied().unwrap_or(false)
-                        && cyclic
-                            .contains(&crate::molecule::utils::order_tuple(atom, bond.target()))
-                })
-        });
-    an_atom_left_between_two_rings || a_ring_bond_left_out
+            let left_between_rings = !aromatic[atom]
+                && bonds
+                    .iter()
+                    .filter(|bond| {
+                        aromatic.get(bond.target()).copied().unwrap_or(false)
+                            && ring_bond(atom, bond.target())
+                    })
+                    .count()
+                    >= 2;
+            left_between_rings
+                || bonds
+                    .iter()
+                    .any(|bond| bond_candidate(atom, bond) && ring_bond(atom, bond.target()))
+        })
 }
 
 /// Rewrites permutations of the heavy atoms into the order `labeling` puts

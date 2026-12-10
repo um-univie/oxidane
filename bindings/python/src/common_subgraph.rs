@@ -147,11 +147,9 @@ fn find_maximum_common_edge_subgraph(
 ) -> PyResult<Option<CommonSubgraphMatch>> {
     let (a, b) = (molecule_arg(a, "a")?, molecule_arg(b, "b")?);
     let timeout = timeout_duration(timeout)?;
-    py.detach(|| {
-        mcsplit::find_maximum_common_edge_subgraph_with_timeout(&a, &b, timeout)
-    })
-    .map(|result| result.map(Into::into))
-    .map_err(timed_out)
+    py.detach(|| mcsplit::find_maximum_common_edge_subgraph_with_timeout(&a, &b, timeout))
+        .map(|result| result.map(Into::into))
+        .map_err(timed_out)
 }
 
 /// The maximum common induced subgraph of two molecules: the most atoms whose
@@ -176,11 +174,9 @@ fn find_maximum_common_induced_subgraph(
 ) -> PyResult<Option<CommonSubgraphMatch>> {
     let (a, b) = (molecule_arg(a, "a")?, molecule_arg(b, "b")?);
     let timeout = timeout_duration(timeout)?;
-    py.detach(|| {
-        mcsplit::find_maximum_common_induced_subgraph_with_timeout(&a, &b, timeout)
-    })
-    .map(|result| result.map(Into::into))
-    .map_err(timed_out)
+    py.detach(|| mcsplit::find_maximum_common_induced_subgraph_with_timeout(&a, &b, timeout))
+        .map(|result| result.map(Into::into))
+        .map_err(timed_out)
 }
 
 /// A common edge subgraph of two or more molecules, found by reducing them

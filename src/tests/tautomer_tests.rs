@@ -2085,3 +2085,17 @@ fn an_enone_keeps_its_geometry() {
     assert_ne!(e, z);
     assert!(e.contains('/') || e.contains('\\'), "{e}");
 }
+
+/// The key reads the automorphisms of the canonical form it was built from.
+/// Testing which stereo tags are stereogenic canonizes inverted copies of the
+/// molecule, and reusing the canonical form computed before those tests once
+/// handed back the automorphisms of the last inverted copy, which renumbered
+/// the mobile-hydrogen groups of this imide.
+#[test]
+fn stereo_tests_leave_the_key_with_the_molecule_own_symmetry() {
+    assert_eq!(
+        key("C1C=CC[C@@H]2[C@@H]1C(=O)N(C2=O)[C@@H](CC3=CC=CC=C3)C(=O)OCC(=O)NC4=CC=CC5=CC=CC=C54"),
+        "O(C[C]([O])[N][C]1[CH][CH][CH][C]2[CH][CH][CH][CH][C]12)[C]([O])[C@@H](N3[C]([O])\
+         [C@@H]4CC=CC[C@H]4[C]3[O])Cc5ccccc5/0,2/1,6/3,3,5/1:0"
+    );
+}

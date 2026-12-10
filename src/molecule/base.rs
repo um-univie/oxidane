@@ -1175,6 +1175,21 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // anionic ends inside the molecule, a cation beside a hypervalent
         // centre). Each can hand the other something to do, so they run until
         // neither changes the charges or bond orders.
+        //
+        // Every fold needs a charged atom, and the period rule acts only on a
+        // hypervalent element or a neutral nitrogen with more than three bonds,
+        // so a molecule with neither has nothing to normalize.
+        let has_work = (0..self.len()).any(|atom| {
+            self.get_atom_charge(atom) != 0
+                || matches!(
+                    self.get_atomic_number(atom),
+                    15 | 16 | 17 | 33 | 34 | 35 | 51 | 52 | 53
+                )
+                || (self.get_atomic_number(atom) == 7 && self.actual_valency(atom) > 3)
+        });
+        if !has_work {
+            return;
+        }
         let state = |molecule: &Self| -> (Vec<i8>, Vec<(usize, usize, BondOrder)>) {
             let mut charges = Vec::with_capacity(molecule.len());
             let mut bonds = Vec::new();

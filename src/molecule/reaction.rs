@@ -54,9 +54,8 @@ use std::collections::HashMap;
 
 use crate::atom::Atom;
 use crate::io::{
-    AtomExpression, BondExpression, CxSMARTSError, CxSMARTSPattern, LogicalOperator,
-    MoleculeMatchContext, SmilesParseOptions, find_smarts_matches, find_smarts_matches_with,
-    parse_cxsmarts,
+    AtomExpression, BondExpression, CompiledSmarts, CxSMARTSError, CxSMARTSPattern,
+    LogicalOperator, MoleculeMatchContext, SmilesParseOptions, parse_cxsmarts,
 };
 use crate::molecule::aromaticity::MoleculeAromaticity;
 use crate::molecule::base::{MoleculeCore, charge_valency_shift, saturating_valency};
@@ -441,7 +440,7 @@ fn tetrahedral_of(expression: &AtomExpression) -> Option<u8> {
 /// not) be found.
 #[derive(Clone)]
 struct Condition {
-    pattern: CxSMARTSPattern,
+    pattern: CompiledSmarts,
     /// condition atom -> the reactant map index it is pinned to, if any
     map_index_of: Vec<Option<usize>>,
     negative: bool,
@@ -937,7 +936,7 @@ pub struct ReactionSmarts {
     /// centre (see [`ReactionSmarts::update_stereo`]). Under
     /// [`Semantics::Dpo`] a reactant label is a predicate like any other, and
     /// the pattern is matched as written.
-    query: CxSMARTSPattern,
+    query: CompiledSmarts,
 }
 
 /// How a reaction's two templates are read when it is applied.
@@ -1081,7 +1080,7 @@ impl ReactionSmarts {
     pub fn parse_dpo(smarts: &str) -> Result<Self, ReactionError> {
         let mut reaction = Self::parse_opts(smarts, false)?;
         reaction.semantics = Semantics::Dpo;
-        reaction.query = kekule_tolerant(&reaction.reactants.pattern);
+        reaction.query = CompiledSmarts::new(kekule_tolerant(&reaction.reactants.pattern));
         reaction.check_dpo_typing()?;
         Ok(reaction)
     }
@@ -1110,7 +1109,7 @@ impl ReactionSmarts {
             return Err(ReactionError::ConditionsNotInvertible);
         }
         let inverse = ReactionSmarts {
-            query: kekule_tolerant(&self.products.pattern),
+            query: CompiledSmarts::new(kekule_tolerant(&self.products.pattern)),
             conditions: Vec::new(),
             reactants: self.products.clone(),
             products: self.reactants.clone(),
@@ -1267,7 +1266,7 @@ impl ReactionSmarts {
         Ok(ReactionSmarts {
             semantics: Semantics::Rdkit,
             conditions: Vec::new(),
-            query: heavy_only(&without_stereo(&reactants.pattern)),
+            query: CompiledSmarts::new(heavy_only(&without_stereo(&reactants.pattern))),
             reactants,
             products,
         })
@@ -1400,7 +1399,7 @@ impl ReactionSmarts {
             Semantics::Dpo => kekule_tolerant(&pattern),
         };
         self.conditions.push(Condition {
-            pattern,
+            pattern: CompiledSmarts::new(pattern),
             map_index_of,
             negative,
         });
@@ -1417,10 +1416,17 @@ impl ReactionSmarts {
         molecule: &MolecularGraph,
         context: Option<&MoleculeMatchContext>,
     ) -> Vec<HashMap<usize, usize>> {
-        let find = |pattern: &CxSMARTSPattern| match context {
-            Some(context) => find_smarts_matches_with(pattern, molecule, context),
-            None => find_smarts_matches(pattern, molecule),
+        let owned;
+        let context = match context {
+            Some(context) => context,
+            None => {
+                owned = MoleculeMatchContext::new(molecule);
+                &owned
+            }
         };
+        // Every mapping: symmetric embeddings can rewrite to different
+        // products.
+        let find = |pattern: &CompiledSmarts| pattern.matcher(molecule, context).find_all_matches();
         let embeddings = find(&self.query);
         if self.conditions.is_empty() {
             return embeddings;

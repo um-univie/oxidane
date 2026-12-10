@@ -13,8 +13,8 @@ use oxidane::graph_algorithms::mol_canonization::{
     canonize_mol_with_atom_classes,
 };
 use oxidane::io::{
-    CxSMARTSPattern, MOLParseError, MoleculeMatchContext, SDFParseError, SMARTSMatcher,
-    SMILESParseError, SMILESParser, SmilesParseOptions, ToSMILES, parse_cxsmarts,
+    CompiledSmarts, CxSMARTSPattern, MOLParseError, MoleculeMatchContext, SDFParseError,
+    SMARTSMatcher, SMILESParseError, SMILESParser, SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
 use oxidane::io::{ReactionRecord, ReactionRecordError};
 use oxidane::molecule::base::MoleculeCore;
@@ -180,8 +180,17 @@ fn contains(
         }
         _ => graph.contains(pattern),
     };
-    if let Ok(pattern) = query.extract::<PyRef<'_, Smarts>>() {
-        Ok(search(&pattern.inner))
+    if let Ok(query) = query.extract::<PyRef<'_, Smarts>>() {
+        if query.pattern().is_reaction {
+            return Ok(search(query.pattern()));
+        }
+        // A compiled query brings its symmetry and atom tests along.
+        Ok(match context {
+            Some(context) => query.compiled.matches(graph, context),
+            None => query
+                .compiled
+                .matches(graph, &MoleculeMatchContext::new(graph)),
+        })
     } else if let Ok(source) = query.extract::<String>() {
         Ok(search(&parse_cxsmarts(&source).map_err(value_error)?))
     } else {
@@ -216,8 +225,25 @@ fn find_matches(
         };
         Ok(matcher.find_mappings(uniquify, max_matches))
     };
-    if let Ok(pattern) = query.extract::<PyRef<'_, Smarts>>() {
-        search(&pattern.inner)
+    if let Ok(query) = query.extract::<PyRef<'_, Smarts>>() {
+        if query.pattern().is_reaction {
+            return search(query.pattern());
+        }
+        let owned;
+        let context = match context {
+            Some(context) => context,
+            None => {
+                owned = MoleculeMatchContext::new(graph);
+                &owned
+            }
+        };
+        let matcher = query.compiled.matcher(graph, context);
+        let matcher = if use_chirality {
+            matcher
+        } else {
+            matcher.ignoring_stereo()
+        };
+        Ok(matcher.find_mappings(uniquify, max_matches))
     } else if let Ok(source) = query.extract::<String>() {
         search(&parse_cxsmarts(&source).map_err(value_error)?)
     } else {
@@ -237,7 +263,7 @@ fn find_matches(
 /// [True, False]
 #[pyclass(module = "oxidane")]
 struct Smarts {
-    inner: CxSMARTSPattern,
+    compiled: CompiledSmarts,
     source: String,
 }
 
@@ -246,7 +272,7 @@ impl Smarts {
     #[new]
     fn new(smarts: &str) -> PyResult<Self> {
         Ok(Self {
-            inner: parse_cxsmarts(smarts).map_err(value_error)?,
+            compiled: CompiledSmarts::new(parse_cxsmarts(smarts).map_err(value_error)?),
             source: smarts.to_owned(),
         })
     }
@@ -271,7 +297,7 @@ impl Smarts {
     /// >>> ox.Smarts("c1ccccc1").num_atoms()
     /// 6
     fn num_atoms(&self) -> usize {
-        self.inner.atoms.len()
+        self.pattern().atoms.len()
     }
     /// What the query fixes for each atom, as display hints:
     /// ``(atomic number, aromatic, charge, hydrogen count, isotope)`` with
@@ -282,7 +308,7 @@ impl Smarts {
     /// >>> ox.Smarts("[#6]=[O-]").atom_properties()
     /// [(6, False, None, None, None), (8, False, -1, None, None)]
     fn atom_properties(&self) -> Vec<inspection::AtomProperties> {
-        self.inner
+        self.pattern()
             .atoms
             .iter()
             .map(inspection::atom_properties)
@@ -294,7 +320,7 @@ impl Smarts {
     /// >>> ox.Smarts("[#6]=[#8]").bonds()
     /// [(0, 1, '=')]
     fn bonds(&self) -> Vec<(usize, usize, String)> {
-        self.inner
+        self.pattern()
             .bonds
             .iter()
             .map(|(a, b, e)| (*a, *b, inspection::bond_symbol(e).to_owned()))
@@ -345,9 +371,13 @@ impl Smarts {
 }
 
 impl Smarts {
+    fn pattern(&self) -> &CxSMARTSPattern {
+        self.compiled.pattern()
+    }
+
     fn display_graph(&self) -> PyResult<MolecularGraph> {
         let properties: Vec<_> = self
-            .inner
+            .pattern()
             .atoms
             .iter()
             .map(inspection::atom_properties)
@@ -371,7 +401,7 @@ impl Smarts {
             .collect();
         let aromatic = |i: usize| properties[i].1;
         let bonds = self
-            .inner
+            .pattern()
             .bonds
             .iter()
             .map(|(a, b, e)| {

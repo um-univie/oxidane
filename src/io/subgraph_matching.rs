@@ -209,6 +209,8 @@ pub struct MoleculeMatchContext {
     pub(crate) aromatic: Vec<bool>,
     /// How many atoms of each atomic number the molecule has.
     pub(crate) element_counts: Vec<u32>,
+    /// How many atoms have each number of bonds.
+    degree_counts: Vec<u32>,
     pub(crate) ring_info: std::sync::OnceLock<RingInfo>,
     atom_count: usize,
 }
@@ -218,6 +220,7 @@ impl MoleculeMatchContext {
         Self {
             aromatic: aromatic_atoms(molecule),
             element_counts: element_counts(molecule.atomic_numbers()),
+            degree_counts: degree_counts(molecule),
             ring_info: std::sync::OnceLock::new(),
             atom_count: molecule.number_of_atoms(),
         }
@@ -267,6 +270,15 @@ impl MoleculeMatchContext {
                 *total += count;
             }
         }
+        let mut degree_counts: Vec<u32> = Vec::new();
+        for context in contexts {
+            if degree_counts.len() < context.degree_counts.len() {
+                degree_counts.resize(context.degree_counts.len(), 0);
+            }
+            for (total, &count) in degree_counts.iter_mut().zip(&context.degree_counts) {
+                *total += count;
+            }
+        }
         let atom_count = contexts.iter().map(|c| c.atom_count).sum();
         let ring_info = std::sync::OnceLock::new();
         if contexts.iter().all(|c| c.ring_info.get().is_some()) {
@@ -312,6 +324,7 @@ impl MoleculeMatchContext {
         Self {
             aromatic,
             element_counts,
+            degree_counts,
             ring_info,
             atom_count,
         }
@@ -545,7 +558,40 @@ fn atom_test(expr: &AtomExpression) -> AtomTest {
                     exact: test.exact && operand.exact && test.aromatic == operand.aromatic,
                 })
             }
-            LogicalOperator::Not => AtomTest::OPEN,
+            LogicalOperator::Not => match operands.as_slice() {
+                [operand] => {
+                    let inner = atom_test(operand);
+                    match inner {
+                        // `[!#1]`: every element but the ones named.
+                        AtomTest {
+                            aromatic: None,
+                            exact: true,
+                            ..
+                        } => AtomTest {
+                            elements: !inner.elements,
+                            aromatic: None,
+                            exact: true,
+                        },
+                        // `[!a]`: aliphatic, of any element.
+                        AtomTest {
+                            elements: u128::MAX,
+                            aromatic: Some(aromatic),
+                            exact: true,
+                        } => AtomTest {
+                            elements: u128::MAX,
+                            aromatic: Some(!aromatic),
+                            exact: true,
+                        },
+                        _ => AtomTest::OPEN,
+                    }
+                }
+                // What `evaluate_logical_expression` makes of it: nothing.
+                _ => AtomTest {
+                    elements: 0,
+                    aromatic: None,
+                    exact: true,
+                },
+            },
         },
         _ => AtomTest::OPEN,
     }
@@ -659,6 +705,17 @@ fn element_counts(atomic_numbers: &[u8]) -> Vec<u32> {
     let mut counts = vec![0u32; atomic_numbers.iter().max().map_or(0, |&z| z as usize + 1)];
     for &z in atomic_numbers {
         counts[z as usize] += 1;
+    }
+    counts
+}
+
+fn degree_counts(molecule: &MolecularGraph) -> Vec<u32> {
+    let mut counts = Vec::new();
+    for bonds in molecule.atom_bonds() {
+        if counts.len() <= bonds.len() {
+            counts.resize(bonds.len() + 1, 0);
+        }
+        counts[bonds.len()] += 1;
     }
     counts
 }
@@ -805,6 +862,10 @@ struct MatcherBuffers {
     tests: Vec<AtomTest>,
     /// The pattern's bonds as atom pairs, in the pattern's order.
     edges: Vec<(usize, usize)>,
+    /// Per pattern atom, how many distinct pattern atoms it is bonded to: an
+    /// atom standing for it needs at least that many bonds, since distinct
+    /// pattern atoms stand for distinct molecule atoms.
+    degrees: Vec<usize>,
     /// Per pattern bond, the bond orders it allows ([`pattern_bond_orders`]),
     /// or `None` to evaluate its expression.
     bond_orders: Vec<Option<u16>>,
@@ -891,6 +952,17 @@ impl<'a> SMARTSMatcher<'a> {
         buffers
             .edges
             .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
+        buffers.degrees.clear();
+        buffers.degrees.resize(pattern.atoms.len(), 0);
+        for (index, &(a, b)) in buffers.edges.iter().enumerate() {
+            let repeated = buffers.edges[..index]
+                .iter()
+                .any(|&(c, d)| (c, d) == (a, b) || (c, d) == (b, a));
+            if a != b && !repeated && a < pattern.atoms.len() && b < pattern.atoms.len() {
+                buffers.degrees[a] += 1;
+                buffers.degrees[b] += 1;
+            }
+        }
         buffers.bond_orders.clear();
         buffers.bond_orders.extend(
             pattern
@@ -918,6 +990,7 @@ impl<'a> SMARTSMatcher<'a> {
             atom_stereo,
             tests,
             costs,
+            degrees,
             ..
         } = &mut self.buffers;
         tests.clear();
@@ -945,10 +1018,24 @@ impl<'a> SMARTSMatcher<'a> {
         // atoms of z than that has no mapping.
         let mut required = [0u16; 128];
         let mut possible = true;
+        let degree_counts = &self.context.degree_counts;
         costs.clear();
-        for test in tests.iter() {
-            if test.elements == u128::MAX {
-                costs.push(self.context.atom_count);
+        for (test, &degree) in tests.iter().zip(degrees.iter()) {
+            // Atoms with enough bonds to stand for this one.
+            let connected: usize = degree_counts
+                .get(degree..)
+                .map_or(0, |counts| counts.iter().map(|&c| c as usize).sum());
+            possible &= connected > 0;
+            if test.elements.count_ones() > 64 {
+                // A wide set such as `[!#1]`: count what it leaves out.
+                let mut excluded = !test.elements;
+                let mut cost = self.context.atom_count;
+                while excluded != 0 {
+                    cost -= count(excluded.trailing_zeros() as usize).min(cost);
+                    excluded &= excluded - 1;
+                }
+                possible &= cost > 0;
+                costs.push(cost.min(connected));
                 continue;
             }
             if test.elements.count_ones() == 1 {
@@ -964,7 +1051,7 @@ impl<'a> SMARTSMatcher<'a> {
             }
             // An atom no molecule atom can stand for: no mapping exists.
             possible &= cost > 0;
-            costs.push(cost);
+            costs.push(cost.min(connected));
         }
         self.possible = possible;
         self
@@ -1139,7 +1226,9 @@ impl<'a> SMARTSMatcher<'a> {
                 if !test.passes(
                     self.molecule.atomic_numbers()[molecule_atom],
                     self.context.aromatic[molecule_atom],
-                ) {
+                ) || self.molecule.atom_bonds()[molecule_atom].len()
+                    < self.buffers.degrees[pattern_atom]
+                {
                     return false;
                 }
                 test.exact

@@ -12,7 +12,11 @@ use pyo3::types::PyDict;
 use crate::fingerprints::{check_bits, packed};
 
 pub(crate) fn embed(graph: &MolecularGraph, seed: Option<u64>, fast: bool) -> PyResult<Molecule3D> {
-    let mut config = if fast { EmbedConfig::fast() } else { EmbedConfig::default() };
+    let mut config = if fast {
+        EmbedConfig::fast()
+    } else {
+        EmbedConfig::default()
+    };
     if let Some(seed) = seed {
         config.seed = seed;
     }
@@ -27,7 +31,11 @@ pub(crate) fn conformers(
     seed: Option<u64>,
     fast: bool,
 ) -> PyResult<Vec<Molecule3D>> {
-    let mut config = if fast { EmbedConfig::fast() } else { EmbedConfig::default() };
+    let mut config = if fast {
+        EmbedConfig::fast()
+    } else {
+        EmbedConfig::default()
+    };
     if let Some(seed) = seed {
         config.seed = seed;
     }
@@ -37,7 +45,9 @@ pub(crate) fn conformers(
 }
 
 fn untyped(error: oxidane::molecule::forcefield::UntypedAtom) -> PyErr {
-    PyValueError::new_err(format!("neither MMFF94 nor UFF types this molecule: {error:?}"))
+    PyValueError::new_err(format!(
+        "neither MMFF94 nor UFF types this molecule: {error:?}"
+    ))
 }
 
 pub(crate) fn force_field_name(molecule: &Molecule3D) -> PyResult<&'static str> {
@@ -57,7 +67,9 @@ pub(crate) fn coordinates(molecule: &Molecule3D) -> Vec<(f64, f64, f64)> {
 }
 
 pub(crate) fn to_molblock(molecule: &Molecule3D, name: &str) -> PyResult<String> {
-    molecule.to_molfile(name).map_err(|error| PyValueError::new_err(error.to_string()))
+    molecule
+        .to_molfile(name)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 pub(crate) fn to_sdf(
@@ -71,7 +83,10 @@ pub(crate) fn to_sdf(
             fields.push((key.str()?.to_string(), value.str()?.to_string()));
         }
     }
-    let borrowed: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let borrowed: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     molecule
         .to_sdf(name, &borrowed)
         .map_err(|error| PyValueError::new_err(error.to_string()))
@@ -102,7 +117,11 @@ fn folded(fingerprint: &Fingerprint, n_bits: usize) -> PyResult<Vec<u8>> {
     Ok(packed(&bits))
 }
 
-pub(crate) fn atom_pairs(graph: &MolecularGraph, max_distance: usize, n_bits: usize) -> PyResult<Vec<u8>> {
+pub(crate) fn atom_pairs(
+    graph: &MolecularGraph,
+    max_distance: usize,
+    n_bits: usize,
+) -> PyResult<Vec<u8>> {
     folded(&graph.atom_pair_fingerprint(max_distance), n_bits)
 }
 
@@ -112,12 +131,18 @@ pub(crate) fn torsions(graph: &MolecularGraph, n_bits: usize) -> PyResult<Vec<u8
 
 fn check_permutations(permutations: usize) -> PyResult<()> {
     if permutations == 0 {
-        return Err(PyValueError::new_err("permutations must be positive, for example 2048"));
+        return Err(PyValueError::new_err(
+            "permutations must be positive, for example 2048",
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn mhfp(graph: &MolecularGraph, radius: usize, permutations: usize) -> PyResult<Vec<u32>> {
+pub(crate) fn mhfp(
+    graph: &MolecularGraph,
+    radius: usize,
+    permutations: usize,
+) -> PyResult<Vec<u32>> {
     check_permutations(permutations)?;
     let hash: MinHash = graph.mhfp_fingerprint(radius, permutations);
     Ok(hash.values().to_vec())
@@ -130,5 +155,8 @@ pub(crate) fn map4(
     permutations: usize,
 ) -> PyResult<Vec<u32>> {
     check_permutations(permutations)?;
-    Ok(graph.map4_fingerprint(radius, max_distance, permutations).values().to_vec())
+    Ok(graph
+        .map4_fingerprint(radius, max_distance, permutations)
+        .values()
+        .to_vec())
 }

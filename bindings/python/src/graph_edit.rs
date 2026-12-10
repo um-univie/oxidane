@@ -149,7 +149,13 @@ pub(super) fn from_graph(
             isotopes.push(None);
         }
     }
-    literal_graph(atomic_numbers, bonds, Some(charges), Some(isotopes), check_valence)
+    literal_graph(
+        atomic_numbers,
+        bonds,
+        Some(charges),
+        Some(isotopes),
+        check_valence,
+    )
 }
 
 fn literal_graph(
@@ -223,7 +229,10 @@ pub(super) fn with_attached_hydrogens(graph: &MolecularGraph, atoms: &[usize]) -
     for &atom in atoms {
         for bond in &graph.atom_bonds()[atom] {
             let h = bond.target();
-            if plain_hydrogen(graph, h) && !chosen.contains(&h) && !result[atoms.len()..].contains(&h) {
+            if plain_hydrogen(graph, h)
+                && !chosen.contains(&h)
+                && !result[atoms.len()..].contains(&h)
+            {
                 result.push(h);
             }
         }
@@ -232,7 +241,10 @@ pub(super) fn with_attached_hydrogens(graph: &MolecularGraph, atoms: &[usize]) -
 }
 
 /// Every atom except plain hydrogens in their current order, then those hydrogens.
-pub(super) fn hydrogens_last(graph: &MolecularGraph, drop_stereo: bool) -> PyResult<MolecularGraph> {
+pub(super) fn hydrogens_last(
+    graph: &MolecularGraph,
+    drop_stereo: bool,
+) -> PyResult<MolecularGraph> {
     let n = graph.number_of_atoms();
     let order: Vec<usize> = (0..n)
         .filter(|&i| !plain_hydrogen(graph, i))
@@ -340,7 +352,9 @@ pub(super) fn rebond_adjusting_hydrogens(
     check_valence: bool,
     drop_stereo: bool,
 ) -> PyResult<MolecularGraph> {
-    use oxidane::molecule::chirality::{ChiralClass, index_sorted_neighbors, tetrahedral_tag_for_order};
+    use oxidane::molecule::chirality::{
+        ChiralClass, index_sorted_neighbors, tetrahedral_tag_for_order,
+    };
     atom_index(graph, a)?;
     atom_index(graph, b)?;
     if a == b {

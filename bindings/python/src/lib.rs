@@ -2,10 +2,10 @@
 mod common_subgraph;
 mod fingerprints;
 use oxidane::molecule::descriptors::MolecularDescriptors;
+mod aimnet2;
 mod graph_edit;
 mod inspection;
 mod three_d;
-mod aimnet2;
 
 use oxidane::atom::Atom;
 use oxidane::graph_algorithms::mol_canonization::{
@@ -13,12 +13,12 @@ use oxidane::graph_algorithms::mol_canonization::{
     canonize_mol_with_atom_classes,
 };
 use oxidane::io::{
-    CxSMARTSPattern, MOLParseError, SDFParseError, SMILESParseError, SMILESParser,
-    SMARTSMatcher, SmilesParseOptions, ToSMILES, parse_cxsmarts,
+    CxSMARTSPattern, MOLParseError, SDFParseError, SMARTSMatcher, SMILESParseError, SMILESParser,
+    SmilesParseOptions, ToSMILES, parse_cxsmarts,
 };
+use oxidane::io::{ReactionRecord, ReactionRecordError};
 use oxidane::molecule::base::MoleculeCore;
 use oxidane::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
-use oxidane::io::{ReactionRecord, ReactionRecordError};
 use oxidane::molecule::mass_spec::{
     ParentOptions, largest_component, parent_components, parent_smiles,
 };
@@ -48,7 +48,10 @@ fn check_valence(smiles: &str) -> Result<(), SMILESParseError> {
     check_valence_with(smiles, false)
 }
 
-fn check_valence_with(smiles: &str, ring_closure_after_branch: bool) -> Result<(), SMILESParseError> {
+fn check_valence_with(
+    smiles: &str,
+    ring_closure_after_branch: bool,
+) -> Result<(), SMILESParseError> {
     let options = SmilesParseOptions {
         check_valence: true,
         ring_closure_after_branch,
@@ -68,7 +71,11 @@ fn svg(py: Python<'_>, raw: String, width: u32, height: u32) -> PyResult<String>
 }
 
 fn colour(value: &Bound<'_, PyAny>) -> PyResult<Rgb> {
-    let invalid = || PyValueError::new_err(format!("invalid colour {value}: use '#rrggbb' or an RGB tuple in [0, 1]"));
+    let invalid = || {
+        PyValueError::new_err(format!(
+            "invalid colour {value}: use '#rrggbb' or an RGB tuple in [0, 1]"
+        ))
+    };
     if let Ok(text) = value.extract::<String>() {
         let hex = text.strip_prefix('#').ok_or_else(invalid)?;
         let digits: Vec<u8> = hex
@@ -186,7 +193,11 @@ fn find_matches(
             ));
         }
         let matcher = SMARTSMatcher::new(pattern, graph);
-        let matcher = if use_chirality { matcher } else { matcher.ignoring_stereo() };
+        let matcher = if use_chirality {
+            matcher
+        } else {
+            matcher.ignoring_stereo()
+        };
         Ok(matcher.find_mappings(uniquify, max_matches))
     };
     if let Ok(pattern) = query.extract::<PyRef<'_, Smarts>>() {
@@ -243,7 +254,9 @@ impl Smarts {
     /// >>> import oxidane as ox
     /// >>> ox.Smarts("c1ccccc1").num_atoms()
     /// 6
-    fn num_atoms(&self) -> usize { self.inner.atoms.len() }
+    fn num_atoms(&self) -> usize {
+        self.inner.atoms.len()
+    }
     /// What the query fixes for each atom, as display hints:
     /// ``(atomic number, aromatic, charge, hydrogen count, isotope)`` with
     /// ``None`` where the query leaves it open. OR, NOT and recursive expressions
@@ -253,7 +266,11 @@ impl Smarts {
     /// >>> ox.Smarts("[#6]=[O-]").atom_properties()
     /// [(6, False, None, None, None), (8, False, -1, None, None)]
     fn atom_properties(&self) -> Vec<inspection::AtomProperties> {
-        self.inner.atoms.iter().map(inspection::atom_properties).collect()
+        self.inner
+            .atoms
+            .iter()
+            .map(inspection::atom_properties)
+            .collect()
     }
     /// The query's bonds as ``(begin, end, symbol)``.
     ///
@@ -261,7 +278,11 @@ impl Smarts {
     /// >>> ox.Smarts("[#6]=[#8]").bonds()
     /// [(0, 1, '=')]
     fn bonds(&self) -> Vec<(usize, usize, String)> {
-        self.inner.bonds.iter().map(|(a,b,e)| (*a,*b,inspection::bond_symbol(e).to_owned())).collect()
+        self.inner
+            .bonds
+            .iter()
+            .map(|(a, b, e)| (*a, *b, inspection::bond_symbol(e).to_owned()))
+            .collect()
     }
     /// The query's atoms and bonds as a literal :class:`Molecule`, for drawing and
     /// layout.
@@ -276,7 +297,9 @@ impl Smarts {
     /// >>> ox.Smarts("[#6]=[#8]").as_graph().to_smiles()
     /// '[C]=O'
     fn as_graph(&self) -> PyResult<PyMolecule> {
-        Ok(PyMolecule { inner: self.display_graph()? })
+        Ok(PyMolecule {
+            inner: self.display_graph()?,
+        })
     }
     /// A drawing of the query as :meth:`as_graph` lays it out; takes the keyword
     /// arguments of :meth:`Molecule.to_svg`.
@@ -285,8 +308,17 @@ impl Smarts {
     /// >>> ox.Smarts("c1ccccc1[OH]").to_svg().startswith("<svg")
     /// True
     #[pyo3(signature = (**kwargs))]
-    fn to_svg(&self, py: Python<'_>, kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<String> {
-        let graph = Py::new(py, PyMolecule { inner: self.display_graph()? })?;
+    fn to_svg(
+        &self,
+        py: Python<'_>,
+        kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<String> {
+        let graph = Py::new(
+            py,
+            PyMolecule {
+                inner: self.display_graph()?,
+            },
+        )?;
         graph.bind(py).call_method("to_svg", (), kwargs)?.extract()
     }
     fn _repr_svg_(&self, py: Python<'_>) -> PyResult<String> {
@@ -296,13 +328,22 @@ impl Smarts {
 
 impl Smarts {
     fn display_graph(&self) -> PyResult<MolecularGraph> {
-        let properties: Vec<_> = self.inner.atoms.iter().map(inspection::atom_properties).collect();
+        let properties: Vec<_> = self
+            .inner
+            .atoms
+            .iter()
+            .map(inspection::atom_properties)
+            .collect();
         if properties.is_empty() {
             return Err(PyValueError::new_err("query has no atoms"));
         }
         let atomic_numbers: Vec<u8> = properties
             .iter()
-            .map(|p| p.0.and_then(|z| u8::try_from(z).ok()).filter(|&z| z <= 118).unwrap_or(0))
+            .map(|p| {
+                p.0.and_then(|z| u8::try_from(z).ok())
+                    .filter(|&z| z <= 118)
+                    .unwrap_or(0)
+            })
             .collect();
         let charges = properties.iter().map(|p| p.2.unwrap_or(0)).collect();
         let isotopes = properties
@@ -324,7 +365,14 @@ impl Smarts {
                 (*a, *b, symbol.to_owned())
             })
             .collect();
-        graph_edit::from_graph(atomic_numbers, bonds, Some(charges), Some(isotopes), None, false)
+        graph_edit::from_graph(
+            atomic_numbers,
+            bonds,
+            Some(charges),
+            Some(isotopes),
+            None,
+            false,
+        )
     }
 }
 
@@ -361,12 +409,21 @@ impl PyMolecule {
     /// 'OCC'
     #[staticmethod]
     fn from_inchi(inchi: &str) -> PyResult<Self> {
-        if inchi.split('/').any(|s| s.starts_with('f') || s.starts_with('r')) {
-            return Err(PyValueError::new_err("fixed-H and reconnected InChI layers are not supported"));
+        if inchi
+            .split('/')
+            .any(|s| s.starts_with('f') || s.starts_with('r'))
+        {
+            return Err(PyValueError::new_err(
+                "fixed-H and reconnected InChI layers are not supported",
+            ));
         }
         let parts = MolecularGraph::from_inchi(inchi).map_err(value_error)?;
-        if parts.is_empty() { return Err(PyValueError::new_err("InChI must contain a molecule")); }
-        Ok(Self { inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()) })
+        if parts.is_empty() {
+            return Err(PyValueError::new_err("InChI must contain a molecule"));
+        }
+        Ok(Self {
+            inner: MolecularGraph::combine(&parts.iter().collect::<Vec<_>>()),
+        })
     }
     /// Read a V2000 MOL block, as a string. Hydrogens the block leaves
     /// implicit are added, stereochemistry is read from the wedges and the
@@ -399,7 +456,9 @@ impl PyMolecule {
         }
         let mut molecules = Molecule3D::from_sdf_entries(entries)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        Ok(Self { inner: molecules.remove(0).to_graph() })
+        Ok(Self {
+            inner: molecules.remove(0).to_graph(),
+        })
     }
     /// Whether each atom is an ordinary terminal hydrogen that the SMILES writer
     /// folds into its parent's label.
@@ -408,7 +467,9 @@ impl PyMolecule {
     /// >>> ox.Molecule("CO").foldable_hydrogens()
     /// [False, False, True, True, True, True]
     fn foldable_hydrogens(&self) -> Vec<bool> {
-        (0..self.inner.len()).map(|i| self.inner.hydrogen_folds_into_neighbour(i)).collect()
+        (0..self.inner.len())
+            .map(|i| self.inner.hydrogen_folds_into_neighbour(i))
+            .collect()
     }
     /// Element symbols in atom order; ``*`` for a wildcard.
     ///
@@ -426,7 +487,9 @@ impl PyMolecule {
     /// >>> ox.Molecule("c1ccccc1O").aromatic_atoms()[:7]
     /// [True, True, True, True, True, True, False]
     fn aromatic_atoms(&self) -> Vec<bool> {
-        (0..self.inner.len()).map(|i| self.inner.is_atom_aromatic(i)).collect()
+        (0..self.inner.len())
+            .map(|i| self.inner.is_atom_aromatic(i))
+            .collect()
     }
     /// The 2D layout used for drawing, one ``(x, y)`` per atom in bond-length
     /// units.
@@ -434,7 +497,9 @@ impl PyMolecule {
     /// >>> import oxidane as ox
     /// >>> len(ox.Molecule("CCO").coordinates_2d())
     /// 9
-    fn coordinates_2d(&self) -> Vec<(f64, f64)> { self.inner.get_2d_coordinates() }
+    fn coordinates_2d(&self) -> Vec<(f64, f64)> {
+        self.inner.get_2d_coordinates()
+    }
     /// The symmetrized smallest set of smallest rings, as lists of atom indices;
     /// the ring set SMARTS ring predicates use.
     ///
@@ -515,9 +580,12 @@ impl PyMolecule {
     /// [0, 2, 0]
     fn tetrahedral_tags(&self) -> Vec<u16> {
         use oxidane::molecule::chirality::ChiralClass;
-        (0..self.inner.len()).map(|i| match self.inner.get_chiral_class(i) {
-            ChiralClass::TH(n) => n as u16, _ => 0
-        }).collect()
+        (0..self.inner.len())
+            .map(|i| match self.inner.get_chiral_class(i) {
+                ChiralClass::TH(n) => n as u16,
+                _ => 0,
+            })
+            .collect()
     }
     /// A copy with atom ``atom`` given tetrahedral tag ``tag``: 1 or 2 for the
     /// two configurations, relative to the neighbours in index order, or 0 to
@@ -529,11 +597,17 @@ impl PyMolecule {
     fn with_tetrahedral_tag(&self, atom: usize, tag: u8) -> PyResult<Self> {
         use oxidane::molecule::chirality::ChiralClass;
         if atom >= self.inner.len() || tag > 2 {
-            return Err(PyValueError::new_err("invalid atom index or tetrahedral tag"));
+            return Err(PyValueError::new_err(
+                "invalid atom index or tetrahedral tag",
+            ));
         }
         let mut inner = self.inner.clone();
         inner.initialize_chiral_classes();
-        inner.chiral_classes_mut().unwrap()[atom] = if tag == 0 { ChiralClass::None } else { ChiralClass::TH(tag) };
+        inner.chiral_classes_mut().unwrap()[atom] = if tag == 0 {
+            ChiralClass::None
+        } else {
+            ChiralClass::TH(tag)
+        };
         Ok(Self { inner })
     }
     /// Build a molecule from element numbers and bonds exactly as given, without
@@ -558,7 +632,14 @@ impl PyMolecule {
         check_valence: bool,
     ) -> PyResult<Self> {
         Ok(Self {
-            inner: graph_edit::from_graph(atomic_numbers, bonds, charges, isotopes, hydrogens, check_valence)?,
+            inner: graph_edit::from_graph(
+                atomic_numbers,
+                bonds,
+                charges,
+                isotopes,
+                hydrogens,
+                check_valence,
+            )?,
         })
     }
 
@@ -573,7 +654,9 @@ impl PyMolecule {
     /// ['C', 'O', 'H', 'H', 'H', 'H']
     #[pyo3(signature = (*, drop_stereo=false))]
     fn with_hydrogens_last(&self, drop_stereo: bool) -> PyResult<Self> {
-        Ok(Self { inner: graph_edit::hydrogens_last(&self.inner, drop_stereo)? })
+        Ok(Self {
+            inner: graph_edit::hydrogens_last(&self.inner, drop_stereo)?,
+        })
     }
 
     /// Whether each atom is an ordinary hydrogen: no isotope or charge, one bond,
@@ -583,7 +666,9 @@ impl PyMolecule {
     /// >>> ox.Molecule("[2H]OC").plain_hydrogens()
     /// [False, False, False, True, True, True]
     fn plain_hydrogens(&self) -> Vec<bool> {
-        (0..self.inner.len()).map(|i| graph_edit::plain_hydrogen(&self.inner, i)).collect()
+        (0..self.inner.len())
+            .map(|i| graph_edit::plain_hydrogen(&self.inner, i))
+            .collect()
     }
 
     /// A new molecule made of the given atoms, in the given order.
@@ -608,7 +693,9 @@ impl PyMolecule {
         let atoms = if include_hydrogens {
             for &atom in &atoms {
                 if atom >= self.inner.len() {
-                    return Err(pyo3::exceptions::PyIndexError::new_err(format!("atom index {atom} out of range")));
+                    return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                        "atom index {atom} out of range"
+                    )));
                 }
             }
             graph_edit::with_attached_hydrogens(&self.inner, &atoms)
@@ -673,13 +760,23 @@ impl PyMolecule {
             let order = graph_edit::parse_bond_order(order)?;
             return Ok(Self {
                 inner: graph_edit::rebond_adjusting_hydrogens(
-                    &self.inner, begin, end, Some(order), check_valence, drop_stereo,
+                    &self.inner,
+                    begin,
+                    end,
+                    Some(order),
+                    check_valence,
+                    drop_stereo,
                 )?,
             });
         }
         Ok(Self {
             inner: graph_edit::with_bond(
-                &self.inner, begin, end, order, check_valence, drop_stereo,
+                &self.inner,
+                begin,
+                end,
+                order,
+                check_valence,
+                drop_stereo,
             )?,
         })
     }
@@ -691,13 +788,31 @@ impl PyMolecule {
     /// >>> ox.Molecule("CCCC").without_bond(1, 2, adjust_hydrogens=True).to_canonical_smiles()
     /// 'CC.CC'
     #[pyo3(signature = (begin, end, *, drop_stereo=false, adjust_hydrogens=false))]
-    fn without_bond(&self, begin: usize, end: usize, drop_stereo: bool, adjust_hydrogens: bool) -> PyResult<Self> {
+    fn without_bond(
+        &self,
+        begin: usize,
+        end: usize,
+        drop_stereo: bool,
+        adjust_hydrogens: bool,
+    ) -> PyResult<Self> {
         if adjust_hydrogens {
-            if !self.inner.atom_bonds().get(begin).is_some_and(|b| b.iter().any(|b| b.target() == end)) {
+            if !self
+                .inner
+                .atom_bonds()
+                .get(begin)
+                .is_some_and(|b| b.iter().any(|b| b.target() == end))
+            {
                 return Err(PyValueError::new_err("bond does not exist"));
             }
             return Ok(Self {
-                inner: graph_edit::rebond_adjusting_hydrogens(&self.inner, begin, end, None, false, drop_stereo)?,
+                inner: graph_edit::rebond_adjusting_hydrogens(
+                    &self.inner,
+                    begin,
+                    end,
+                    None,
+                    false,
+                    drop_stereo,
+                )?,
             });
         }
         Ok(Self {
@@ -725,12 +840,16 @@ impl PyMolecule {
     #[pyo3(signature = (smiles, *, check_valence=false, ring_closure_after_branch=false))]
     fn new(smiles: &str, check_valence: bool, ring_closure_after_branch: bool) -> PyResult<Self> {
         if check_valence {
-            check_valence_with(smiles.trim(), ring_closure_after_branch).map_err(smiles_error(smiles))?;
+            check_valence_with(smiles.trim(), ring_closure_after_branch)
+                .map_err(smiles_error(smiles))?;
         }
         // Keep every dot-separated component, including counterions.
-        let options = SmilesParseOptions { ring_closure_after_branch, ..Default::default() };
-        let molecules =
-            MolecularGraph::from_smiles_with(smiles.trim(), options).map_err(smiles_error(smiles))?;
+        let options = SmilesParseOptions {
+            ring_closure_after_branch,
+            ..Default::default()
+        };
+        let molecules = MolecularGraph::from_smiles_with(smiles.trim(), options)
+            .map_err(smiles_error(smiles))?;
         if molecules.is_empty() {
             return Err(PyValueError::new_err("SMILES must contain a molecule"));
         }
@@ -886,7 +1005,9 @@ impl PyMolecule {
     /// ('[#6]-[#6](-[#6](=[#8])-[#8])-[#7]', [0, 1, 2, 3, 4, 5])
     #[pyo3(signature = (*, atoms="elements", bonds="order"))]
     fn to_query_smarts(&self, atoms: &str, bonds: &str) -> PyResult<(String, Vec<usize>)> {
-        use oxidane::graph_algorithms::mcsplit::{AtomComparison, BondComparison, CommonCore, McsOptions};
+        use oxidane::graph_algorithms::mcsplit::{
+            AtomComparison, BondComparison, CommonCore, McsOptions,
+        };
         let options = McsOptions {
             atoms: match atoms {
                 "elements" => AtomComparison::Elements,
@@ -897,12 +1018,18 @@ impl PyMolecule {
                 "order" => BondComparison::Order,
                 "aromatic_as_single" => BondComparison::AromaticAsSingle,
                 "any" => BondComparison::Any,
-                _ => return Err(PyValueError::new_err("bonds must be 'order', 'aromatic_as_single' or 'any'")),
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "bonds must be 'order', 'aromatic_as_single' or 'any'",
+                    ));
+                }
             },
             ..Default::default()
         };
         let heavy: Vec<usize> = (0..self.inner.len())
-            .filter(|&i| self.inner.atomic_numbers()[i] != 1 || !graph_edit::plain_hydrogen(&self.inner, i))
+            .filter(|&i| {
+                self.inner.atomic_numbers()[i] != 1 || !graph_edit::plain_hydrogen(&self.inner, i)
+            })
             .collect();
         if heavy.is_empty() {
             return Err(PyValueError::new_err("no atoms to query"));
@@ -919,7 +1046,12 @@ impl PyMolecule {
                 }
             }
         }
-        let core = CommonCore { reference_atoms: heavy, reference_bonds, timed_out: false, observed_orders };
+        let core = CommonCore {
+            reference_atoms: heavy,
+            reference_bonds,
+            timed_out: false,
+            observed_orders,
+        };
         Ok(core.smarts(&self.inner, &options))
     }
     /// A SMARTS query whose atom *i* is this molecule's atom *i*, explicit
@@ -933,7 +1065,8 @@ impl PyMolecule {
     /// (True, False)
     #[pyo3(signature = (*, drop_stereo=false))]
     fn to_smarts(&self, drop_stereo: bool) -> PyResult<String> {
-        self.inner.to_smarts(drop_stereo)
+        self.inner
+            .to_smarts(drop_stereo)
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
     /// A copy with the atoms in canonical order; this molecule is unchanged.
@@ -1302,9 +1435,26 @@ impl PyMolecule {
         fold_stereo_hydrogens: bool,
     ) -> PyResult<String> {
         Ok(self
-            .draw(py, width, height, highlight_atoms, highlight_bonds, atom_notes, atom_indices,
-                  highlight_radius, atom_labels, coordinates, font_size, stroke_width, bond_length,
-                  padding, atom_colors, background, note_scale, fold_stereo_hydrogens)?
+            .draw(
+                py,
+                width,
+                height,
+                highlight_atoms,
+                highlight_bonds,
+                atom_notes,
+                atom_indices,
+                highlight_radius,
+                atom_labels,
+                coordinates,
+                font_size,
+                stroke_width,
+                bond_length,
+                padding,
+                atom_colors,
+                background,
+                note_scale,
+                fold_stereo_hydrogens,
+            )?
             .0)
     }
 
@@ -1345,9 +1495,26 @@ impl PyMolecule {
         note_scale: f64,
         fold_stereo_hydrogens: bool,
     ) -> PyResult<(String, Vec<(f64, f64)>)> {
-        self.draw(py, width, height, highlight_atoms, highlight_bonds, atom_notes, atom_indices,
-                  highlight_radius, atom_labels, coordinates, font_size, stroke_width, bond_length,
-                  padding, atom_colors, background, note_scale, fold_stereo_hydrogens)
+        self.draw(
+            py,
+            width,
+            height,
+            highlight_atoms,
+            highlight_bonds,
+            atom_notes,
+            atom_indices,
+            highlight_radius,
+            atom_labels,
+            coordinates,
+            font_size,
+            stroke_width,
+            bond_length,
+            padding,
+            atom_colors,
+            background,
+            note_scale,
+            fold_stereo_hydrogens,
+        )
     }
     /// Show the molecule in a Jupyter notebook right away, also inside a loop.
     /// Returns ``None``. Takes ``width`` and ``height`` in pixels; for highlights
@@ -1358,12 +1525,22 @@ impl PyMolecule {
     /// True
     #[pyo3(signature = (*, width=400, height=300))]
     fn plot(&self, py: Python<'_>, width: u32, height: u32) -> PyResult<()> {
-        plot(py, self.draw(py, width, height, None, None, None, false, 0.3, None, None, None, None,
-                           None, None, true, true, 0.6, false)?.0)
+        plot(
+            py,
+            self.draw(
+                py, width, height, None, None, None, false, 0.3, None, None, None, None, None,
+                None, true, true, 0.6, false,
+            )?
+            .0,
+        )
     }
     fn _repr_svg_(&self, py: Python<'_>) -> PyResult<String> {
-        Ok(self.draw(py, 400, 300, None, None, None, false, 0.3, None, None, None, None, None, None,
-                     true, true, 0.6, false)?.0)
+        Ok(self
+            .draw(
+                py, 400, 300, None, None, None, false, 0.3, None, None, None, None, None, None,
+                true, true, 0.6, false,
+            )?
+            .0)
     }
     /// This molecule's Morgan (ECFP-style) fingerprint as packed bytes; the
     /// same bytes :func:`morgan_fingerprint` gives for its SMILES. ``radius=2``
@@ -1374,7 +1551,12 @@ impl PyMolecule {
     /// >>> len(fp), fp == ox.morgan_fingerprint("CCO", n_bits=1024)
     /// (128, True)
     #[pyo3(signature = (*, radius=2, n_bits=2048))]
-    fn morgan_fingerprint(&self, py: Python<'_>, radius: usize, n_bits: usize) -> PyResult<Py<PyAny>> {
+    fn morgan_fingerprint(
+        &self,
+        py: Python<'_>,
+        radius: usize,
+        n_bits: usize,
+    ) -> PyResult<Py<PyAny>> {
         fingerprints::check_bits(n_bits)?;
         let bytes = fingerprints::morgan(&self.inner, radius, n_bits);
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
@@ -1397,7 +1579,12 @@ impl PyMolecule {
     /// >>> len(ox.Molecule("CCO").atom_pair_fingerprint(n_bits=1024))
     /// 128
     #[pyo3(signature = (*, max_distance=30, n_bits=2048))]
-    fn atom_pair_fingerprint(&self, py: Python<'_>, max_distance: usize, n_bits: usize) -> PyResult<Py<PyAny>> {
+    fn atom_pair_fingerprint(
+        &self,
+        py: Python<'_>,
+        max_distance: usize,
+        n_bits: usize,
+    ) -> PyResult<Py<PyAny>> {
         let bytes = three_d::atom_pairs(&self.inner, max_distance, n_bits)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
@@ -1408,7 +1595,11 @@ impl PyMolecule {
     /// >>> len(ox.Molecule("CCCCO").topological_torsion_fingerprint(n_bits=512))
     /// 64
     #[pyo3(signature = (*, n_bits=2048))]
-    fn topological_torsion_fingerprint(&self, py: Python<'_>, n_bits: usize) -> PyResult<Py<PyAny>> {
+    fn topological_torsion_fingerprint(
+        &self,
+        py: Python<'_>,
+        n_bits: usize,
+    ) -> PyResult<Py<PyAny>> {
         let bytes = three_d::torsions(&self.inner, n_bits)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes).into_any().unbind())
     }
@@ -1431,7 +1622,12 @@ impl PyMolecule {
     /// >>> len(ox.Molecule("c1ccccc1O").map4_fingerprint(permutations=256))
     /// 256
     #[pyo3(signature = (*, radius=2, max_distance=30, permutations=1024))]
-    fn map4_fingerprint(&self, radius: usize, max_distance: usize, permutations: usize) -> PyResult<Vec<u32>> {
+    fn map4_fingerprint(
+        &self,
+        radius: usize,
+        max_distance: usize,
+        permutations: usize,
+    ) -> PyResult<Vec<u32>> {
         three_d::map4(&self.inner, radius, max_distance, permutations)
     }
     /// The Bemis-Murcko scaffold: the rings and the linkers between them,
@@ -1441,7 +1637,9 @@ impl PyMolecule {
     /// >>> ox.Molecule("CC(=O)Nc1ccc(O)cc1").murcko_scaffold().to_canonical_smiles()
     /// 'c1ccccc1'
     fn murcko_scaffold(&self) -> PyMolecule {
-        PyMolecule { inner: self.inner.murcko_scaffold() }
+        PyMolecule {
+            inner: self.inner.murcko_scaffold(),
+        }
     }
     /// The generic framework: the scaffold with every atom carbon and every
     /// bond single.
@@ -1450,7 +1648,9 @@ impl PyMolecule {
     /// >>> ox.Molecule("c1ccncc1CC1CCOC1").murcko_framework().to_canonical_smiles()
     /// 'C(C1CCCCC1)C2CCCC2'
     fn murcko_framework(&self) -> PyMolecule {
-        PyMolecule { inner: self.inner.murcko_framework() }
+        PyMolecule {
+            inner: self.inner.murcko_framework(),
+        }
     }
     /// The canonical SMILES of the scaffold, ``""`` without rings; molecules
     /// with one key share a scaffold.
@@ -1500,7 +1700,10 @@ impl PyMolecule {
     ) -> PyResult<Vec<PyMolecule3D>> {
         let graph = self.inner.clone();
         let found = py.detach(move || three_d::conformers(&graph, n, seed, fast))?;
-        Ok(found.into_iter().map(|inner| PyMolecule3D { inner }).collect())
+        Ok(found
+            .into_iter()
+            .map(|inner| PyMolecule3D { inner })
+            .collect())
     }
     /// The drug-likeness descriptors of :func:`descriptors` as one dict.
     ///
@@ -1567,7 +1770,9 @@ impl PyMolecule {
     /// the oxidane spelling of an RDKit method, or the closest method.
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
         if name.starts_with("__") {
-            return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
+            return Err(pyo3::exceptions::PyAttributeError::new_err(
+                name.to_string(),
+            ));
         }
         // The type's names: dir() on the instance would look up __dict__,
         // which comes back here.
@@ -1626,7 +1831,9 @@ impl PyMolecule {
         if let Some(notes) = atom_notes {
             let mut notes: Vec<_> = notes.into_iter().collect();
             notes.sort_unstable();
-            highlights.atom_notes.retain(|(i, _)| notes.binary_search_by_key(i, |(j, _)| *j).is_err());
+            highlights
+                .atom_notes
+                .retain(|(i, _)| notes.binary_search_by_key(i, |(j, _)| *j).is_err());
             highlights.atom_notes.extend(notes);
         }
         if let Some(labels) = atom_labels {
@@ -1637,7 +1844,10 @@ impl PyMolecule {
         if let Some(points) = &coordinates {
             if points.len() != self.inner.len() {
                 return Err(PyValueError::new_err(format!(
-                    "coordinates has {} points for {} atoms", points.len(), self.inner.len())));
+                    "coordinates has {} points for {} atoms",
+                    points.len(),
+                    self.inner.len()
+                )));
             }
             if !points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
                 return Err(PyValueError::new_err("coordinates must be finite"));
@@ -1925,7 +2135,11 @@ impl PyMolecule3D {
     /// >>> "<source>" in record, record.endswith("$$$$\n")
     /// (True, True)
     #[pyo3(signature = (name="", data=None))]
-    fn to_sdf(&self, name: &str, data: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<String> {
+    fn to_sdf(
+        &self,
+        name: &str,
+        data: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<String> {
         three_d::to_sdf(&self.inner, name, data)
     }
     /// Ultrafast shape recognition: 12 moments of the atoms' distances to four
@@ -1985,7 +2199,9 @@ struct PyReactionRecord {
 fn molecules(graphs: &[MolecularGraph]) -> Vec<PyMolecule> {
     graphs
         .iter()
-        .map(|inner| PyMolecule { inner: inner.clone() })
+        .map(|inner| PyMolecule {
+            inner: inner.clone(),
+        })
         .collect()
 }
 
@@ -2310,7 +2526,11 @@ impl PyReactionSmarts {
 /// The rules a key is made under. The default pools the whole record and
 /// moves protons between every ionizable site; without ionizable endpoints
 /// only heteroatom tautomers count, each component on its own.
-fn key_rules(carbon_endpoints: bool, ionizable_endpoints: bool, charge_reduced: bool) -> TautomerRules {
+fn key_rules(
+    carbon_endpoints: bool,
+    ionizable_endpoints: bool,
+    charge_reduced: bool,
+) -> TautomerRules {
     let base = if ionizable_endpoints || charge_reduced {
         TautomerRules::new()
     } else {
@@ -2409,9 +2629,16 @@ fn map_smiles(
     check_valence: bool,
     compute: impl Fn(&str) -> Result<String, SMILESParseError> + Sync,
 ) -> PyResult<Py<PyAny>> {
-    map_smiles_to(py, smiles, threads, errors, check_valence, compute, Some(|input| input), |py, answer| {
-        Ok(answer.into_pyobject(py)?.into_any().unbind())
-    })
+    map_smiles_to(
+        py,
+        smiles,
+        threads,
+        errors,
+        check_valence,
+        compute,
+        Some(|input| input),
+        |py, answer| Ok(answer.into_pyobject(py)?.into_any().unbind()),
+    )
 }
 
 /// [`map_smiles`] for any result type. `keep` turns an unreadable input into
@@ -2477,12 +2704,11 @@ pub(crate) fn map_smiles_to<T: Send>(
             compute(smiles)
         })
     };
-    let answers: Vec<Option<Result<T, SMILESParseError>>> =
-        py.detach(|| match (threads, pool) {
-            (Some(1), _) => inputs.iter().map(answer).collect(),
-            (_, Some(pool)) => pool.install(|| inputs.par_iter().map(answer).collect()),
-            _ => inputs.par_iter().map(answer).collect(),
-        });
+    let answers: Vec<Option<Result<T, SMILESParseError>>> = py.detach(|| match (threads, pool) {
+        (Some(1), _) => inputs.iter().map(answer).collect(),
+        (_, Some(pool)) => pool.install(|| inputs.par_iter().map(answer).collect()),
+        _ => inputs.par_iter().map(answer).collect(),
+    });
     let mut list = Vec::with_capacity(answers.len());
     let mut report = String::new();
     let mut kept = 0;
@@ -2685,7 +2911,9 @@ fn parent_compound(
 #[cfg(feature = "surge")]
 mod isomers {
     use super::*;
-    use oxidane::surge::{AromaticDedup, CountRange, ElementDefinition, IsomerGenerator, IsomerOptions};
+    use oxidane::surge::{
+        AromaticDedup, CountRange, ElementDefinition, IsomerGenerator, IsomerOptions,
+    };
     use std::ops::ControlFlow;
 
     /// An int (exact count) or a `(low, high)` pair, `high` None for no limit.
@@ -2703,14 +2931,22 @@ mod isomers {
     /// None/False: off; True or "carbon": surge's -R; "perceived": oxidane's
     /// aromaticity perception.
     fn aromatic(value: Option<&Bound<'_, PyAny>>) -> PyResult<AromaticDedup> {
-        let Some(value) = value else { return Ok(AromaticDedup::Off) };
+        let Some(value) = value else {
+            return Ok(AromaticDedup::Off);
+        };
         if let Ok(flag) = value.extract::<bool>() {
-            return Ok(if flag { AromaticDedup::CarbonRings } else { AromaticDedup::Off });
+            return Ok(if flag {
+                AromaticDedup::CarbonRings
+            } else {
+                AromaticDedup::Off
+            });
         }
         match value.extract::<String>().as_deref() {
             Ok("carbon") => Ok(AromaticDedup::CarbonRings),
             Ok("perceived") => Ok(AromaticDedup::Perceived),
-            _ => Err(PyValueError::new_err("aromatic_dedup must be a bool, \"carbon\" or \"perceived\"")),
+            _ => Err(PyValueError::new_err(
+                "aromatic_dedup must be a bool, \"carbon\" or \"perceived\"",
+            )),
         }
     }
 
@@ -2735,7 +2971,9 @@ mod isomers {
             .iter()
             .map(|e| match ElementDefinition::parse_prefix(e) {
                 Ok((def, "")) => Ok(def),
-                Ok(_) => Err(PyValueError::new_err(format!("trailing text in element {e:?}"))),
+                Ok(_) => Err(PyValueError::new_err(format!(
+                    "trailing text in element {e:?}"
+                ))),
                 Err(error) => Err(PyValueError::new_err(error.to_string())),
             })
             .collect::<PyResult<_>>()?;
@@ -2804,16 +3042,33 @@ mod isomers {
         threads: usize,
     ) -> PyResult<Vec<String>> {
         let options = options(
-            edges, three_cycles, four_cycles, five_cycles, six_cycles, carbon_six_rings, max_degree,
-            max_coordination, no_triple_bonds, even_cycles_only, planar, forbidden, aromatic_dedup, elements,
+            edges,
+            three_cycles,
+            four_cycles,
+            five_cycles,
+            six_cycles,
+            carbon_six_rings,
+            max_degree,
+            max_coordination,
+            no_triple_bonds,
+            even_cycles_only,
+            planar,
+            forbidden,
+            aromatic_dedup,
+            elements,
         )?;
         let kind = match format {
             "smiles" => 0,
             "sdf" => 1,
             "alphabetic" => 2,
-            _ => return Err(PyValueError::new_err("format must be \"smiles\", \"sdf\" or \"alphabetic\"")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "format must be \"smiles\", \"sdf\" or \"alphabetic\"",
+                ));
+            }
         };
-        let mut surge = IsomerGenerator::from_surge_formula(formula, &options).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let mut surge = IsomerGenerator::from_surge_formula(formula, &options)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let write = |m: &oxidane::surge::Isomer<'_>, out: &mut Vec<String>| {
             let mut s = Vec::new();
             match kind {
@@ -2837,7 +3092,11 @@ mod isomers {
             } else {
                 surge.generate_parallel(threads, write, |batch| {
                     out.extend(batch);
-                    if full(&out) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+                    if full(&out) {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
                 })
             };
             if let Some(l) = limit {
@@ -2885,13 +3144,32 @@ mod isomers {
         threads: usize,
     ) -> PyResult<u64> {
         let options = options(
-            edges, three_cycles, four_cycles, five_cycles, six_cycles, carbon_six_rings, max_degree,
-            max_coordination, no_triple_bonds, even_cycles_only, planar, forbidden, aromatic_dedup, elements,
+            edges,
+            three_cycles,
+            four_cycles,
+            five_cycles,
+            six_cycles,
+            carbon_six_rings,
+            max_degree,
+            max_coordination,
+            no_triple_bonds,
+            even_cycles_only,
+            planar,
+            forbidden,
+            aromatic_dedup,
+            elements,
         )?;
-        let mut surge = IsomerGenerator::from_surge_formula(formula, &options).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        py.detach(|| if threads == 1 { surge.count() } else { surge.count_parallel(threads) })
-            .map(|stats| stats.molecules)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        let mut surge = IsomerGenerator::from_surge_formula(formula, &options)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        py.detach(|| {
+            if threads == 1 {
+                surge.count()
+            } else {
+                surge.count_parallel(threads)
+            }
+        })
+        .map(|stats| stats.molecules)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
 

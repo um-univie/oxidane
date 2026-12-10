@@ -446,6 +446,111 @@ impl AtomLabel {
     }
 }
 
+/// What the search checks of a pattern atom before evaluating its
+/// expression: the elements and aromaticity it allows, and whether those two
+/// are the whole expression, so that passing them is matching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AtomTest {
+    /// Bit `z` is set when the atom may have atomic number `z`.
+    elements: u128,
+    aromatic: Option<bool>,
+    exact: bool,
+}
+
+impl AtomTest {
+    const OPEN: AtomTest = AtomTest {
+        elements: u128::MAX,
+        aromatic: None,
+        exact: false,
+    };
+
+    fn passes(&self, atomic_number: u8, aromatic: bool) -> bool {
+        (atomic_number < 128 && self.elements >> atomic_number & 1 == 1)
+            && self.aromatic.is_none_or(|a| a == aromatic)
+    }
+}
+
+/// The atomic number an element symbol names, either case: `c` is carbon.
+fn symbol_atomic_number(symbol: &str) -> Option<u8> {
+    let bytes = symbol.as_bytes();
+    if bytes.is_empty() || bytes.len() > 3 {
+        return None;
+    }
+    let mut normalized = [0u8; 3];
+    normalized[0] = bytes[0].to_ascii_uppercase();
+    for (out, &byte) in normalized[1..].iter_mut().zip(&bytes[1..]) {
+        *out = byte.to_ascii_lowercase();
+    }
+    let normalized = std::str::from_utf8(&normalized[..bytes.len()]).ok()?;
+    chemistry_consts::ElementProperties::atomic_number(&normalized)
+}
+
+/// The [`AtomTest`] of `expr`. Its elements and aromaticity are a necessary
+/// condition for any atom that matches `expr`, and a sufficient one when it
+/// is `exact`.
+fn atom_test(expr: &AtomExpression) -> AtomTest {
+    let element = |z: u8| if z < 128 { 1u128 << z } else { 0 };
+    match expr {
+        AtomExpression::Element(symbol) => match symbol_atomic_number(symbol) {
+            Some(z) => AtomTest {
+                elements: element(z),
+                aromatic: Some(symbol.as_bytes()[0].is_ascii_lowercase()),
+                exact: true,
+            },
+            None => AtomTest::OPEN,
+        },
+        AtomExpression::AtomicNumber(z) => AtomTest {
+            elements: element(*z),
+            aromatic: None,
+            exact: true,
+        },
+        AtomExpression::Aromatic | AtomExpression::Aliphatic => AtomTest {
+            elements: u128::MAX,
+            aromatic: Some(matches!(expr, AtomExpression::Aromatic)),
+            exact: true,
+        },
+        // A map number constrains nothing; see `evaluate_atom_expression`.
+        AtomExpression::Wildcard | AtomExpression::AtomClass(_) => AtomTest {
+            exact: true,
+            ..AtomTest::OPEN
+        },
+        AtomExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => {
+                let mut test = AtomTest {
+                    exact: true,
+                    ..AtomTest::OPEN
+                };
+                for operand in operands.iter().map(atom_test) {
+                    test.elements &= operand.elements;
+                    test.exact &= operand.exact;
+                    match (test.aromatic, operand.aromatic) {
+                        // Aromatic and aliphatic at once: nothing matches.
+                        (Some(a), Some(b)) if a != b => test.elements = 0,
+                        (None, b) => test.aromatic = b,
+                        _ => {}
+                    }
+                }
+                test
+            }
+            LogicalOperator::Or => {
+                let mut tests = operands.iter().map(atom_test);
+                let Some(first) = tests.next() else {
+                    return AtomTest::OPEN;
+                };
+                tests.fold(first, |test, operand| AtomTest {
+                    elements: test.elements | operand.elements,
+                    // `[C,n]` allows aromatic and aliphatic atoms, but not an
+                    // aromatic carbon: only agreeing operands stay exact.
+                    aromatic: test.aromatic.filter(|_| test.aromatic == operand.aromatic),
+                    exact: test.exact && operand.exact && test.aromatic == operand.aromatic,
+                })
+            }
+            LogicalOperator::Not => AtomTest::OPEN,
+        },
+        _ => AtomTest::OPEN,
+    }
+}
+
 /// The labels every atom matching `expr` must carry: a necessary condition
 /// for [`SMARTSMatcher`] to accept an atom, used to reject candidates before
 /// evaluating the expression and by the substructure screen.
@@ -620,19 +725,49 @@ pub struct SMARTSMatcher<'a> {
     /// recursive SMARTS notoriously slow elsewhere. One search per sub-pattern
     /// per molecule answers it for every atom at once.
     recursive_roots: std::cell::RefCell<HashMap<String, Vec<bool>>>,
+    /// Whether anything in the pattern asks about stereochemistry at all.
+    /// Per-atom tables, reused from one matcher to the next.
+    buffers: MatcherBuffers,
+    stereo: bool,
+    /// False when the molecule has fewer atoms of some element than the
+    /// pattern requires, so no mapping exists.
+    possible: bool,
+}
+
+/// What a [`SMARTSMatcher`] works out about its pattern's atoms and bonds.
+#[derive(Default)]
+struct MatcherBuffers {
     /// Per pattern atom, whether its expression asks about chirality, which
     /// the search then leaves to [`SMARTSMatcher::stereo_matches`].
     /// Worked out once here rather than for every candidate atom, where
     /// walking the expression tree was a sixth of a MACCS fingerprint.
     atom_stereo: Vec<bool>,
-    /// Whether anything in the pattern asks about stereochemistry at all.
-    stereo: bool,
-    /// Per pattern atom, the element and aromaticity its expression implies
-    /// ([`implied`]): a necessary condition checked before the expression.
-    labels: Vec<AtomLabel>,
-    /// False when the molecule has fewer atoms of some element than the
-    /// pattern requires, so no mapping exists.
-    possible: bool,
+    /// Per pattern atom, the elements and aromaticity its expression allows
+    /// ([`atom_test`]), checked before the expression and in place of it
+    /// when they are the whole expression.
+    tests: Vec<AtomTest>,
+    /// The pattern's bonds as atom pairs, in the pattern's order.
+    edges: Vec<(usize, usize)>,
+    /// Per pattern atom, how many molecule atoms have an element it allows:
+    /// the search starts at the rarest.
+    costs: Vec<usize>,
+}
+
+thread_local! {
+    /// Buffers of matchers that have been dropped. Matching a molecule
+    /// against a dozen patterns would otherwise allocate these tables a dozen
+    /// times; matchers alive at once, such as a recursive pattern's inside its
+    /// parent's, each take their own.
+    static MATCHER_BUFFERS: std::cell::RefCell<Vec<MatcherBuffers>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for SMARTSMatcher<'_> {
+    fn drop(&mut self) {
+        let buffers = std::mem::take(&mut self.buffers);
+        // Ignored during thread teardown, when the pool is already gone.
+        let _ = MATCHER_BUFFERS.try_with(|pool| pool.borrow_mut().push(buffers));
+    }
 }
 
 thread_local! {
@@ -682,55 +817,89 @@ impl<'a> SMARTSMatcher<'a> {
         molecule: &'a MolecularGraph,
         context: std::borrow::Cow<'a, MoleculeMatchContext>,
     ) -> Self {
+        let mut buffers = MATCHER_BUFFERS
+            .with(|pool| pool.borrow_mut().pop())
+            .unwrap_or_default();
+        buffers.atom_stereo.clear();
+        buffers.atom_stereo.extend(
+            pattern
+                .atoms
+                .iter()
+                .map(super::smarts_stereo::has_atom_stereo),
+        );
+        buffers.edges.clear();
+        buffers
+            .edges
+            .extend(pattern.bonds.iter().map(|&(a, b, _)| (a, b)));
         Self {
             pattern,
             molecule,
             context,
             recursive_roots: std::cell::RefCell::new(HashMap::new()),
-            atom_stereo: pattern
-                .atoms
-                .iter()
-                .map(super::smarts_stereo::has_atom_stereo)
-                .collect(),
+            buffers,
             stereo: super::smarts_stereo::has_stereo(pattern),
-            labels: Vec::new(),
             possible: true,
         }
         .with_labels()
     }
 
-    /// Fills in the implied labels and whether the molecule has enough atoms
-    /// of each element the pattern names. A pattern atom whose expression is
-    /// left to the stereo check implies nothing here.
+    /// Fills in the atom tests, their costs and whether the molecule has
+    /// enough atoms of each element the pattern names. A pattern atom whose
+    /// expression is left to the stereo check is tested for nothing here.
     fn with_labels(mut self) -> Self {
-        self.labels = self
-            .pattern
-            .atoms
-            .iter()
-            .zip(&self.atom_stereo)
-            .map(|(expr, &stereo)| {
-                if stereo {
-                    AtomLabel::OPEN
-                } else {
-                    implied(expr)
-                }
-            })
-            .collect();
-        let mut required: Vec<u32> = Vec::new();
-        for label in &self.labels {
-            if let Some(z) = label.element {
-                let z = z as usize;
-                if required.len() <= z {
-                    required.resize(z + 1, 0);
-                }
-                required[z] += 1;
-            }
-        }
+        let MatcherBuffers {
+            atom_stereo,
+            tests,
+            costs,
+            ..
+        } = &mut self.buffers;
+        tests.clear();
+        tests.extend(
+            self.pattern
+                .atoms
+                .iter()
+                .zip(atom_stereo.iter())
+                .map(|(expr, &stereo)| {
+                    if stereo {
+                        // Accepted here and checked once the mapping is
+                        // complete.
+                        AtomTest {
+                            exact: true,
+                            ..AtomTest::OPEN
+                        }
+                    } else {
+                        atom_test(expr)
+                    }
+                }),
+        );
         let available = &self.context.element_counts;
-        self.possible = required
-            .iter()
-            .enumerate()
-            .all(|(z, &need)| need <= available.get(z).copied().unwrap_or(0));
+        let count = |z: usize| available.get(z).copied().unwrap_or(0) as usize;
+        // Pattern atoms that must be element z, per z: a molecule with fewer
+        // atoms of z than that has no mapping.
+        let mut required = [0u16; 128];
+        let mut possible = true;
+        costs.clear();
+        for test in tests.iter() {
+            if test.elements == u128::MAX {
+                costs.push(self.context.atom_count);
+                continue;
+            }
+            if test.elements.count_ones() == 1 {
+                let z = test.elements.trailing_zeros() as usize;
+                required[z] = required[z].saturating_add(1);
+                possible &= usize::from(required[z]) <= count(z);
+            }
+            let mut elements = test.elements;
+            let mut cost = 0;
+            while elements != 0 {
+                cost += count(elements.trailing_zeros() as usize);
+                elements &= elements - 1;
+            }
+            // An atom no molecule atom can stand for: no mapping exists.
+            possible &= cost > 0;
+            costs.push(cost);
+        }
+        self.possible = possible;
         self
     }
 
@@ -751,7 +920,7 @@ impl<'a> SMARTSMatcher<'a> {
     /// ```
     pub fn ignoring_stereo(mut self) -> Self {
         self.stereo = false;
-        self.atom_stereo.fill(false);
+        self.buffers.atom_stereo.fill(false);
         self.with_labels()
     }
 
@@ -876,13 +1045,14 @@ impl<'a> SMARTSMatcher<'a> {
     fn monomorphism(
         &self,
     ) -> Monomorphism<
+        '_,
         impl Fn(usize, &mut Vec<usize>) + '_,
         impl Fn(usize, usize) -> bool + '_,
         impl Fn(usize, usize, usize) -> bool + '_,
     > {
         Monomorphism {
             pattern_node_count: self.pattern.atoms.len(),
-            pattern_edges: self.pattern.bonds.iter().map(|&(a, b, _)| (a, b)).collect(),
+            pattern_edges: &self.buffers.edges,
             // No mapping exists when an element runs short, and a search over
             // no target atoms finds none without looking.
             target_node_count: if self.possible {
@@ -898,17 +1068,14 @@ impl<'a> SMARTSMatcher<'a> {
                 )
             },
             node_match: |pattern_atom: usize, molecule_atom: usize| {
-                let label = &self.labels[pattern_atom];
-                if label
-                    .element
-                    .is_some_and(|z| self.molecule.atomic_numbers()[molecule_atom] != z)
-                    || label
-                        .aromatic
-                        .is_some_and(|a| self.context.aromatic[molecule_atom] != a)
-                {
+                let test = &self.buffers.tests[pattern_atom];
+                if !test.passes(
+                    self.molecule.atomic_numbers()[molecule_atom],
+                    self.context.aromatic[molecule_atom],
+                ) {
                     return false;
                 }
-                self.atom_stereo[pattern_atom]
+                test.exact
                     || self
                         .evaluate_atom_expression(&self.pattern.atoms[pattern_atom], molecule_atom)
             },
@@ -921,6 +1088,7 @@ impl<'a> SMARTSMatcher<'a> {
                     self.evaluate_bond_expression(expr, first, second)
                 })
             },
+            node_cost: &self.buffers.costs,
         }
     }
 

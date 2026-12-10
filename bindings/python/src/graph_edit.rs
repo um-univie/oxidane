@@ -1,5 +1,6 @@
 //! Checked, copy-on-edit graph operations. No SMILES round trip: indices matter.
 use oxidane::atom::Atom;
+use oxidane::io::check_valences;
 use oxidane::molecule::MolecularGraph;
 use oxidane::molecule::base::MoleculeCore;
 use oxidane::molecule::bond::BondOrder;
@@ -461,13 +462,38 @@ pub(super) fn without_bond(
     finish_edit(graph, result, drop_stereo, None)
 }
 
+/// The SMILES reader's valence rule ([`check_valences`]) on a Kekule form.
+fn reader_valences(graph: &MolecularGraph) -> PyResult<()> {
+    let aromatic = graph
+        .atom_bonds()
+        .iter()
+        .flatten()
+        .any(|bond| bond.bond_order() == BondOrder::Aromatic);
+    let mut copy;
+    let graph = if aromatic {
+        use oxidane::molecule::experimental::MoleculeExperimental;
+        copy = graph.clone();
+        copy.kekulize().map_err(|error| {
+            PyValueError::new_err(format!("aromatic system has no Kekule structure: {error}"))
+        })?;
+        &copy
+    } else {
+        graph
+    };
+    check_valences(graph, "")
+        .map_err(|error| PyValueError::new_err(format!("implausible valence: {error}")))
+}
+
 pub(super) fn with_hydrogens(
     graph: &MolecularGraph,
     drop_stereo: bool,
 ) -> PyResult<MolecularGraph> {
     let mut result = editable(graph, drop_stereo)?;
-    validate_valence(&result, true)?;
+    // Judged by the reader's valence rule, not the stricter plausibility
+    // check, which refuses hypervalent centres the reader accepts, such as the
+    // phosphorus of [PF6-] or the chlorine of perchlorate.
+    reader_valences(&result)?;
     result.add_hydrogens();
-    validate_valence(&result, true)?;
+    reader_valences(&result)?;
     finish_edit(graph, result, drop_stereo, None)
 }

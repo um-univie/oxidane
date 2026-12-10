@@ -72,3 +72,17 @@ def test_subgraph_with_hydrogens_keeps_counts():
     assert canon(fragment) == canon(ox.Molecule("[CH2]O"))
     bare = m.subgraph([1, 2])
     assert bare.num_atoms() == 2
+
+
+def test_with_hydrogens_keeps_hypervalent_centres():
+    # The reader accepts these valences; adding hydrogens must not refuse them.
+    for smiles, formula in [
+        ("F[P-](F)(F)(F)(F)F", "F6P"),
+        ("[O-]Cl(=O)(=O)=O", "ClO4"),
+        ("OCl(=O)(=O)=O", "ClHO4"),
+        ("C[N+]1=CC=CC=C1.F[P-](F)(F)(F)(F)F", "C6H8F6NP"),
+    ]:
+        molecule = ox.Molecule(smiles)
+        with_h = molecule.with_hydrogens()
+        assert with_h.molecular_formula() == formula
+        assert with_h.to_canonical_smiles() == molecule.to_canonical_smiles()

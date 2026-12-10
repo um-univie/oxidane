@@ -875,6 +875,10 @@ struct PatternTables {
     symmetry: Vec<(usize, usize)>,
     /// The same for the automorphisms that fix atom 0, for rooted searches.
     rooted_symmetry: Vec<(usize, usize)>,
+    /// How many automorphisms `symmetry` was derived from: the number of
+    /// mappings each mapping that satisfies it stands for. 1 when `symmetry`
+    /// is empty.
+    automorphism_count: usize,
 }
 
 impl PatternTables {
@@ -919,8 +923,10 @@ impl PatternTables {
         self.fill_tests(pattern);
         self.symmetry.clear();
         self.rooted_symmetry.clear();
+        self.automorphism_count = 1;
         if thorough {
-            (self.symmetry, self.rooted_symmetry) = pattern_symmetry(pattern, &self.degrees);
+            (self.symmetry, self.rooted_symmetry, self.automorphism_count) =
+                pattern_symmetry(pattern, &self.degrees);
         }
     }
 
@@ -1001,7 +1007,7 @@ impl PatternTables {
 type OrderConstraints = Vec<(usize, usize)>;
 
 /// Order constraints breaking a pattern's symmetry, for every mapping and for
-/// mappings with atom 0 held fixed; see
+/// mappings with atom 0 held fixed, and the number of automorphisms; see
 /// [`symmetry_breaking_constraints`](crate::graph_algorithms::monomorphism::symmetry_breaking_constraints).
 ///
 /// An automorphism here maps every atom to one with an equal expression and
@@ -1013,7 +1019,7 @@ type OrderConstraints = Vec<(usize, usize)>;
 fn pattern_symmetry(
     pattern: &CxSMARTSPattern,
     degrees: &[usize],
-) -> (OrderConstraints, OrderConstraints) {
+) -> (OrderConstraints, OrderConstraints, usize) {
     const MAX_AUTOMORPHISMS: usize = 5040;
     fn oriented(expr: &BondExpression) -> bool {
         match expr {
@@ -1029,7 +1035,7 @@ fn pattern_symmetry(
         }
     }
     let n = pattern.atoms.len();
-    let none = (Vec::new(), Vec::new());
+    let none = (Vec::new(), Vec::new(), 1);
     if n < 2 || pattern.is_reaction || pattern.bonds.iter().any(|(_, _, expr)| oriented(expr)) {
         return none;
     }
@@ -1078,6 +1084,7 @@ fn pattern_symmetry(
     (
         symmetry_breaking_constraints(&automorphisms),
         symmetry_breaking_constraints(&rooted),
+        automorphisms.len(),
     )
 }
 
@@ -1438,6 +1445,42 @@ impl<'a> SMARTSMatcher<'a> {
             matches.len() < max_matches
         });
         matches
+    }
+
+    /// How many mappings [`SMARTSMatcher::find_mappings`] lists without
+    /// `uniquify`, without listing them.
+    ///
+    /// A compiled pattern's automorphisms turn each mapping into as many
+    /// distinct mappings as there are automorphisms, so the count is that
+    /// number times the mappings that satisfy the pattern's order
+    /// constraints, which are one per such set. A six-membered ring is
+    /// counted from a twelfth of its mappings.
+    ///
+    /// ```
+    /// use oxidane::prelude::*;
+    /// use oxidane::io::{CompiledSmarts, MoleculeMatchContext, parse_cxsmarts};
+    ///
+    /// let ring = CompiledSmarts::new(parse_cxsmarts("*1~*~*~*~*~*~1").unwrap());
+    /// let naphthalene = MolecularGraph::from_smiles_single("c1ccc2ccccc2c1").unwrap();
+    /// let context = MoleculeMatchContext::new(&naphthalene);
+    /// assert_eq!(ring.matcher(&naphthalene, &context).count_mappings(), 24);
+    /// ```
+    pub fn count_mappings(&self) -> usize {
+        let tables = self.tables();
+        // A stereo check can tell symmetric mappings apart; see `symmetry`.
+        let (constraints, factor) = if tables.stereo {
+            (&[][..], 1)
+        } else {
+            (&tables.symmetry[..], tables.automorphism_count)
+        };
+        let mut count = 0;
+        self.monomorphism(constraints).run(&mut |assignment| {
+            if self.stereo_matches(assignment) {
+                count += 1;
+            }
+            true
+        });
+        count * factor
     }
 
     /// Whether the pattern matches anywhere, stopping at the first complete

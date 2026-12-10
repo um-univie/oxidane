@@ -1176,17 +1176,16 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // centre). Each can hand the other something to do, so they run until
         // neither changes the charges or bond orders.
         let state = |molecule: &Self| -> (Vec<i8>, Vec<(usize, usize, BondOrder)>) {
-            let charges = (0..molecule.len())
-                .map(|atom| molecule.get_atom_charge(atom))
-                .collect();
-            let bonds = (0..molecule.len())
-                .flat_map(|atom| {
-                    molecule.atom_bonds()[atom]
+            let mut charges = Vec::with_capacity(molecule.len());
+            let mut bonds = Vec::new();
+            for (atom, atom_bonds) in molecule.atom_bonds().iter().enumerate() {
+                charges.push(molecule.get_atom_charge(atom));
+                bonds.extend(
+                    atom_bonds
                         .iter()
-                        .map(move |bond| (atom, bond.target(), bond.bond_order()))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+                        .map(|bond| (atom, bond.target(), bond.bond_order())),
+                );
+            }
             (charges, bonds)
         };
         for _ in 0..8 {

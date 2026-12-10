@@ -1,0 +1,84 @@
+name: Throughput
+
+# Compares single-threaded throughput of a pull request with its base branch.
+# Both are built and run on the same runner, alternating, so machine speed
+# cancels out; absolute times from different runners are not comparable. The
+# check fails when an operation is more than THRESHOLD slower than the base.
+on:
+  pull_request:
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'examples/throughput.rs', 'benches/**', '.github/workflows/throughput.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # 15 % leaves room for runner noise and catches regressions like the 55 %
+  # that 0.5.0 added to canonical SMILES unnoticed.
+  THRESHOLD: '1.15'
+  ROUNDS: '5'
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.base_ref || 'main' }}
+          path: base
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build both
+        run: |
+          # The base may predate the benchmark; it gets the head's copy.
+          cp head/examples/throughput.rs base/examples/throughput.rs
+          mkdir -p base/benches/data
+          cp head/benches/data/pubchem_3000.tsv base/benches/data/
+          (cd head && cargo build --release --locked --example throughput)
+          if (cd base && cargo build --release --locked --example throughput); then
+            echo "BASE_BUILT=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::the base does not build the throughput example; nothing to compare"
+          fi
+      - name: Measure, alternating base and head
+        if: env.BASE_BUILT == '1'
+        run: |
+          data=head/benches/data/pubchem_3000.tsv
+          for round in $(seq "$ROUNDS"); do
+            base/target/release/examples/throughput "$data" | sed "s/^/base /" >> runs.txt
+            head/target/release/examples/throughput "$data" | sed "s/^/head /" >> runs.txt
+          done
+      - name: Compare
+        if: env.BASE_BUILT == '1'
+        shell: python
+        run: |
+          import collections, os, statistics, sys
+          times = collections.defaultdict(list)
+          sums = collections.defaultdict(set)
+          for line in open("runs.txt"):
+              side, name, micros, checksum = line.split()
+              times[(side, name)].append(float(micros))
+              sums[(side, name)].add(checksum)
+          threshold = float(os.environ["THRESHOLD"])
+          rows, failed = [], False
+          for name in sorted({name for _, name in times}):
+              base = statistics.median(times[("base", name)])
+              head = statistics.median(times[("head", name)])
+              ratio = head / base
+              same = sums[("base", name)] == sums[("head", name)]
+              slow = ratio > threshold
+              failed |= slow
+              rows.append(f"| {name} | {base:.2f} | {head:.2f} | {ratio:.2f} | {'yes' if same else 'no'} |")
+          table = "\n".join(["| operation | base µs/record | head µs/record | head/base | same results |",
+                             "|---|---|---|---|---|", *rows])
+          print(table)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Throughput against the base branch\n\n" + table + "\n")
+          if failed:
+              print(f"::error::an operation is more than {threshold}x slower than on the base branch")
+              sys.exit(1)

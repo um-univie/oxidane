@@ -23,3 +23,24 @@ pub mod surge;
 mod tests;
 pub mod vector;
 pub mod volume;
+
+/// The version of this crate, as in its `Cargo.toml`.
+///
+/// Canonical SMILES can change between releases, so anything that stores
+/// them (a saved reaction network, a cache keyed by SMILES) can record this
+/// and canonicalise again when it differs.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn version_is_the_package_version() {
+        let parts: Vec<&str> = super::VERSION.split('.').collect();
+        assert_eq!(parts.len(), 3, "{}", super::VERSION);
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.split('-').next().unwrap().parse::<u32>().is_ok())
+        );
+    }
+}

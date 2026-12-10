@@ -128,6 +128,16 @@ fn compiled_patterns_find_what_bare_patterns_find() {
                 "{source} on {smiles}"
             );
             assert_eq!(fast.has_match(), bare.has_match(), "{source} on {smiles}");
+            assert_eq!(
+                fast.count_mappings(),
+                all_bare.len(),
+                "{source} on {smiles}"
+            );
+            assert_eq!(
+                bare.count_mappings(),
+                all_bare.len(),
+                "{source} on {smiles}"
+            );
         }
     }
 }

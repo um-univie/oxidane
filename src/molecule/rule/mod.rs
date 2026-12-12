@@ -226,8 +226,6 @@ pub fn split_components(side: &str) -> Option<[String; 2]> {
     Some([side[..cut].to_string(), side[cut + 1..].to_string()])
 }
 
-
-
 /// An atom-mapped chemical reaction rule.
 #[derive(Clone)]
 pub struct ReactionRule {
@@ -425,10 +423,7 @@ impl ReactionRule {
     pub fn execute_with_mapping(
         &self,
         reactants: &[&CanonicalMolecule],
-    ) -> Vec<(
-        Vec<CanonicalMolecule>,
-        Vec<AtomTransfer>,
-    )> {
+    ) -> Vec<(Vec<CanonicalMolecule>, Vec<AtomTransfer>)> {
         match (self.arity, reactants.len()) {
             (RuleArity::Unimolecular, 1) => {}
             (RuleArity::Bimolecular, 2) => {}
@@ -545,9 +540,7 @@ impl ReactionRule {
                             r_idx += 1;
                         }
                         if r_idx < reactant_heavy_counts.len() {
-                            transfers.push(AtomTransfer::new(
-                                r_idx, rem, p_idx, p_atom,
-                            ));
+                            transfers.push(AtomTransfer::new(r_idx, rem, p_idx, p_atom));
                         }
                     }
                 }
@@ -575,10 +568,7 @@ impl ReactionRule {
     /// and the atom mapping of every matching site.
     pub fn execute_unique(&self, reactants: &[&CanonicalMolecule]) -> Vec<ReactionOutcome> {
         let outcomes = self.execute_with_mapping(reactants);
-        let mut maps: HashMap<
-            Vec<CanonicalMolecule>,
-            Vec<Vec<AtomTransfer>>,
-        > = HashMap::new();
+        let mut maps: HashMap<Vec<CanonicalMolecule>, Vec<Vec<AtomTransfer>>> = HashMap::new();
         for (products, transfers) in outcomes {
             maps.entry(products).or_default().push(transfers);
         }
@@ -599,6 +589,14 @@ impl ReactionRule {
 
     fn max_product_carbons_limit(&self) -> Option<usize> {
         self.max_carbons
+    }
+}
+
+/// Lets functions that take rules, such as network expansion, accept types
+/// that wrap a rule.
+impl AsRef<ReactionRule> for ReactionRule {
+    fn as_ref(&self) -> &ReactionRule {
+        self
     }
 }
 

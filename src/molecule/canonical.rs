@@ -125,6 +125,7 @@ impl CanonicalMolecule {
 
     /// The molecule's rings and aromaticity as SMARTS matching sees them,
     /// worked out once rather than for every pattern matched against it.
+    #[inline]
     pub fn match_context(&self) -> &MoleculeMatchContext {
         self.inner
             .match_context

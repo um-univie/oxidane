@@ -2402,6 +2402,25 @@ def bulk_tanimoto(query: bytes, fingerprints: Sequence[Optional[bytes]], *,
     >>> [round(s, 2) if s is not None else None for s in ox.bulk_tanimoto(ox.morgan_fingerprint("CCO"), library)]
     [1.0, 0.33, 0.0, None]
     """
+
+def render_network_svg(spec: str) -> str:
+    r"""Draw a reaction network as one SVG from a JSON spec.
+
+    The spec holds ``species`` (``smiles``, optional ``label``, ``start``,
+    ``side`` and ``abundance``), ``reactions`` (``reactants`` and
+    ``products`` as species indices, optional ``label``, colour ``group``
+    and ``weight``), ``groups`` (names of the colour groups), ``title``,
+    ``subtitle``, ``structures`` (draw skeletal structures, otherwise SMILES)
+    and ``theme`` (``"light"`` or ``"dark"``). Species sit in columns by
+    generation. Raises ``ValueError`` on an invalid spec or a species index
+    out of range.
+
+    >>> import json, oxidane as ox
+    >>> spec = {"species": [{"smiles": "C=O", "start": True}, {"smiles": "OCC=O"}],
+    ...         "reactions": [{"reactants": [0, 0], "products": [1]}]}
+    >>> ox.render_network_svg(json.dumps(spec)).startswith("<svg")
+    True
+    """
 ```
 
 ### bindings/python/python/oxidane/_display.pyi
@@ -3067,7 +3086,8 @@ oxidane 0.5 development build.
 Recipes for common cheminformatics tasks in Rust, each one a complete program.
 `cargo test --doc` compiles and runs every block, so the code and the numbers
 in it match the current release. The recipes use the default features, except
-the isomer generator in recipe 13, which needs the `surge` feature. Training
+the isomer generator in recipe 13, which needs the `surge` feature, and the
+reaction networks of recipe 15, which need the `network` feature. Training
 or running neural-network models needs the `ml` feature. Preparing data for
 them does not.
 
@@ -3089,6 +3109,7 @@ The Python bindings have their own cookbook, `bindings/python/COOKBOOK.md`.
 12. [Depictions and highlights](#12-depictions-and-highlights)
 13. [Isomers from a molecular formula](#13-isomers-from-a-molecular-formula)
 14. [Machine-learning data preparation](#14-machine-learning-data-preparation)
+15. [Reaction networks](#15-reaction-networks)
 
 ## Good practice
 
@@ -3751,5 +3772,124 @@ fn main() {
     assert_eq!(features.atom_row(0).len(), ATOM_FEATURE_WIDTH);
     assert!(features.edge_count > 0);
     assert!(FEATURE_SCHEMA_VERSION >= 9);
+}
+```
+
+---
+
+## 15. Reaction networks
+
+With the `network` feature, `oxidane::network` grows a reaction network from
+rules and answers questions about it without simulating it. `expand` applies
+every rule to the start species, then to everything they make, round by round,
+until nothing new appears or a limit is reached. Rules are `ReactionRule`s:
+reaction SMARTS, or MØD GML rules applied as a double pushout. The result is
+the same on any number of threads.
+
+A saved network stores each species once and refers to it by index, with a
+CRC-32 over the file, so it is a fraction of the size of JSON. Files record
+the oxidane version that canonicalised their SMILES, and loading with
+`Canonicalize::IfChanged` canonicalises them again only if that version
+differs. `autocatalytic_cores` lists the minimal autocatalytic subnetworks
+(Blokhuis, Lacoste and Nghe, *PNAS* 117, 25230 (2020)), following Golnik,
+Gatter, Stadler and Vassena (arXiv:2511.18883). `hyperflows` finds integer
+pathways to a target, fewest firings first, by exact integer programming.
+`render_network` draws the network as one SVG.
+
+```rust
+#[cfg(feature = "network")]
+fn networks() {
+    use oxidane::molecule::CanonicalMolecule;
+    use oxidane::molecule::rule::{ReactionRule, RuleArity};
+    use oxidane::network::autocatalysis::{CoreOptions, autocatalytic_cores};
+    use oxidane::network::expansion::{ExpansionLimits, expand};
+    use oxidane::network::hyperflow::{FlowQuery, hyperflows};
+    use oxidane::network::plot::{NetworkSpec, ReactionNode, SpeciesNode, render_network};
+    use oxidane::network::{Canonicalize, ReactionNetwork};
+
+    // Formose chemistry: aldol addition, retro-aldol cleavage and keto-enol
+    // isomerization, products capped at five carbons.
+    const MAX_CARBONS: usize = 5;
+    let rule = |name, smarts, arity| {
+        ReactionRule::new(name, smarts, arity).unwrap().with_max_carbons(MAX_CARBONS)
+    };
+    let rules = [
+        rule(
+            "aldol",
+            "[C;!H0:1]-[C:2]=[O:3].[C:4]=[O:5]>>[C:2](=[O:3])-[C:1]-[C:4]-[O:5]",
+            RuleArity::Bimolecular,
+        ),
+        rule(
+            "retro-aldol",
+            "[C:2](=[O:3])-[C:1]-[C:4]-[O:5]>>[C:1]-[C:2]=[O:3].[C:4]=[O:5]",
+            RuleArity::Unimolecular,
+        ),
+        rule(
+            "keto-enol",
+            "[O:1]-[C;!H0:2]-[C:3]=[O:4]>>[O:1]=[C:2]-[C:3]-[O:4]",
+            RuleArity::Unimolecular,
+        ),
+    ];
+    let start = ["C=O", "OCC=O"].map(|s| CanonicalMolecule::from_smiles(s).unwrap());
+    let limits = ExpansionLimits { max_carbons: Some(MAX_CARBONS), ..Default::default() };
+    let expansion = expand(&rules, &start, limits);
+    let net = ReactionNetwork::from_expansion(&expansion, &start, serde_json::Value::Null);
+    assert!(net.species.len() > 10 && !net.truncated);
+
+    // Save and load again; `load` tells binary from JSON by the first bytes.
+    let path = std::env::temp_dir().join("formose.onet");
+    net.save(&path).unwrap();
+    assert_eq!(ReactionNetwork::load(&path, Canonicalize::IfChanged).unwrap(), net);
+
+    // Autocatalytic cores, with formaldehyde as food left out.
+    let flows = net.flow_network();
+    let food = flows.species_index(start[0].smiles()).unwrap();
+    let options = CoreOptions { exclude: vec![food], ..Default::default() };
+    let cores = autocatalytic_cores(&flows, &options).unwrap();
+    assert!(!cores.is_empty());
+
+    // The cheapest routes from formaldehyde and glycolaldehyde to a tetrose.
+    let tetrose = CanonicalMolecule::from_smiles("OCC(O)C(O)C=O").unwrap();
+    let query = FlowQuery {
+        inputs: vec![food, flows.species_index(start[1].smiles()).unwrap()],
+        outputs: Vec::new(),
+        target: flows.species_index(tetrose.smiles()).unwrap(),
+        amount: 1,
+        autocatalytic: false,
+        max_count: 4,
+        max_firings: None,
+        minimal: true,
+        rounds: None,
+    };
+    let routes = hyperflows(&flows, &query, 2).unwrap();
+    assert!(!routes.is_empty());
+
+    // The network as an SVG, one colour per rule.
+    let groups: Vec<String> = rules.iter().map(|r| r.name().to_string()).collect();
+    let spec = NetworkSpec {
+        species: net
+            .species
+            .iter()
+            .map(|s| SpeciesNode { smiles: s.clone(), start: net.start.contains(s), ..Default::default() })
+            .collect(),
+        reactions: flows
+            .reactions
+            .iter()
+            .map(|r| ReactionNode {
+                reactants: r.reactants.clone(),
+                products: r.products.clone(),
+                group: groups.iter().position(|g| *g == r.label),
+                ..Default::default()
+            })
+            .collect(),
+        groups,
+        ..Default::default()
+    };
+    assert!(render_network(&spec).unwrap().starts_with("<svg"));
+}
+
+fn main() {
+    #[cfg(feature = "network")]
+    networks();
 }
 ```

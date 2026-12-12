@@ -3288,10 +3288,22 @@ mod isomers {
     }
 }
 
-/// Draws a reaction network as one SVG from a JSON spec: species (SMILES,
-/// optional label, start and side flags, abundance), reactions (species
-/// indices, label, colour group, weight), group names, a title and a
-/// `"light"` or `"dark"` theme. Species sit in columns by generation.
+/// Draw a reaction network as one SVG from a JSON spec.
+///
+/// The spec holds ``species`` (``smiles``, optional ``label``, ``start``,
+/// ``side`` and ``abundance``), ``reactions`` (``reactants`` and
+/// ``products`` as species indices, optional ``label``, colour ``group``
+/// and ``weight``), ``groups`` (names of the colour groups), ``title``,
+/// ``subtitle``, ``structures`` (draw skeletal structures, otherwise SMILES)
+/// and ``theme`` (``"light"`` or ``"dark"``). Species sit in columns by
+/// generation. Raises ``ValueError`` on an invalid spec or a species index
+/// out of range.
+///
+/// >>> import json, oxidane as ox
+/// >>> spec = {"species": [{"smiles": "C=O", "start": True}, {"smiles": "OCC=O"}],
+/// ...         "reactions": [{"reactants": [0, 0], "products": [1]}]}
+/// >>> ox.render_network_svg(json.dumps(spec)).startswith("<svg")
+/// True
 #[pyfunction]
 fn render_network_svg(py: Python<'_>, spec: &str) -> PyResult<String> {
     use oxidane::network::plot::{NetworkSpec, render_network};

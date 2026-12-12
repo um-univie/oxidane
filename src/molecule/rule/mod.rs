@@ -29,8 +29,8 @@ fn mass_check(smarts: &str, reaction: &ReactionSmarts) -> Result<(), ReactionErr
 }
 
 /// Element symbol for an atomic number: `*` for a wildcard atom, `Z<n>` if
-/// there is none.
-pub(crate) fn element_symbol(z: u8) -> String {
+/// there is none, as formulas and mass-balance messages write it.
+pub fn element_symbol(z: u8) -> String {
     use chemistry_consts::ElementProperties;
     match z {
         0 => "*".to_string(),

@@ -1,6 +1,7 @@
 pub mod aromaticity;
 pub mod base;
 pub mod bond;
+pub mod canonical;
 pub mod charges;
 pub mod chirality;
 pub mod cip;
@@ -25,6 +26,7 @@ pub mod neighbor_grid;
 pub mod pi_system;
 pub mod reaction;
 pub mod ring_aromaticity;
+pub mod rule;
 pub mod rule_algebra;
 pub mod scaffold;
 pub mod shape;
@@ -38,6 +40,7 @@ pub mod utils;
 
 pub use base::Molecule;
 pub use bond::{BondAngle, BondChange, BondState};
+pub use canonical::CanonicalMolecule;
 pub use molecular_graph::{MolecularGraph, SplitError};
 pub use molecular_system::MolecularSystem;
 pub use molecule3d::Molecule3D;

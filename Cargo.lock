@@ -787,6 +787,7 @@ dependencies = [
  "rand 0.10.3",
  "rayon",
  "rustc-hash",
+ "serde",
  "serde_json",
 ]
 

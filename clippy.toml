@@ -1,3 +1,7 @@
 # Energy terms and graph searches pass eight related quantities that have no
 # natural struct of their own.
 too-many-arguments-threshold = 8
+# CanonicalMolecule's SMILES and precomputed hash never change. Its graph has
+# an interior-mutable ring cache, but Hash/Eq/Ord do not use it. Keep Clippy's
+# default Bytes exception.
+ignore-interior-mutability = ["bytes::Bytes", "oxidane::molecule::canonical::CanonicalMolecule"]

@@ -3288,6 +3288,17 @@ mod isomers {
     }
 }
 
+/// Draws a reaction network as one SVG from a JSON spec: species (SMILES,
+/// optional label, start and side flags, abundance), reactions (species
+/// indices, label, colour group, weight), group names, a title and a
+/// `"light"` or `"dark"` theme. Species sit in columns by generation.
+#[pyfunction]
+fn render_network_svg(py: Python<'_>, spec: &str) -> PyResult<String> {
+    use oxidane::network::plot::{NetworkSpec, render_network};
+    py.detach(|| NetworkSpec::from_json(spec).and_then(|s| render_network(&s)))
+        .map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "surge")]
@@ -3298,6 +3309,7 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     common_subgraph::register(module)?;
     fingerprints::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_smiles, module)?)?;
+    module.add_function(wrap_pyfunction!(render_network_svg, module)?)?;
     module.add_function(wrap_pyfunction!(tautomer_key, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_tautomer, module)?)?;
     module.add_function(wrap_pyfunction!(parent_compound, module)?)?;

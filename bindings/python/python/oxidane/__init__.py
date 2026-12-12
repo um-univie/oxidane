@@ -22,6 +22,7 @@ from ._oxidane import (
     maccs_keys,
     morgan_fingerprint,
     parent_compound,
+    render_network_svg,
     tanimoto,
     tautomer_key,
 )
@@ -44,7 +45,7 @@ __all__ = [
     "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
     "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
     "morgan_fingerprint", "maccs_keys", "tanimoto", "bulk_tanimoto", "descriptors",
-    "Aimnet2",
+    "Aimnet2", "render_network_svg",
 ]
 if "generate_isomers" in globals():
     __all__ += ["generate_isomers", "count_isomers"]

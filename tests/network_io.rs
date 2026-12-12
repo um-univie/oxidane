@@ -265,6 +265,27 @@ fn another_format_has_its_own_tag_and_versions() {
     );
 }
 
+/// Versions are matched by program, so a file whose keys a JSON tool
+/// reordered is still recognised as current, and one with a program missing
+/// or added is not.
+#[test]
+fn version_order_does_not_matter() {
+    use oxidane::network::CanonicalVersions;
+    const OTHER: NetworkFormat = NetworkFormat {
+        json_tag: "other-network",
+        magic: *b"OTHERNET",
+        program: "other",
+        versions: &[("oxidane", "1.0.0"), ("other", "2.0.0")],
+    };
+    let v = |pairs: &[(&str, &str)]| {
+        CanonicalVersions(pairs.iter().map(|&(p, v)| (p.into(), v.into())).collect())
+    };
+    assert!(v(&[("other", "2.0.0"), ("oxidane", "1.0.0")]).is_current(&OTHER));
+    assert!(!v(&[("oxidane", "1.0.0")]).is_current(&OTHER));
+    assert!(!v(&[("oxidane", "1.0.0"), ("other", "2.0.0"), ("x", "1")]).is_current(&OTHER));
+    assert!(!v(&[("oxidane", "1.0.0"), ("other", "2.0.1")]).is_current(&OTHER));
+}
+
 #[test]
 fn sbml_model_ids_are_checked() {
     let net = formose();

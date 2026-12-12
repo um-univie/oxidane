@@ -107,14 +107,15 @@ impl CanonicalVersions {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Whether these are the current versions of `format`.
+    /// Whether these are the current versions of `format`: one entry per
+    /// program of the format, each with its current version, in any order,
+    /// since JSON tools may reorder the keys of an object.
     pub fn is_current(&self, format: &NetworkFormat) -> bool {
         self.0.len() == format.versions.len()
-            && self
-                .0
+            && format
+                .versions
                 .iter()
-                .zip(format.versions)
-                .all(|((p, v), &(fp, fv))| p == fp && v == fv)
+                .all(|&(program, version)| self.get(program) == Some(version))
     }
 }
 

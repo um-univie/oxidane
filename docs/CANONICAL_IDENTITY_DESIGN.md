@@ -260,31 +260,38 @@ the repeated passes; to be measured.
 
 ## 9. What is implemented, and where it differs from the plan
 
-* **4.3 Kekulé classification** — `pi_system::kekule_classes`, exactly as
-  planned (one augmenting-path search per single bond). Agrees with brute-force
-  enumeration on every sample record checked (about 21,000).
-* **4.4 Aromaticity** — implemented as a per-atom relaxation of the per-cycle
-  definition: an atom of a resonance component may contribute any electron count
-  it has in some Kekulé structure (its double bond moved to each alternating bond
-  in turn, `aromatize_with`), and the exact cycle search looks for a 4n+2 cycle
-  over these per-atom options (`CycleSearch::options`). The joint condition (one
-  structure realising all atoms' choices at once) is not imposed; the result is
-  still a function of the molecule alone. On the 996,786-record sample the
-  aromatic set equals v0.6.1's for every record, and no record's set depends on
-  the written structure. The long-path step budget is unchanged (open).
+* **4.1 Semipolar normal form** — the rules keep their chemistry and are made
+  choice-free: an atom with a bond that alternates between Kekulé structures is
+  left as written (`pi_system::atoms_with_alternating_bonds`); a fold whose cut
+  runs through anions of one rank that are not interchangeable terminal leaves
+  is not made, and such a fold already written is undone, so every spelling ends
+  in the charge-separated form; a negative centre with several
+  non-interchangeable partners is left as written. The pass loop runs to its
+  fixed point without a cap: the N(V) rule fires at most once per nitrogen, and
+  every other step lowers the potential (total |charge|; positive charge on N
+  and O; negative charge on hypervalent centres) lexicographically, except
+  isotope ordering, which is idempotent between such steps, and the undoing of
+  an ambiguous fold, which happens at most once per bond.
+* **4.3 Kekulé classification** — `pi_system::kekule_classes`, one augmenting
+  path search per single bond; agrees with brute-force enumeration on every
+  sample record checked (about 21,000).
+* **4.4 Aromaticity** — each atom of a resonance component takes part with every
+  electron count it has in some Kekulé structure, and the exact cycle search
+  looks for a 4n+2 cycle over these per-atom options. This is the definition:
+  per atom, not one structure for the whole cycle. It is a function of the
+  molecule alone, and on the 996,786-record sample it gives v0.6.1's aromatic
+  set for every record. The search has no step budget; its only bound is the
+  constant cycle length of 24 bonds.
 * **4.5 Coloured graph** — delocalized bonds are marked aromatic for the
-  labeling (`mark_delocalized_resonance`). Stereochemistry enters as gadgets
-  (`stereo_gadgets`) only when the stereo-free graph has a non-trivial
-  automorphism; asymmetric molecules keep their previous canonical SMILES.
-  Allene-like, square-planar, trigonal-bipyramidal and octahedral centres are
-  not covered and fall back to the orbit refinement and the bounded group walk
-  (open).
+  labeling. Stereochemistry enters as gadgets for every class (tetrahedral,
+  allene, square-planar, trigonal-bipyramidal, octahedral, cis/trans) whenever
+  the stereo-free graph has a non-trivial automorphism; the face sets are tested
+  against the rotation tables. The orbit refinement and the bounded group walk
+  are removed.
 * **4.6 Writer** — the structure written for delocalized non-aromatic bonds is
   chosen by perceiving the canonical molecule once more: localization runs in
   atom order, which is canonical order at that point.
-* **4.1 Semipolar rule** — not rewritten. Its fixed-point loop (capped at 8
-  passes) never needed more than 2 passes on about 35,000 sample records; the
-  sweep's semipolar writings test the rest (open).
 * **Removed:** `canonical_kekule_structure`, `restore_written_outside`, the
-  re-perception in `canonize_settled`, `order_of_the_sigma_skeleton`, the
-  4-pass bound in `split_orbits_by_stereo`.
+  re-perception in `canonize_settled`, `order_of_the_sigma_skeleton`,
+  `split_orbits_by_stereo`, `canonicalize_chirality_under_automorphisms` and
+  their helpers, the semipolar pass cap.

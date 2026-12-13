@@ -420,7 +420,8 @@ pub struct WrittenOrder {
 /// perfect matching is chosen lexicographically
 /// ([`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]):
 /// bonds are offered a double bond in order of the shortest cycle through them,
-/// smallest rings first and bonds in no ring last, ties broken by the canonical
+/// six-membered rings first, then by how far the ring size is from six, and
+/// bonds in no ring last, ties broken by the canonical
 /// order of the molecule (canonaut, atoms coloured by element, charge, isotope,
 /// membership in the matched set and the π bonds committed outside it). All of
 /// this is the same for every SMILES of one molecule, so the matching is a
@@ -542,9 +543,9 @@ pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) ->
         .collect();
     let rank = canonical_ranks(&colors, &neighbours);
 
-    // Which perfect matching to take: double bonds go first into the smallest
-    // rings, then into larger ones, and last onto bonds in no ring, each tier
-    // in canonical order. A benzene ring next to a quinoid alternative keeps its
+    // Which perfect matching to take: double bonds go first into six-membered
+    // rings, then into rings by how far their size is from six, and last onto
+    // bonds in no ring, each tier in canonical order. A benzene ring next to a quinoid alternative keeps its
     // own Kekulé structure this way, and perception sees the sextet. The ring
     // size of a bond is the length of the shortest cycle through it, which
     // depends on the graph alone (a smallest set of smallest rings would not).
@@ -555,7 +556,13 @@ pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) ->
     let mut order: Vec<usize> = (0..edges.len()).collect();
     order.sort_by_key(|&edge| {
         let (a, b) = edges[edge];
-        (ring_size[edge], rank[a].min(rank[b]), rank[a].max(rank[b]))
+        let size = ring_size[edge];
+        (
+            size.abs_diff(BENZENOID_RING_SIZE),
+            size,
+            rank[a].min(rank[b]),
+            rank[a].max(rank[b]),
+        )
     });
     let priority: Vec<(usize, bool)> = order.iter().map(|&edge| (edge, true)).collect();
     let degree: Vec<usize> = (0..n).map(|atom| usize::from(matched[atom])).collect();
@@ -692,6 +699,12 @@ fn union(parent: &mut [usize], a: usize, b: usize) -> bool {
 /// Ring sizes beyond this are treated as no ring; it matches the longest cycle
 /// aromaticity perception considers (`AROMATIC_PATH_DEPTH`).
 const MAX_RING_SIZE: usize = 24;
+
+/// The ring size whose bonds are offered double bonds first. Rings are offered
+/// by how far their size is from six, so a benzene ring keeps its sextet before
+/// a fused four- or eight-membered ring, which would be antiaromatic, takes a
+/// double bond (biphenylene, dibenzocyclooctatetraene).
+const BENZENOID_RING_SIZE: usize = 6;
 
 /// Length of the shortest cycle through the edge `a`--`b`, or `usize::MAX` when
 /// there is none of at most `limit` atoms: one plus the shortest path from `a`

@@ -111,20 +111,19 @@ fn readings_of_prefix(key: &str) -> Vec<(TautomerRules, &str)> {
                 _ => false,
             });
         if valid {
-            let mut rules = TautomerRules::default();
-            rules.carbon_endpoints = prefix.starts_with('c');
-            match prefix.chars().last() {
-                Some('p') => rules.charge_reduced = true,
-                Some('i') => {
-                    rules.whole_record = false;
-                    rules.ionizable_endpoints = true;
-                }
-                Some('h') => {
-                    rules.whole_record = false;
-                    rules.ionizable_endpoints = false;
-                }
-                _ => {}
-            }
+            let last = prefix.chars().last();
+            let defaults = TautomerRules::default();
+            let rules = TautomerRules {
+                carbon_endpoints: prefix.starts_with('c'),
+                charge_reduced: last == Some('p'),
+                whole_record: !matches!(last, Some('i' | 'h')) && defaults.whole_record,
+                ionizable_endpoints: match last {
+                    Some('i') => true,
+                    Some('h') => false,
+                    _ => defaults.ionizable_endpoints,
+                },
+                ..defaults
+            };
             readings.push((rules, &key[slash + 1..]));
         }
     }
@@ -177,10 +176,10 @@ fn parse_group_field(field: &str) -> Option<Vec<usize>> {
 
 /// Every split of `body` into skeleton SMILES, group fields and totals that the
 /// field syntax allows, with no groups first.
-fn readings_of_fields(
-    body: &str,
-    reduced: bool,
-) -> Vec<(&str, Vec<Vec<usize>>, Option<WrittenTotals>)> {
+/// A reading of a key body: skeleton SMILES, group fields, totals.
+type FieldReading<'a> = (&'a str, Vec<Vec<usize>>, Option<WrittenTotals>);
+
+fn readings_of_fields(body: &str, reduced: bool) -> Vec<FieldReading<'_>> {
     let mut readings = vec![(body, Vec::new(), None)];
     let segments: Vec<&str> = body.split('/').collect();
     let Some(&last) = segments.last() else {

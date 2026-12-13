@@ -19,7 +19,7 @@ fn main() {
         if smiles.is_empty() {
             continue;
         }
-        let rules = rules.clone();
+        let rules = rules;
         let row = std::panic::catch_unwind(move || {
             let Ok(key) = tautomer_key_from_smiles(&smiles, &rules) else {
                 return format!("{smiles}\terror");

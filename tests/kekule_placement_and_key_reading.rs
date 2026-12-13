@@ -1,0 +1,155 @@
+//! Canonical SMILES independent of the Kekulé placement, and tautomer keys read
+//! back into structures.
+use oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+use oxidane::io::SmilesParseOptions;
+use oxidane::molecule::bond::BondOrder;
+use oxidane::molecule::experimental::MoleculeExperimental;
+use oxidane::molecule::pi_system::pi_demands;
+use oxidane::molecule::tautomer::{TautomerRules, tautomer_key, tautomer_key_from_smiles};
+use oxidane::molecule::tautomer_key_reader::structure_from_tautomer_key;
+use oxidane::prelude::*;
+use std::collections::BTreeSet;
+
+/// Every Kekulé structure (up to `limit`) of the conjugated atoms that need one
+/// π bond, each written in input order and canonicalized.
+fn canonical_forms_over_kekule_structures(smiles: &str, limit: usize) -> BTreeSet<String> {
+    let options = SmilesParseOptions {
+        aromaticity: None,
+        ..SmilesParseOptions::default()
+    };
+    let mut molecule = MolecularGraph::from_smiles_single_with(smiles, options).unwrap();
+    molecule.kekulize().unwrap();
+    let n = molecule.len();
+    let demand = pi_demands(&molecule);
+    let mut double_inside = vec![0u8; n];
+    let mut outside = vec![0u8; n];
+    let mut edges = Vec::new();
+    for atom in 0..n {
+        for bond in &molecule.atom_bonds()[atom] {
+            let (target, order) = (bond.target(), bond.bond_order());
+            if demand[atom] == 1
+                && demand[target] == 1
+                && matches!(order, BondOrder::Single | BondOrder::Double)
+            {
+                if order == BondOrder::Double {
+                    double_inside[atom] += 1;
+                }
+                if atom < target {
+                    edges.push((atom, target));
+                }
+            } else if matches!(order, BondOrder::Double | BondOrder::Triple) {
+                outside[atom] += 1;
+            }
+        }
+    }
+    let matched: Vec<bool> = (0..n)
+        .map(|a| demand[a] == 1 && double_inside[a] == 1 && outside[a] == 0)
+        .collect();
+    edges.retain(|&(a, b)| matched[a] && matched[b]);
+    let atoms: Vec<usize> = (0..n).filter(|&a| matched[a]).collect();
+    let mut structures = Vec::new();
+    fn walk(
+        atoms: &[usize],
+        edges: &[(usize, usize)],
+        partner: &mut Vec<Option<usize>>,
+        out: &mut Vec<Vec<Option<usize>>>,
+        limit: usize,
+    ) {
+        if out.len() >= limit {
+            return;
+        }
+        let Some(&first) = atoms.iter().find(|&&a| partner[a].is_none()) else {
+            out.push(partner.clone());
+            return;
+        };
+        for &(a, b) in edges {
+            let other = if a == first {
+                b
+            } else if b == first {
+                a
+            } else {
+                continue;
+            };
+            if partner[other].is_none() {
+                partner[first] = Some(other);
+                partner[other] = Some(first);
+                walk(atoms, edges, partner, out, limit);
+                partner[first] = None;
+                partner[other] = None;
+            }
+        }
+    }
+    walk(&atoms, &edges, &mut vec![None; n], &mut structures, limit);
+    let mut forms = BTreeSet::new();
+    for structure in structures {
+        let mut copy = molecule.clone();
+        for &(a, b) in &edges {
+            let order = if structure[a] == Some(b) {
+                BondOrder::Double
+            } else {
+                BondOrder::Single
+            };
+            for (from, to) in [(a, b), (b, a)] {
+                for bond in copy.atom_bonds_mut()[from].iter_mut() {
+                    if bond.target() == to {
+                        bond.bond_order = order;
+                    }
+                }
+            }
+        }
+        forms.insert(canonicalize_and_sort_smiles(&copy.write_smiles_as_stored(), false).unwrap());
+    }
+    forms
+}
+
+#[test]
+fn aromaticity_does_not_depend_on_the_written_kekule_structure() {
+    // Deposited PubChem structures whose canonical SMILES depended on the
+    // Kekulé placement: a [2.2]paracyclophane-diene came out with aromatic or
+    // quinoid rings depending on which structure was written.
+    for smiles in [
+        "[2H]C1=C2C=CC(=CC=C3C=CC(=C1)C=C3)C=C2",
+        "[2H]C([2H])([2H])C1=C(N=C(C(=N1)C([2H])([2H])[2H])C2=CC3=C(C=C2)C4=C(C=C(C=C4)C5=CC=CC6=C5SC7=CC=CC=C67)C8=CC=CC=C8C9=CC=CC=C93)C1=CC2=C(C=C1)C1=C(C3=CC=CC=C3C3=CC=CC=C32)N=CC=C1",
+        "c1ccc2ccccc2c1",
+        "C1=CC=C2C(=C1)C=C1C=CC=CC1=C2",
+        "c1cc2cc3ccc(cc4ccc(cc5ccc(cc1n2)[nH]5)n4)[nH]3",
+    ] {
+        let forms = canonical_forms_over_kekule_structures(smiles, 64);
+        assert_eq!(forms.len(), 1, "{smiles}: {forms:?}");
+    }
+}
+
+#[test]
+fn a_non_aromatic_conjugated_ring_keeps_its_written_placement() {
+    // An azete is not aromatic, and its two Kekulé structures are different
+    // graphs under SMILES semantics.
+    let forms = canonical_forms_over_kekule_structures("CC1=CC=N1", 8);
+    assert_eq!(forms.len(), 2, "{forms:?}");
+}
+
+#[test]
+fn tautomer_keys_read_back_into_structures_with_the_same_key() {
+    let rules = TautomerRules::new();
+    for smiles in [
+        "O=c1cccc[nH]1",
+        "CC(=O)N",
+        "CN.Cl",
+        "CS(=O)(=O)Nc1ccccc1",
+        "OP(=O)(O)OCC1OC(n2cnc3c(N)ncnc32)C(O)C1O",
+        "OC(=O)CC(O)C(=O)[O-]",
+        "N#CN",
+        "C[S+]([O-])c1ccccc1",
+        "CSCCC(C(=O)NC(CCCCN)C(=O)O)NC(=O)C(CCC(=O)O)NC(=O)C(CS)N",
+        "CC(=O)[O-].CC(=O)[O-].[Cu+2]",
+        "c1ccccc1",
+    ] {
+        let key = tautomer_key_from_smiles(smiles, &rules).unwrap();
+        let read = structure_from_tautomer_key(&key).unwrap_or_else(|_| panic!("{smiles}: {key}"));
+        assert_eq!(tautomer_key(&read, &rules), key, "{smiles}");
+    }
+}
+
+#[test]
+fn a_string_that_is_no_key_is_rejected() {
+    assert!(structure_from_tautomer_key("not a key").is_err());
+}

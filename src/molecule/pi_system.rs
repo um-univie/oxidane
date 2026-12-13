@@ -426,6 +426,16 @@ pub struct WrittenOrder {
 /// A forest has at most one perfect matching, so a system without a cycle is
 /// left as written and costs no canonical labeling.
 ///
+/// Which perfect matching is taken is a choice made for uniqueness, not for
+/// chemistry. This is a heuristic with a known failure mode: where the matching
+/// puts a ring's double bonds outside it (a quinoid structure) although a
+/// structure with the ring's own Kekulé form exists, the ring is not perceived
+/// as aromatic, and the written placement is kept. The answer is then still the
+/// same for every writing, but it is the chemically worse reading. Offering the
+/// ring bonds first, in canonical order, with
+/// [`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]
+/// would remove it.
+///
 /// Complexity: one canonical labeling of the molecule (exponential in the worst
 /// case, near-linear for molecular graphs, see canonaut) and one maximum
 /// matching, `O(V E)` with the blossom algorithm of Edmonds (1965).

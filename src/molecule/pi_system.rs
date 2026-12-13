@@ -770,3 +770,178 @@ fn canonical_ranks<C: Ord + Clone>(colors: &[C], neighbours: &[Vec<usize>]) -> V
     }
     rank
 }
+
+/// Which bonds of a molecule's conjugated atoms change between its Kekulé
+/// structures.
+///
+/// The atoms considered are those that need exactly one π bond ([`pi_demand`])
+/// and take it from a single or double bond to another such atom; a double bond
+/// with a stated geometry, and its two atoms, are left out, because the
+/// geometry fixes it. The written double bonds among these atoms are one perfect
+/// matching. Every bond between them then falls into one of three classes:
+/// double in every Kekulé structure, double in none, or double in some. The
+/// third are the *alternating* bonds, and their connected components are the
+/// resonance components.
+///
+/// The classification depends on the set of all Kekulé structures only, not on
+/// which one was written and not on the atom order, so it involves no choice.
+///
+/// A bond `uv` that the written matching `M` leaves single is double in some
+/// Kekulé structure if and only if the atoms other than `u` and `v` still have
+/// a perfect matching, which is decided by one augmenting-path search from `M`
+/// with `u` and `v` removed. A bond of `M` is double in every structure if and
+/// only if no bond allowed in this sense touches either of its atoms, since any
+/// other structure differs from `M` on alternating cycles through such bonds
+/// (Lovász and Plummer, *Matching Theory*, 1986, ch. 3).
+///
+/// Complexity: one blossom augmentation per single bond between the atoms,
+/// `O(E (V + E))` in all; a set of bonds without a cycle has a unique perfect
+/// matching and is classified without any search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KekuleClasses {
+    /// Whether each atom is one of the matched conjugated atoms.
+    pub matched: Vec<bool>,
+    /// The alternating bonds, each `(low, high)`, ascending.
+    pub alternating: Vec<(usize, usize)>,
+    /// The resonance component of each atom, numbered by its lowest atom, or
+    /// `usize::MAX` for an atom with no alternating bond.
+    pub component: Vec<usize>,
+}
+
+impl KekuleClasses {
+    /// Whether the bond `a`--`b` is alternating.
+    pub fn is_alternating(&self, a: usize, b: usize) -> bool {
+        self.alternating
+            .binary_search(&(a.min(b), a.max(b)))
+            .is_ok()
+    }
+}
+
+/// [`KekuleClasses`] of a molecule given in Kekulé form.
+pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
+    let n = molecule.atomic_numbers().len();
+    let demand = pi_demands(molecule);
+    let states_geometry = |atom: usize| {
+        molecule.chiral_classes().is_some_and(|classes| {
+            matches!(
+                classes.get(atom),
+                Some(ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise)
+            )
+        })
+    };
+    let mut fixed = vec![false; n];
+    for atom in 0..n {
+        if !states_geometry(atom) {
+            continue;
+        }
+        fixed[atom] = true;
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            if bond.bond_order() == BondOrder::Double {
+                fixed[bond.target()] = true;
+            }
+        }
+    }
+    let mut double_inside = vec![0u8; n];
+    let mut committed_outside = vec![0u8; n];
+    let mut considered: Vec<(usize, usize)> = Vec::new();
+    for atom in 0..n {
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            let target = bond.target();
+            let order = bond.bond_order();
+            if demand[atom] == 1
+                && demand.get(target) == Some(&1)
+                && matches!(order, BondOrder::Single | BondOrder::Double)
+            {
+                if order == BondOrder::Double {
+                    double_inside[atom] += 1;
+                }
+                if atom < target {
+                    considered.push((atom, target));
+                }
+            } else {
+                committed_outside[atom] += match order {
+                    BondOrder::Double => 1,
+                    BondOrder::Triple => 2,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    let matched: Vec<bool> = (0..n)
+        .map(|atom| {
+            demand[atom] == 1
+                && double_inside[atom] == 1
+                && committed_outside[atom] == 0
+                && !fixed[atom]
+        })
+        .collect();
+    let mut edges: Vec<(usize, usize)> = considered
+        .into_iter()
+        .filter(|&(a, b)| matched[a] && matched[b])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut classes = KekuleClasses {
+        matched,
+        alternating: Vec::new(),
+        component: vec![usize::MAX; n],
+    };
+    if !has_cycle(n, &edges) {
+        return classes;
+    }
+
+    let mut mate: Vec<Option<usize>> = vec![None; n];
+    for &(a, b) in &edges {
+        if bond_order_between(molecule, a, b) == Some(BondOrder::Double) {
+            mate[a] = Some(b);
+            mate[b] = Some(a);
+        }
+    }
+    let mut allowed_single = vec![false; edges.len()];
+    let mut touches_allowed = vec![false; n];
+    for (index, &(u, v)) in edges.iter().enumerate() {
+        if mate[u] == Some(v) {
+            continue;
+        }
+        let (Some(u_mate), Some(v_mate)) = (mate[u], mate[v]) else {
+            continue;
+        };
+        // The written matching without u and v, on the graph without them:
+        // their mates are left exposed, and the rest is perfect.
+        let reduced: Vec<(usize, usize)> = edges
+            .iter()
+            .copied()
+            .filter(|&(a, b)| a != u && a != v && b != u && b != v)
+            .collect();
+        let mut seed = mate.clone();
+        for atom in [u, v, u_mate, v_mate] {
+            seed[atom] = None;
+        }
+        let result = crate::molecule::matching::maximum_matching_from(n, &reduced, &seed);
+        if result[u_mate].is_some() && result[v_mate].is_some() {
+            allowed_single[index] = true;
+            touches_allowed[u] = true;
+            touches_allowed[v] = true;
+        }
+    }
+    for (index, &(a, b)) in edges.iter().enumerate() {
+        let alternating = if mate[a] == Some(b) {
+            touches_allowed[a] || touches_allowed[b]
+        } else {
+            allowed_single[index]
+        };
+        if alternating {
+            classes.alternating.push((a, b));
+        }
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    for &(a, b) in &classes.alternating {
+        union(&mut parent, a, b);
+    }
+    for &(a, b) in &classes.alternating {
+        for atom in [a, b] {
+            classes.component[atom] = find(&mut parent, atom);
+        }
+    }
+    classes
+}

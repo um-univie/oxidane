@@ -297,10 +297,12 @@ impl std::error::Error for KekulizationError {}
 ///
 /// At 14 the porphyrins go: a depth shorter than the macrocycle loses the
 /// pyrroles with it. At 24 what still moves is two vat dyes whose conjugated
-/// circuit is longer than any ring anyone would draw. The 200,000 records
-/// spend at most 37,058 steps of the long-path budget, against its
-/// 2,000,000,000 -- so with a constant depth the budget is never reached,
-/// and perception does not depend on the atom numbering.
+/// circuit is longer than any ring anyone would draw.
+///
+/// The search has no other limit: no step budget, no time limit. Its worst case
+/// is therefore set by the graph alone, and it is small in practice: the
+/// 270-atom fused-thiophene macrocycle CID 122232324 and C60 each take under
+/// 0.01 s.
 const AROMATIC_PATH_DEPTH: usize = 24;
 
 pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
@@ -1793,12 +1795,9 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
     /// sum to 4n + 2 and that carries at least one π bond.
     ///
     /// The answer is a property of the graph, not of the order its atoms are
-    /// stored in. The search this replaces started only from "seed" atoms --
-    /// the targets of back edges in a depth-first walk -- and then from atoms
-    /// next to rings already found, under a global step budget, so a cycle
-    /// through none of the seeds could be missed in one numbering and found in
-    /// another: a conjugated cage whose 4n + 2 envelope of a four- and a
-    /// nine-membered ring came out aromatic for 193 of 200 renumberings.
+    /// stored in: every ring bond is asked, with no seed atoms and no budget.
+    /// An atom whose electron count differs between Kekulé structures takes
+    /// part with each of its counts (`alternatives`).
     ///
     /// Each ring bond not yet marked is asked directly whether such a cycle
     /// runs through it, with the limit raised in steps so that the common

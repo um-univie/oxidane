@@ -1852,7 +1852,12 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 let mut list: Vec<(usize, bool)> = std::iter::once(aromaticity_flags[a])
                     .chain(alternatives.get(a).into_iter().flatten().copied())
                     .filter(|&flag| flag != AromaticityFlag::NotAromatic)
-                    .map(|flag| (flag as usize, flag == AromaticityFlag::PotentiallyAromaticOneElectron))
+                    .map(|flag| {
+                        (
+                            flag as usize,
+                            flag == AromaticityFlag::PotentiallyAromaticOneElectron,
+                        )
+                    })
                     .collect();
                 list.sort_unstable();
                 list.dedup();
@@ -2162,7 +2167,12 @@ impl CycleSearch<'_> {
 }
 
 /// Sets the order of the bond `a`--`b` from both ends.
-fn set_bond_order_both<M: MoleculeCore + ?Sized>(molecule: &mut M, a: usize, b: usize, order: BondOrder) {
+fn set_bond_order_both<M: MoleculeCore + ?Sized>(
+    molecule: &mut M,
+    a: usize,
+    b: usize,
+    order: BondOrder,
+) {
     for (from, to) in [(a, b), (b, a)] {
         if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
             for bond in bonds.iter_mut() {

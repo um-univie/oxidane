@@ -428,10 +428,23 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
-        match self.clear_tags_that_are_not_stereogenic(&mut molecule) {
+        let delocalized = mark_delocalized_resonance(&mut molecule);
+        let mut canonical = match self.clear_tags_that_are_not_stereogenic(&mut molecule) {
             Some(canonical) => canonical,
             None => self.canonize_settled(molecule),
+        };
+        if delocalized {
+            // The one choice left is which Kekulé structure to write for the
+            // bonds marked delocalized outside the aromatic rings. Perceiving
+            // again on the canonical molecule makes it: perception first
+            // localizes every aromatic bond by a maximum matching in atom
+            // order, which is now canonical order, and then marks the aromatic
+            // rings, leaving the other bonds in that structure.
+            let _ =
+                self.aromatizer
+                    .aromatize(&mut canonical, default_aromaticity_model(), None, false);
         }
+        canonical
     }
 
     /// Takes off every stereo tag that does not make a stereoisomer.
@@ -620,78 +633,7 @@ impl Canonizer {
     /// The canonical form of a perceived molecule whose stereo tags are all
     /// stereogenic.
     fn canonize_settled<T: Molecule + Clone + ToSMILES>(&mut self, molecule: T) -> T {
-        // Perception reads the atoms in the order they arrive in, and the
-        // canonical order is not that order: a graphene flake's carbonyl ring
-        // comes out Kekule from the molecule as written and aromatic from the
-        // same molecule renumbered, so the canonical form of the canonical form
-        // was not the canonical form. Perceiving again on the order this pass
-        // settled on, and canonizing again where that changed anything, is a
-        // fixed point of both -- and it costs one perception on a molecule
-        // whose perception was already stable, which is nearly all of them.
-        let answer = self.canonize_in_the_order_given(molecule);
-        if !perception_had_a_choice_to_make(&answer) {
-            return answer;
-        }
-        let mut again = answer.clone();
-        let _ = self
-            .aromatizer
-            .aromatize(&mut again, default_aromaticity_model(), None, false);
-        // Atom sets miss a changed ring bond between already-aromatic atoms.
-        // Compare aromatic membership per edge in this unchanged numbering.
-        if again
-            .atom_bonds()
-            .iter()
-            .zip(answer.atom_bonds())
-            .all(|(left, right)| {
-                left.iter().zip(right).all(|(a, b)| {
-                    (a.bond_order() == BondOrder::Aromatic)
-                        == (b.bond_order() == BondOrder::Aromatic)
-                })
-            })
-        {
-            return answer;
-        }
-        // Perception disagrees with itself about this molecule, so the answer
-        // would depend on the order the atoms arrived in. Settle it on an order
-        // that perception cannot have influenced: the canonical order of the
-        // molecule with its bond orders taken away, which every way of writing
-        // it shares.
-        let order = self.order_of_the_sigma_skeleton(&again);
-        let mut settled = again;
-        reorder_molecule(&mut settled, &order);
-        let _ = self
-            .aromatizer
-            .aromatize(&mut settled, default_aromaticity_model(), None, false);
-        self.canonize_in_the_order_given(settled)
-    }
-
-    /// The canonical order of the molecule with every bond order the same.
-    ///
-    /// Aromatic perception reads the atoms in the order they are stored in, and
-    /// a molecule written aromatic and the same molecule written Kekule are
-    /// stored differently -- so a fused polycyclic where perception has a
-    /// choice to make can make it two ways, and the canonical form of the
-    /// canonical form is not the canonical form. Ordering by the sigma skeleton
-    /// breaks the circle: bond orders are what the two writings disagree about,
-    /// so an order that ignores them is one they agree on.
-    fn order_of_the_sigma_skeleton<T: Molecule + Clone + ToSMILES>(
-        &mut self,
-        molecule: &T,
-    ) -> Vec<usize> {
-        let count = molecule.atomic_numbers().len();
-        let mut skeleton = molecule.clone();
-        for bonds in skeleton.atom_bonds_mut() {
-            for bond in bonds.iter_mut() {
-                bond.bond_order = BondOrder::Single;
-            }
-        }
-        *skeleton.atom_classes_mut() = Some((0..count).collect());
-        let ordered = self.canonize_in_the_order_given(skeleton);
-        ordered
-            .atom_classes()
-            .clone()
-            .filter(|origins| origins.len() == count)
-            .unwrap_or_else(|| (0..count).collect())
+        self.canonize_in_the_order_given(molecule)
     }
 
     /// One canonization pass: the labelling, then the stereo colouring that
@@ -3069,4 +3011,61 @@ mod tests {
             KNOWN_ACCEPTABLE_FAILURES
         );
     }
+}
+
+/// Marks every bond of a resonance component that holds an aromatic atom as
+/// aromatic, for the canonical labeling, and says whether any bond outside the
+/// aromatic rings was marked.
+///
+/// Such a component's Kekulé structures are one molecule written different
+/// ways, and the bonds of it that lie outside the aromatic rings (the bridges
+/// of a [2.2]paracyclophane-diene, the exocyclic bonds of a quinoid writing)
+/// change between them. Giving all of them one colour makes the labeled graph
+/// the same for every structure; the structure to write is chosen after the
+/// labeling (`Canonizer::canonize_perceived`). The components come from
+/// [`crate::molecule::pi_system::kekule_classes`], which depends on the set of
+/// Kekulé structures only.
+fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
+    let n = molecule.atomic_numbers().len();
+    let aromatic: Vec<bool> = (0..n)
+        .map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+        })
+        .collect();
+    if !aromatic.iter().any(|&a| a) {
+        return false;
+    }
+    let mut kekule = molecule.clone();
+    if kekule.kekulize().is_err() {
+        return false;
+    }
+    let classes = crate::molecule::pi_system::kekule_classes(&kekule);
+    let mut holds_aromatic = rustc_hash::FxHashSet::default();
+    for atom in 0..n {
+        let component = classes.component[atom];
+        if component != usize::MAX && aromatic[atom] {
+            holds_aromatic.insert(component);
+        }
+    }
+    let mut marked = false;
+    for &(a, b) in &classes.alternating {
+        if !holds_aromatic.contains(&classes.component[a]) {
+            continue;
+        }
+        for (from, to) in [(a, b), (b, a)] {
+            if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
+                for bond in bonds.iter_mut() {
+                    if bond.target() == to && bond.bond_order() != BondOrder::Aromatic {
+                        bond.bond_order = BondOrder::Aromatic;
+                        marked = true;
+                    }
+                }
+            }
+        }
+    }
+    marked
 }

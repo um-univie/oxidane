@@ -137,7 +137,11 @@ fn measure(smiles: &str, aromatizer: &mut Aromatizer) -> Option<String> {
     Some(format!(
         "{}\t{}\t{}\t{}\t{}\t{}",
         structures.len(),
-        if structures.len() >= MAX_STRUCTURES { "capped" } else { "complete" },
+        if structures.len() >= MAX_STRUCTURES {
+            "capped"
+        } else {
+            "complete"
+        },
         deposited_set.len(),
         union.len(),
         intersection.len(),

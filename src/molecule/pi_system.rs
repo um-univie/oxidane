@@ -35,6 +35,7 @@
 use crate::molecule::base::{MoleculeCore, effective_valency};
 use crate::molecule::bond::BondOrder;
 use crate::molecule::bond::BondSet;
+use crate::molecule::chirality::ChiralClass;
 
 /// How many π bonds an atom must form.
 ///
@@ -474,8 +475,36 @@ pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) ->
     // Matched atoms: one double bond among the considered ones and nothing
     // committed elsewhere. An atom left without its π bond (a radical) or with
     // it outside keeps every bond as written.
+    // A double bond with a stated geometry is a stereo fact, not a choice of
+    // notation, so it stays where it was written: both of its atoms are left out
+    // of the matching.
+    let states_geometry = |atom: usize| {
+        molecule.chiral_classes().is_some_and(|classes| {
+            matches!(
+                classes.get(atom),
+                Some(ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise)
+            )
+        })
+    };
+    let mut fixed = vec![false; n];
+    for atom in 0..n {
+        if !states_geometry(atom) {
+            continue;
+        }
+        fixed[atom] = true;
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            if bond.bond_order() == BondOrder::Double {
+                fixed[bond.target()] = true;
+            }
+        }
+    }
     let matched: Vec<bool> = (0..n)
-        .map(|atom| demand[atom] == 1 && double_inside[atom] == 1 && committed_outside[atom] == 0)
+        .map(|atom| {
+            demand[atom] == 1
+                && double_inside[atom] == 1
+                && committed_outside[atom] == 0
+                && !fixed[atom]
+        })
         .collect();
     let edges: Vec<(usize, usize)> = considered
         .into_iter()
@@ -495,7 +524,7 @@ pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) ->
                     .and_then(|isotopes| isotopes.get(atom).copied())
                     .unwrap_or(0),
                 matched[atom],
-                committed_outside[atom],
+                committed_outside[atom] + u8::from(fixed[atom]),
             )
         })
         .collect();

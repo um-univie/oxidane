@@ -30,9 +30,6 @@ use chemistry_consts::ElementProperties;
 /// a key before the reader gives up.
 const MAX_PLACEMENTS: usize = 200_000;
 
-/// The most hydrogens the search puts on one endpoint.
-const MAX_HYDROGENS_PER_ENDPOINT: u32 = 3;
-
 /// Why a tautomer key could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyReadError {
@@ -348,9 +345,7 @@ fn place_totals(
             for charged in 0..=most_charged {
                 let mut placement = Placement {
                     strict,
-                    hydrogens: vec![0; endpoints.len()],
                     charges: vec![0; endpoints.len()],
-                    radicals: vec![0; endpoints.len()],
                 };
                 let mut found = None;
                 place_charges(
@@ -380,11 +375,9 @@ fn place_totals(
 }
 
 struct Placement {
-    /// Only each atom's lowest normal valence is allowed.
+    /// Only the lowest normal valence the skeleton's bonds fit is allowed.
     strict: bool,
-    hydrogens: Vec<u32>,
     charges: Vec<i8>,
-    radicals: Vec<u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -411,9 +404,8 @@ fn place_charges(
     }
     if index == endpoints.len() {
         if left == 0 && charged == 0 {
-            place_hydrogens(
-                base, rules, key, endpoints, hydrogens, radicals, 0, placement, tried, found,
-            );
+            *tried += 1;
+            *found = solve(base, rules, key, endpoints, placement, hydrogens, radicals);
         }
         return;
     }
@@ -454,133 +446,92 @@ fn place_charges(
     placement.charges[index] = 0;
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place_hydrogens(
-    base: &MolecularGraph,
-    rules: &TautomerRules,
-    key: &str,
-    endpoints: &[usize],
-    left: u32,
-    radicals: u32,
-    index: usize,
-    placement: &mut Placement,
-    tried: &mut usize,
-    found: &mut Option<MolecularGraph>,
-) {
-    if found.is_some() || *tried >= MAX_PLACEMENTS {
-        return;
+/// Most hydrogens put on one endpoint.
+const MAX_HYDROGENS_PER_ENDPOINT: usize = 3;
+
+/// Most valence choices tried per atom, and most combinations per placement.
+const MAX_VALENCE_CHOICES: usize = 3;
+const MAX_VALENCE_COMBINATIONS: usize = 81;
+
+/// Every normal valence of the element, shifted by the charge, that is at least
+/// `used`, ascending. With `strict`, only the lowest one the skeleton's own
+/// bonds (`skeleton_used`) fit.
+fn valences_at_least(
+    atomic_number: u8,
+    charge: i8,
+    skeleton_used: i64,
+    used: i64,
+    strict: bool,
+) -> Vec<i64> {
+    let shift = charge_valency_shift(atomic_number, charge) as i64;
+    let mut all: Vec<i64> = atomic_number
+        .valencies()
+        .map(|valences| valences.map(|valence| valence as i64 + shift).collect())
+        .unwrap_or_default();
+    all.sort_unstable();
+    all.dedup();
+    if strict {
+        return all
+            .iter()
+            .copied()
+            .find(|&valence| valence >= skeleton_used)
+            .filter(|&valence| valence >= used)
+            .into_iter()
+            .collect();
     }
-    if index == endpoints.len() {
-        if left == 0 {
-            place_radicals(
-                base, rules, key, endpoints, radicals, 0, placement, tried, found,
-            );
-        }
-        return;
-    }
-    for count in (0..=left.min(MAX_HYDROGENS_PER_ENDPOINT)).rev() {
-        placement.hydrogens[index] = count;
-        place_hydrogens(
-            base,
-            rules,
-            key,
-            endpoints,
-            left - count,
-            radicals,
-            index + 1,
-            placement,
-            tried,
-            found,
-        );
-    }
-    placement.hydrogens[index] = 0;
+    all.retain(|&valence| valence >= used);
+    all
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place_radicals(
-    base: &MolecularGraph,
-    rules: &TautomerRules,
-    key: &str,
-    endpoints: &[usize],
-    left: u32,
-    index: usize,
-    placement: &mut Placement,
-    tried: &mut usize,
-    found: &mut Option<MolecularGraph>,
-) {
-    if found.is_some() || *tried >= MAX_PLACEMENTS {
-        return;
-    }
-    if index == endpoints.len() {
-        if left == 0 {
-            *tried += 1;
-            *found = try_placement(base, rules, key, endpoints, placement, placement.strict);
-        }
-        return;
-    }
-    for value in (0..=left.min(1)).rev() {
-        placement.radicals[index] = value;
-        place_radicals(
-            base,
-            rules,
-            key,
-            endpoints,
-            left - value,
-            index + 1,
-            placement,
-            tried,
-            found,
-        );
-    }
-    placement.radicals[index] = 0;
-}
-
-/// Builds the structure for one placement, if its valences can be satisfied,
-/// and returns its normalized form when that has the key asked for.
-fn try_placement(
+/// Places the hydrogens, unpaired electrons and π bonds for one charge
+/// placement as a single f-factor problem, and returns the normalized structure
+/// when its key is `key`.
+///
+/// Every atom needs as many bond units as its valence exceeds the units its
+/// skeleton bonds use. A unit can come from a π bond to a neighbour that also
+/// needs one, or, at an endpoint, from a hydrogen drawn from a pool that holds
+/// the component's mobile hydrogens or from an unpaired electron drawn from a
+/// second pool. Taking a unit is choosing an edge, and an edge that may be taken
+/// more than once (a second π unit, a second hydrogen) is a gadget of two
+/// auxiliary vertices of degree one, Tutte's reduction of f-factors with
+/// multiplicities to simple ones. The problem is solved exactly by
+/// [`degree_constrained_subgraph`]; valences beyond the lowest are tried only
+/// where the lowest fails, with the smallest total expansion first.
+fn solve(
     base: &MolecularGraph,
     rules: &TautomerRules,
     key: &str,
     endpoints: &[usize],
     placement: &Placement,
-    strict: bool,
+    hydrogens: u32,
+    radicals: u32,
 ) -> Option<MolecularGraph> {
     let mut molecule = base.clone();
     for (slot, &atom) in endpoints.iter().enumerate() {
         molecule.charges_mut()[atom] += placement.charges[slot];
-        for _ in 0..placement.hydrogens[slot] {
-            let hydrogen = molecule.atomic_numbers().len();
-            molecule.add_atom(Atom::new(1));
-            molecule.add_bond(atom, hydrogen, BondOrder::Single);
-        }
     }
     let count = molecule.atomic_numbers().len();
-    let mut radical = vec![0i64; count];
-    for (slot, &atom) in endpoints.iter().enumerate() {
-        radical[atom] = placement.radicals[slot] as i64;
+    let mut is_endpoint = vec![false; count];
+    for &atom in endpoints {
+        is_endpoint[atom] = true;
     }
-    // The valences each atom could be using: its element's normal valences,
-    // shifted by the charge, that its bonds have not outgrown. Combinations are
-    // tried with the smallest total first, so an atom is expanded beyond its
-    // lowest valence only where the structure needs it, as the sulfur of a
-    // sulfonamide does.
+    let used: Vec<i64> = (0..count).map(|atom| used_units(&molecule, atom)).collect();
     let mut options: Vec<Vec<i64>> = Vec::with_capacity(count);
-    let mut used = vec![0i64; count];
     for atom in 0..count {
-        used[atom] = used_units(&molecule, atom) + radical[atom];
-        let skeleton_used = if atom < base.atomic_numbers().len() {
-            used_units(base, atom)
-        } else {
-            1
-        };
         let list = valences_at_least(
             molecule.atomic_numbers()[atom],
             molecule.charges()[atom],
-            skeleton_used,
             used[atom],
-            strict,
+            used[atom],
+            placement.strict,
         );
         if list.is_empty() {
+            // An element without a valence model, such as a transition metal,
+            // keeps the bonds it was written with and takes no units.
+            if molecule.atomic_numbers()[atom].valencies().is_none() && !is_endpoint[atom] {
+                options.push(vec![used[atom]]);
+                continue;
+            }
             return None;
         }
         options.push(list);
@@ -603,9 +554,8 @@ fn try_placement(
         }
     }
     combinations.sort_by_key(|combination| combination.iter().sum::<usize>());
-    for combination in combinations {
+    'combination: for combination in combinations {
         let mut need = vec![0usize; count];
-        let mut valid = true;
         for atom in 0..count {
             need[atom] = (options[atom][0] - used[atom]) as usize;
         }
@@ -613,100 +563,143 @@ fn try_placement(
             let choice = combination.get(slot).copied().unwrap_or(0);
             match options[atom].get(choice) {
                 Some(&valence) => need[atom] = (valence - used[atom]) as usize,
-                None => valid = false,
+                None => continue 'combination,
             }
         }
-        if !valid {
-            continue;
-        }
-        if let Some(found) = solve_bonds(&molecule, &need, &radical, rules, key) {
+        if let Some(found) = solve_units(
+            &molecule,
+            &need,
+            &is_endpoint,
+            hydrogens,
+            radicals,
+            rules,
+            key,
+        ) {
             return Some(found);
         }
     }
     None
 }
 
-/// Most valence choices tried per atom, and most combinations per placement.
-const MAX_VALENCE_CHOICES: usize = 3;
-const MAX_VALENCE_COMBINATIONS: usize = 81;
-
-/// Every normal valence of the element, shifted by the charge, that is at least
-/// `used`, ascending.
-fn valences_at_least(
-    atomic_number: u8,
-    charge: i8,
-    skeleton_used: i64,
-    used: i64,
-    strict: bool,
-) -> Vec<i64> {
-    let shift = charge_valency_shift(atomic_number, charge) as i64;
-    let mut all: Vec<i64> = atomic_number
-        .valencies()
-        .map(|valences| valences.map(|valence| valence as i64 + shift).collect())
-        .unwrap_or_default();
-    all.sort_unstable();
-    all.dedup();
-    if strict {
-        // The lowest valence the skeleton's own bonds fit; the hydrogens and
-        // electrons a placement adds must fit within it.
-        return all
-            .iter()
-            .copied()
-            .find(|&valence| valence >= skeleton_used)
-            .filter(|&valence| valence >= used)
-            .into_iter()
-            .collect();
-    }
-    all.retain(|&valence| valence >= used);
-    all
+/// An edge of the f-factor problem and what taking it means.
+#[derive(Clone, Copy)]
+enum Unit {
+    Bond(usize, usize),
+    Hydrogen(usize),
+    Radical(usize),
+    Internal,
 }
 
-/// Assigns the π units `need` asks for over the single bonds between atoms that
-/// need them, and returns the normalized structure when its key is `key`.
-fn solve_bonds(
+fn solve_units(
     base: &MolecularGraph,
     need: &[usize],
-    radical: &[i64],
+    is_endpoint: &[bool],
+    hydrogens: u32,
+    radicals: u32,
     rules: &TautomerRules,
     key: &str,
 ) -> Option<MolecularGraph> {
-    let mut molecule = base.clone();
     let count = need.len();
-    // Single bonds between atoms that both need π units can take them: one
-    // unit directly, a second through a gadget of two auxiliary vertices that
-    // each take exactly one edge (Tutte's reduction of f-factors with
-    // multiplicities to simple ones).
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut bonds: Vec<(usize, usize)> = Vec::new();
+    let hydrogen_pool = count;
+    let radical_pool = count + 1;
     let mut degree = need.to_vec();
+    degree.push(hydrogens as usize);
+    degree.push(radicals as usize);
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut meaning: Vec<Unit> = Vec::new();
+    let add_repeatable = |edges: &mut Vec<(usize, usize)>,
+                          meaning: &mut Vec<Unit>,
+                          degree: &mut Vec<usize>,
+                          a: usize,
+                          b: usize,
+                          unit: Unit,
+                          copies: usize| {
+        for copy in 0..copies {
+            if copy == 0 {
+                edges.push((a, b));
+                meaning.push(unit);
+            } else {
+                let (x, y) = (degree.len(), degree.len() + 1);
+                degree.push(1);
+                degree.push(1);
+                edges.push((a, x));
+                meaning.push(unit);
+                edges.push((x, y));
+                meaning.push(Unit::Internal);
+                edges.push((y, b));
+                meaning.push(Unit::Internal);
+            }
+        }
+    };
     for atom in 0..count {
         if need[atom] == 0 {
             continue;
         }
-        for bond in &molecule.atom_bonds()[atom] {
+        for bond in &base.atom_bonds()[atom] {
             let other = bond.target();
             if atom < other && need[other] > 0 && bond.bond_order() == BondOrder::Single {
-                bonds.push((atom, other));
+                let copies = need[atom].min(need[other]).min(2);
+                add_repeatable(
+                    &mut edges,
+                    &mut meaning,
+                    &mut degree,
+                    atom,
+                    other,
+                    Unit::Bond(atom, other),
+                    copies,
+                );
+            }
+        }
+        if is_endpoint[atom] {
+            if hydrogens > 0 {
+                let copies = need[atom]
+                    .min(MAX_HYDROGENS_PER_ENDPOINT)
+                    .min(hydrogens as usize);
+                add_repeatable(
+                    &mut edges,
+                    &mut meaning,
+                    &mut degree,
+                    atom,
+                    hydrogen_pool,
+                    Unit::Hydrogen(atom),
+                    copies,
+                );
+            }
+            if radicals > 0 {
+                add_repeatable(
+                    &mut edges,
+                    &mut meaning,
+                    &mut degree,
+                    atom,
+                    radical_pool,
+                    Unit::Radical(atom),
+                    1,
+                );
             }
         }
     }
-    for &(a, b) in &bonds {
-        edges.push((a, b));
-        let (x, y) = (degree.len(), degree.len() + 1);
-        degree.push(1);
-        degree.push(1);
-        edges.push((a, x));
-        edges.push((x, y));
-        edges.push((y, b));
-    }
     let taken = degree_constrained_subgraph(degree.len(), &edges, &degree)?;
-    for (index, &(a, b)) in bonds.iter().enumerate() {
-        let base_edge = index * 4;
-        let units = taken[base_edge] as u8 + taken[base_edge + 1] as u8;
-        let order = match units {
-            0 => continue,
-            1 => BondOrder::Double,
-            _ => BondOrder::Triple,
+    let mut molecule = base.clone();
+    let mut bond_units: rustc_hash::FxHashMap<(usize, usize), u8> =
+        rustc_hash::FxHashMap::default();
+    let mut radical = vec![0u8; count];
+    let mut added_hydrogens = vec![0usize; count];
+    for (index, unit) in meaning.iter().enumerate() {
+        if !taken[index] {
+            continue;
+        }
+        match *unit {
+            Unit::Bond(a, b) => *bond_units.entry((a, b)).or_insert(0) += 1,
+            Unit::Hydrogen(atom) => added_hydrogens[atom] += 1,
+            Unit::Radical(atom) => radical[atom] += 1,
+            Unit::Internal => {}
+        }
+    }
+    for (&(a, b), &units) in &bond_units {
+        let order = if units >= 2 {
+            BondOrder::Triple
+        } else {
+            BondOrder::Double
         };
         for (from, to) in [(a, b), (b, a)] {
             for bond in molecule.atom_bonds_mut()[from].iter_mut() {
@@ -716,9 +709,14 @@ fn solve_bonds(
             }
         }
     }
-    for (atom, &unpaired) in radical.iter().enumerate() {
-        if unpaired > 0 {
-            molecule.radical_states_mut()[atom] = unpaired as u8;
+    for atom in 0..count {
+        for _ in 0..added_hydrogens[atom] {
+            let hydrogen = molecule.atomic_numbers().len();
+            molecule.add_atom(Atom::new(1));
+            molecule.add_bond(atom, hydrogen, BondOrder::Single);
+        }
+        if radical[atom] > 0 {
+            molecule.radical_states_mut()[atom] = radical[atom];
         }
     }
     let written = molecule.to_smiles();

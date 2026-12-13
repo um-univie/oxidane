@@ -538,6 +538,38 @@ fn solve(
         }
         options.push(list);
     }
+    // All valence choices in one problem: an atom that may take any of the
+    // valences v, v + 2, ... (its normal valences step by two) needs the units
+    // of the highest, and each step down is a pair of auxiliary vertices that
+    // absorbs two of them. The lexicographic solve takes the absorbing pairs
+    // first, so every atom gets its lowest valence that the rest allows, in
+    // one solve however many atoms have a choice.
+    let mut need = vec![0usize; count];
+    let mut slack = vec![0usize; count];
+    let mut stepped = true;
+    for atom in 0..count {
+        let list = &options[atom][..options[atom].len().min(MAX_VALENCE_CHOICES)];
+        if list.windows(2).any(|pair| pair[1] - pair[0] != 2) {
+            stepped = false;
+        }
+        need[atom] = (list[list.len() - 1] - used[atom]) as usize;
+        slack[atom] = list.len() - 1;
+    }
+    if stepped
+        && let Some(found) = solve_units(
+            &molecule,
+            &need,
+            &slack,
+            &is_endpoint,
+            hydrogens,
+            radicals,
+            rules,
+            key,
+        )
+    {
+        return Some(found);
+    }
+    let no_slack = vec![0usize; count];
     let flexible: Vec<usize> = (0..count).filter(|&atom| options[atom].len() > 1).collect();
     let mut combinations: Vec<Vec<usize>> = vec![Vec::new()];
     for _ in &flexible {
@@ -571,6 +603,7 @@ fn solve(
         if let Some(found) = solve_units(
             &molecule,
             &need,
+            &no_slack,
             &is_endpoint,
             hydrogens,
             radicals,
@@ -592,9 +625,11 @@ enum Unit {
     Internal,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_units(
     base: &MolecularGraph,
     need: &[usize],
+    slack: &[usize],
     is_endpoint: &[bool],
     hydrogens: u32,
     radicals: u32,
@@ -680,7 +715,36 @@ fn solve_units(
             }
         }
     }
-    let taken = degree_constrained_subgraph(degree.len(), &edges, &degree)?;
+    // Each slack pair: two auxiliary vertices of degree one, joined to each
+    // other and both to the atom. Either they are matched together, or both
+    // take a unit from the atom, which then needs two fewer from bonds,
+    // hydrogens and unpaired electrons.
+    let mut priority: Vec<(usize, bool)> = Vec::new();
+    for atom in 0..count {
+        for _ in 0..slack[atom] {
+            let (x, y) = (degree.len(), degree.len() + 1);
+            degree.push(1);
+            degree.push(1);
+            priority.push((edges.len(), true));
+            edges.push((atom, x));
+            meaning.push(Unit::Internal);
+            priority.push((edges.len(), true));
+            edges.push((atom, y));
+            meaning.push(Unit::Internal);
+            edges.push((x, y));
+            meaning.push(Unit::Internal);
+        }
+    }
+    let taken = if priority.is_empty() {
+        degree_constrained_subgraph(degree.len(), &edges, &degree)?
+    } else {
+        crate::molecule::matching::lexicographic_degree_constrained_subgraph(
+            degree.len(),
+            &edges,
+            &degree,
+            &priority,
+        )?
+    };
     let mut molecule = base.clone();
     let mut bond_units: rustc_hash::FxHashMap<(usize, usize), u8> =
         rustc_hash::FxHashMap::default();

@@ -69,9 +69,9 @@ impl std::error::Error for KeyReadError {}
 /// [`KeyReadError::NoStructure`] when no structure with this key was found.
 pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadError> {
     for (rules, body) in readings_of_prefix(key) {
-        if let Some(molecule) = read_body(&rules, body, key) {
-            return Ok(molecule);
-        }
+        // Under rules that key each component on its own, the components are
+        // read one at a time: the search space of a mixture is the product of
+        // theirs, and the parts are independent.
         if !rules.whole_record && body.contains('.') {
             let mut parts = Vec::new();
             for part in key.split('.') {
@@ -91,6 +91,9 @@ pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadE
                     return Ok(MolecularGraph::combine(&references));
                 }
             }
+        }
+        if let Some(molecule) = read_body(&rules, body, key) {
+            return Ok(molecule);
         }
     }
     Err(KeyReadError::NoStructure)

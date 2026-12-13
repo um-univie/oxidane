@@ -477,11 +477,9 @@ impl Canonizer {
         };
         if delocalized {
             // The one choice left is which Kekulé structure to write for the
-            // bonds marked delocalized outside the aromatic rings. Perceiving
-            // again on the canonical molecule makes it: perception first
-            // localizes every aromatic bond by a maximum matching in atom
-            // order, which is now canonical order, and then marks the aromatic
-            // rings, leaving the other bonds in that structure.
+            // bonds marked delocalized. It is made here, in canonical order,
+            // and perception then marks the aromatic rings of that structure.
+            localize_in_canonical_order(&mut canonical);
             let _ =
                 self.aromatizer
                     .aromatize(&mut canonical, default_aromaticity_model(), None, false);
@@ -1298,13 +1296,17 @@ fn run_canonization<T: Molecule + ToSMILES + Clone>(
             extended.set(b, a);
         }
         let first_gadget_cell = colors.iter().copied().max().unwrap_or(0) + 1;
+        let mut kinds: Vec<(u8, u16)> = gadgets
+            .colours
+            .iter()
+            .map(|&(kind, isotope)| (kind as u8, isotope))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
         let mut extended_colours = colors.clone();
-        extended_colours.extend(
-            gadgets
-                .colours
-                .iter()
-                .map(|&kind| first_gadget_cell + kind as u32),
-        );
+        extended_colours.extend(gadgets.colours.iter().map(|&(kind, isotope)| {
+            first_gadget_cell + kinds.binary_search(&(kind as u8, isotope)).unwrap_or(0) as u32
+        }));
         AUTOMORPHISM_GENERATORS.with(|g| g.borrow_mut().clear());
         scratch
             .manager
@@ -2526,6 +2528,80 @@ fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
     marked
 }
 
+/// Gives the aromatic bonds of a canonically ordered molecule the Kekulé
+/// structure that is lexicographically first in canonical bond order: each
+/// bond, lowest atoms first, takes as many π units as the rest still allows.
+///
+/// Each atom needs the π bonds it had before marking, its π demand less its
+/// unpaired electrons, less those on its other bonds. The structure is an
+/// exact-degree subgraph ([`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]),
+/// so atoms with two π bonds and triple bonds are placed too. Where no
+/// structure exists the bonds stay aromatic for perception to localize.
+fn localize_in_canonical_order<T: Molecule>(molecule: &mut T) {
+    let n = molecule.atomic_numbers().len();
+    let mut required: Vec<usize> = (0..n)
+        .map(|atom| {
+            let demand = crate::molecule::pi_system::pi_demand(molecule, atom).unwrap_or(0);
+            let radicals = molecule.radical_states().get(atom).copied().unwrap_or(0);
+            demand.saturating_sub(radicals) as usize
+        })
+        .collect();
+    let mut bonds: Vec<(usize, usize)> = Vec::new();
+    for atom in 0..n {
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            match bond.bond_order() {
+                BondOrder::Aromatic => {
+                    if atom < bond.target() {
+                        bonds.push((atom, bond.target()));
+                    }
+                }
+                BondOrder::Double => required[atom] = required[atom].saturating_sub(1),
+                BondOrder::Triple => required[atom] = required[atom].saturating_sub(2),
+                _ => (),
+            }
+        }
+    }
+    if bonds.is_empty() {
+        return;
+    }
+    bonds.sort_unstable();
+    let mut edges = Vec::new();
+    let mut owner = Vec::new();
+    for (index, &(a, b)) in bonds.iter().enumerate() {
+        let capacity = 2.min(required[a]).min(required[b]);
+        for _ in 0..capacity {
+            edges.push((a, b));
+            owner.push(index);
+        }
+    }
+    let priority: Vec<(usize, bool)> = (0..edges.len()).map(|edge| (edge, true)).collect();
+    let Some(selection) = crate::molecule::matching::lexicographic_degree_constrained_subgraph(
+        n, &edges, &required, &priority,
+    ) else {
+        return;
+    };
+    let mut order = vec![0usize; bonds.len()];
+    for (edge, &taken) in selection.iter().enumerate() {
+        if taken {
+            order[owner[edge]] += 1;
+        }
+    }
+    for (index, &(a, b)) in bonds.iter().enumerate() {
+        let bond_order = match order[index] {
+            0 => BondOrder::Single,
+            1 => BondOrder::Double,
+            _ => BondOrder::Triple,
+        };
+        for (from, to) in [(a, b), (b, a)] {
+            if let Some(atom_bonds) = molecule.get_atom_bonds_mut(from) {
+                for bond in atom_bonds.iter_mut().filter(|bond| bond.target() == to) {
+                    bond.bond_order = bond_order;
+                }
+            }
+        }
+    }
+}
+
 /// Vertex kinds of the stereo gadgets, in the order their colours follow the
 /// molecule's own colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2545,29 +2621,35 @@ enum GadgetKind {
 /// that is labeled.
 struct StereoGadgets {
     first_free_vertex: usize,
-    /// The kind of each new vertex, numbered from the first free vertex.
-    colours: Vec<GadgetKind>,
+    /// The kind of each new vertex, numbered from the first free vertex, with
+    /// the isotope for a hydrogen (0 where none is stated).
+    colours: Vec<(GadgetKind, u16)>,
     /// Undirected edges, by vertex number.
     edges: Vec<(usize, usize)>,
 }
 
 impl StereoGadgets {
     fn add(&mut self, kind: GadgetKind) -> usize {
-        self.colours.push(kind);
+        self.add_with_isotope(kind, 0)
+    }
+
+    fn add_with_isotope(&mut self, kind: GadgetKind, isotope: u16) -> usize {
+        self.colours.push((kind, isotope));
         self.first_free_vertex + self.colours.len() - 1
     }
 
     /// The vertex of a ligand: a skeleton atom is its own vertex; a hydrogen,
     /// which is not a vertex of the labeled graph, and a lone pair get one of
     /// their own joined to the centre.
-    fn ligand(&mut self, ligand: usize, centre: usize, number_of_heavy_atoms: usize) -> usize {
+    fn ligand(&mut self, ligand: usize, centre: usize, number_of_heavy_atoms: usize, isotope: u16) -> usize {
         if ligand == LONE_PAIR || ligand >= number_of_heavy_atoms {
-            let kind = if ligand == LONE_PAIR {
-                GadgetKind::LonePair
+            // A hydrogen keeps its isotope, so that protium, deuterium and
+            // tritium on one centre are told apart.
+            let v = if ligand == LONE_PAIR {
+                self.add(GadgetKind::LonePair)
             } else {
-                GadgetKind::Hydrogen
+                self.add_with_isotope(GadgetKind::Hydrogen, isotope)
             };
-            let v = self.add(kind);
             self.edges.push((v, centre));
             v
         } else {
@@ -2799,7 +2881,10 @@ fn stereo_gadgets<T: Molecule>(
                     continue;
                 };
                 let vertices =
-                    ligands.map(|ligand| gadgets.ligand(ligand, centre, number_of_heavy_atoms));
+                    ligands.map(|ligand| {
+                    let isotope = if ligand == LONE_PAIR { 0 } else { molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0) };
+                    gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
+                });
                 gadgets.tetrahedron(centre, &ligands, &vertices, stored);
             }
             ChiralClass::AL(stored) => {
@@ -2811,7 +2896,7 @@ fn stereo_gadgets<T: Molecule>(
                         // A hydrogen on an end of the allene: its vertex hangs
                         // off that end, not off the centre.
                         let end = molecule.atom_bonds()[ligand][0].target();
-                        gadgets.ligand(ligand, end, number_of_heavy_atoms)
+                        gadgets.ligand(ligand, end, number_of_heavy_atoms, molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0))
                     } else {
                         ligand
                     }
@@ -2837,7 +2922,10 @@ fn stereo_gadgets<T: Molecule>(
                 };
                 let vertices: Vec<usize> = ligands
                     .iter()
-                    .map(|&ligand| gadgets.ligand(ligand, centre, number_of_heavy_atoms))
+                    .map(|&ligand| {
+                        let isotope = molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0);
+                        gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
+                    })
                     .collect();
                 gadgets.polyhedron(centre, shape, positions, &vertices);
             }

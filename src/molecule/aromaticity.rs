@@ -587,6 +587,43 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             }
         }
 
+        // Reading an aromatic atom back gives it the π bonds of its default
+        // valence inside the ring. An atom that may hold more there keeps its
+        // place in the ring only if, read back with fewer, it still has a lone
+        // pair to give, as the sulfur of a benzothiadiazole `N=S=N` does. The
+        // tin of a distannene whose Sn=Sn bond lies in a ring has none and
+        // would be read back with unpaired electrons, so it is not aromatic.
+        // An exocyclic S=O, as in a thiophene oxide, is kept by the reader and
+        // does not count. The π bonds an atom may hold in rings are all of its
+        // π bonds less those on exocyclic bonds of one order in every Kekulé
+        // structure, the same for every writing.
+        let units = crate::molecule::pi_system::pi_units(self);
+        for (atom, flag) in aromaticity_flags.iter_mut().enumerate() {
+            if *flag == AromaticityFlag::NotAromatic {
+                continue;
+            }
+            let demand = crate::molecule::pi_system::pi_demand(self, atom).unwrap_or(0);
+            let fixed_outside: u8 = self
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .filter(|bond| {
+                    !bonds_in_rings_placeholder.contains(&order_tuple(atom, bond.target()))
+                        && !kekule.is_alternating(atom, bond.target())
+                })
+                .map(|bond| match bond.bond_order() {
+                    BondOrder::Double => 1,
+                    BondOrder::Triple => 2,
+                    _ => 0,
+                })
+                .sum();
+            if units[atom].saturating_sub(fixed_outside) > demand
+                && !crate::molecule::pi_system::is_pi_capable(self, atom, 0)
+            {
+                *flag = AromaticityFlag::NotAromatic;
+            }
+        }
+
         // This has to be checked
         if aromaticity_flags
             .iter()

@@ -174,3 +174,43 @@ fn every_spelling_of_an_ambiguous_ylide_gives_one_form() {
         canonicalize_and_sort_smiles("CS(C)=O", false).unwrap()
     );
 }
+
+/// Every writing of one molecule gives one canonical SMILES, for molecules
+/// whose atoms hold π bonds beyond the single one of a conjugated carbon: a
+/// silicon radical in a ring, a distannene bridging a xanthene, a cyclic
+/// phosphine oxide, and a phosphaalkene beside an ylide.
+#[test]
+fn writings_with_radicals_hypervalent_centres_and_distannenes_agree() {
+    use oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+    let groups: &[&[&str]] = &[
+        &[
+            "C1=CC=C2C(=C1)C3=CC=C4C5=CC=C[Si]=C5C=C4C3=N2",
+            "[si]1cccc-2c1C=c3c4=Nc5ccccc5-c4ccc-23",
+            "[si]1cccc=2c1=Cc3c=2ccc4=c5ccccc5=Nc34",
+        ],
+        &[
+            "CC1(C)c2cccc3c2Oc2c1cccc2[Sn](C)=[Sn]3C",
+            "CC1(C)C2=CC=CC3=C2OC2=C1C=CC=C2[Sn](C)=[Sn]3C",
+        ],
+        &[
+            "CC1=C2C=[P+](C2=C(C(=C1Cl)Cl)Cl)[O-]",
+            "Clc1c2[P+]([O-])=Cc2c(c(Cl)c1Cl)C",
+            "Clc1c2P(=O)=Cc2c(c(Cl)c1Cl)C",
+        ],
+        &["C1C=P[C-]=[P+]=C1", "[P+]=1=CCC=P[C-]=1"],
+    ];
+    for group in groups {
+        let canonical: Vec<String> = group
+            .iter()
+            .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
+            .collect();
+        for (smiles, string) in group.iter().zip(&canonical) {
+            assert_eq!(string, &canonical[0], "{smiles}");
+            assert_eq!(
+                &canonicalize_and_sort_smiles(string, false).unwrap(),
+                string,
+                "not idempotent: {smiles}"
+            );
+        }
+    }
+}

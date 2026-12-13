@@ -1527,6 +1527,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
         }
         let hypervalent =
             |atomic_number: u8| matches!(atomic_number, 15 | 16 | 17 | 33 | 34 | 35 | 51 | 52 | 53);
+        // A centre holds a folded bond only above the lowest valence of its
+        // element at its charge: the phosphorus of a phosphaalkene `P=C` is at
+        // its valence of three and has nothing to unfold.
+        let above_lowest_valence = |molecule: &Self, atom: usize| {
+            effective_valency(molecule.get_atomic_number(atom), molecule.get_atom_charge(atom))
+                .is_some_and(|lowest| molecule.actual_valency(atom) > lowest)
+        };
         // A centre that may exceed the octet is at a valence it can have when
         // the electrons left after its bonds and charge fill whole lone pairs:
         // chlorine bonded seven times, sulfur four or six, phosphorus three or
@@ -1640,6 +1647,50 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // written; their valence depends on which structure that is.
             let frozen = crate::molecule::pi_system::atoms_with_alternating_bonds(self);
 
+            // A hypervalent centre with an alternating bond is part of a
+            // resonance component, and its π bonds into the component are
+            // counted on the charge-separated form, which every spelling
+            // reaches: a double bond to a terminal N, O, S or Se is written as
+            // a single bond to an anion. The classification counts such a
+            // centre with its written π bonds, and the terminal bond is forced
+            // in every Kekulé structure, so splitting it leaves the centre
+            // alternating and the step is not reversed.
+            for centre in 0..self.len() {
+                if !hypervalent(self.get_atomic_number(centre))
+                    || !frozen[centre]
+                    || !plain(self, centre)
+                    || !above_lowest_valence(self, centre)
+                {
+                    continue;
+                }
+                let ends: Vec<usize> = self.atom_bonds()[centre]
+                    .iter()
+                    .filter(|bond| bond.bond_order() == BondOrder::Double)
+                    .map(|bond| bond.target())
+                    .filter(|&end| {
+                        matches!(self.get_atomic_number(end), 7 | 8 | 16 | 34)
+                            && self.atom_bonds()[end].len() == 1
+                            && self.get_atom_charge(end) == 0
+                            && plain(self, end)
+                            && at_a_valence(self, end, -1, self.actual_valency(end) - 1)
+                    })
+                    .collect();
+                for end in ends {
+                    let charge = self.get_atom_charge(centre);
+                    if !closed_shell(
+                        self.get_atomic_number(centre),
+                        charge + 1,
+                        self.actual_valency(centre) - 1,
+                    ) {
+                        continue;
+                    }
+                    set_order(self, centre, end, BondOrder::Single);
+                    self.set_atom_charge(end, -1);
+                    self.set_atom_charge(centre, charge + 1);
+                    changed = true;
+                }
+            }
+
             // A fold that could have gone to a non-interchangeable anion of the
             // same rank is undone, so every spelling ends in the one
             // charge-separated form, which Rule 1 then leaves alone.
@@ -1647,6 +1698,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
                     || frozen[centre]
+                    || !above_lowest_valence(self, centre)
                 {
                     continue;
                 }

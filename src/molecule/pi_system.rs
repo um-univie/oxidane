@@ -771,35 +771,15 @@ fn canonical_ranks<C: Ord + Clone>(colors: &[C], neighbours: &[Vec<usize>]) -> V
     rank
 }
 
-/// Which bonds of a molecule's conjugated atoms change between its Kekulé
-/// structures.
+/// Which bonds of a molecule change their order between its Kekulé structures.
 ///
-/// The atoms considered are those that need exactly one π bond ([`pi_demand`])
-/// and take it from a single or double bond to another such atom; a double bond
-/// with a stated geometry, and its two atoms, are left out, because the
-/// geometry fixes it. The written double bonds among these atoms are one perfect
-/// matching. Every bond between them then falls into one of three classes:
-/// double in every Kekulé structure, double in none, or double in some. The
-/// third are the *alternating* bonds, and their connected components are the
-/// resonance components.
-///
-/// The classification depends on the set of all Kekulé structures only, not on
-/// which one was written and not on the atom order, so it involves no choice.
-///
-/// A bond `uv` that the written matching `M` leaves single is double in some
-/// Kekulé structure if and only if the atoms other than `u` and `v` still have
-/// a perfect matching, which is decided by one augmenting-path search from `M`
-/// with `u` and `v` removed. A bond of `M` is double in every structure if and
-/// only if no bond allowed in this sense touches either of its atoms, since any
-/// other structure differs from `M` on alternating cycles through such bonds
-/// (Lovász and Plummer, *Matching Theory*, 1986, ch. 3).
-///
-/// Complexity: one blossom augmentation per single bond between the atoms,
-/// `O(E (V + E))` in all; a set of bonds without a cycle has a unique perfect
-/// matching and is classified without any search.
+/// Every bond between atoms with π bonds falls into one of two classes: of one
+/// order in every Kekulé structure, or of different orders in different ones.
+/// The second are the *alternating* bonds, and their connected components are
+/// the resonance components. See [`kekule_classes`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KekuleClasses {
-    /// Whether each atom is one of the matched conjugated atoms.
+    /// Whether each atom has π bonds that the classification may move.
     pub matched: Vec<bool>,
     /// The alternating bonds, each `(low, high)`, ascending.
     pub alternating: Vec<(usize, usize)>,
@@ -817,10 +797,50 @@ impl KekuleClasses {
     }
 }
 
+/// The number of π bonds each atom has in a Kekulé structure: one per double
+/// bond, two per triple bond. Every Kekulé structure of one molecule gives each
+/// atom the same number, because its hydrogens, charge and unpaired electrons
+/// are fixed; only where the bonds go differs.
+pub fn pi_units<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<u8> {
+    (0..molecule.atomic_numbers().len())
+        .map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .map(|bond| match bond.bond_order() {
+                    BondOrder::Double => 1u8,
+                    BondOrder::Triple => 2,
+                    _ => 0,
+                })
+                .sum()
+        })
+        .collect()
+}
+
 /// [`KekuleClasses`] of a molecule given in Kekulé form.
+///
+/// The Kekulé structures of a molecule are the ways to place its π bonds so
+/// that every atom keeps its number of π bonds ([`pi_units`]): the exact-degree
+/// subgraphs (f-factors) of the multigraph in which a bond offers up to two π
+/// units. A bond alternates if its order differs between two of them. That is
+/// decided exactly, without enumerating the structures: the order of a bond is
+/// forced to each other value in turn and the rest is solved as an f-factor
+/// ([`crate::molecule::matching::degree_constrained_subgraph_with`], Tutte's
+/// reduction to a perfect matching; Lovász and Plummer, *Matching Theory*,
+/// 1986, ch. 10). Every solution found also shows every other bond whose order
+/// it changes to be alternating.
+///
+/// Atoms with a metal's undefined valence and the two atoms of a double bond
+/// with a stated geometry keep their bonds as written. The result depends on
+/// the set of Kekulé structures only, not on the one given.
+///
+/// Complexity: at most two f-factor solves per bond on a cycle, each
+/// `O(V E)` on the gadget graph; a molecule whose free bonds form a forest has
+/// exactly one structure and is classified without a solve.
 pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
     let n = molecule.atomic_numbers().len();
-    let demand = pi_demands(molecule);
+    let units = pi_units(molecule);
     let states_geometry = |atom: usize| {
         molecule.chiral_classes().is_some_and(|classes| {
             matches!(
@@ -841,96 +861,105 @@ pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
             }
         }
     }
-    let mut double_inside = vec![0u8; n];
-    let mut committed_outside = vec![0u8; n];
-    let mut considered: Vec<(usize, usize)> = Vec::new();
+    let participates: Vec<bool> = (0..n)
+        .map(|atom| units[atom] > 0 && !fixed[atom] && pi_demand(molecule, atom).is_some())
+        .collect();
+    // Free bonds join two participating atoms; the π units an atom has on its
+    // other bonds are spent before the problem is set up.
+    let mut required: Vec<usize> = units.iter().map(|&u| u as usize).collect();
+    let mut bonds: Vec<(usize, usize, usize, usize)> = Vec::new(); // (a, b, capacity, written)
     for atom in 0..n {
         for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
             let target = bond.target();
-            let order = bond.bond_order();
-            if demand[atom] == 1
-                && demand.get(target) == Some(&1)
-                && matches!(order, BondOrder::Single | BondOrder::Double)
-            {
-                if order == BondOrder::Double {
-                    double_inside[atom] += 1;
-                }
+            let written = match bond.bond_order() {
+                BondOrder::Single => 0,
+                BondOrder::Double => 1,
+                BondOrder::Triple => 2,
+                _ => continue,
+            };
+            if participates[atom] && participates.get(target) == Some(&true) {
                 if atom < target {
-                    considered.push((atom, target));
+                    let capacity = 2.min(units[atom] as usize).min(units[target] as usize);
+                    bonds.push((atom, target, capacity, written));
                 }
             } else {
-                committed_outside[atom] += match order {
-                    BondOrder::Double => 1,
-                    BondOrder::Triple => 2,
-                    _ => 0,
-                };
+                required[atom] = required[atom].saturating_sub(written);
             }
         }
     }
+    bonds.retain(|&(_, _, capacity, _)| capacity > 0);
+    bonds.sort_unstable();
     let matched: Vec<bool> = (0..n)
-        .map(|atom| {
-            demand[atom] == 1
-                && double_inside[atom] == 1
-                && committed_outside[atom] == 0
-                && !fixed[atom]
-        })
+        .map(|atom| participates[atom] && required[atom] > 0)
         .collect();
-    let mut edges: Vec<(usize, usize)> = considered
-        .into_iter()
-        .filter(|&(a, b)| matched[a] && matched[b])
-        .collect();
-    edges.sort_unstable();
-    edges.dedup();
     let mut classes = KekuleClasses {
         matched,
         alternating: Vec::new(),
         component: vec![usize::MAX; n],
     };
-    if !has_cycle(n, &edges) {
+    let simple: Vec<(usize, usize)> = bonds.iter().map(|&(a, b, _, _)| (a, b)).collect();
+    if !has_cycle(n, &simple) {
         return classes;
     }
 
-    let mut mate: Vec<Option<usize>> = vec![None; n];
-    for &(a, b) in &edges {
-        if bond_order_between(molecule, a, b) == Some(BondOrder::Double) {
-            mate[a] = Some(b);
-            mate[b] = Some(a);
+    // One solver edge per π unit a bond can carry, consecutive per bond.
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut first_edge = Vec::with_capacity(bonds.len());
+    let mut hint: Vec<bool> = Vec::new();
+    for &(a, b, capacity, written) in &bonds {
+        first_edge.push(edges.len());
+        for unit in 0..capacity {
+            edges.push((a, b));
+            hint.push(unit < written);
         }
     }
-    let mut allowed_single = vec![false; edges.len()];
-    let mut touches_allowed = vec![false; n];
-    for (index, &(u, v)) in edges.iter().enumerate() {
-        if mate[u] == Some(v) {
+    let order_in = |selection: &[bool], index: usize| -> usize {
+        let (_, _, capacity, _) = bonds[index];
+        (0..capacity)
+            .filter(|&unit| selection[first_edge[index] + unit])
+            .count()
+    };
+    let on_cycle = edges_on_cycles(n, &simple);
+    let mut alternating = vec![false; bonds.len()];
+    let mut forced: Vec<Option<bool>> = vec![None; edges.len()];
+    for index in 0..bonds.len() {
+        if alternating[index] {
             continue;
         }
-        let (Some(u_mate), Some(v_mate)) = (mate[u], mate[v]) else {
-            continue;
-        };
-        // The written matching without u and v, on the graph without them:
-        // their mates are left exposed, and the rest is perfect.
-        let reduced: Vec<(usize, usize)> = edges
-            .iter()
-            .copied()
-            .filter(|&(a, b)| a != u && a != v && b != u && b != v)
-            .collect();
-        let mut seed = mate.clone();
-        for atom in [u, v, u_mate, v_mate] {
-            seed[atom] = None;
+        let (_, _, capacity, written) = bonds[index];
+        if !on_cycle[index] {
+            // A bridge of the free graph: its order is fixed by the degrees on
+            // either side only up to a change of two, which needs capacity two.
+            if capacity < 2 {
+                continue;
+            }
         }
-        let result = crate::molecule::matching::maximum_matching_from(n, &reduced, &seed);
-        if result[u_mate].is_some() && result[v_mate].is_some() {
-            allowed_single[index] = true;
-            touches_allowed[u] = true;
-            touches_allowed[v] = true;
+        for order in (0..=capacity).filter(|&order| order != written) {
+            for unit in 0..capacity {
+                forced[first_edge[index] + unit] = Some(unit < order);
+            }
+            let solution = crate::molecule::matching::degree_constrained_subgraph_with(
+                n,
+                &edges,
+                &required,
+                &forced,
+                Some(&hint),
+            );
+            for unit in 0..capacity {
+                forced[first_edge[index] + unit] = None;
+            }
+            if let Some(selection) = solution {
+                for (other, &(_, _, _, other_written)) in bonds.iter().enumerate() {
+                    if order_in(&selection, other) != other_written {
+                        alternating[other] = true;
+                    }
+                }
+                break;
+            }
         }
     }
-    for (index, &(a, b)) in edges.iter().enumerate() {
-        let alternating = if mate[a] == Some(b) {
-            touches_allowed[a] || touches_allowed[b]
-        } else {
-            allowed_single[index]
-        };
-        if alternating {
+    for (index, &(a, b, _, _)) in bonds.iter().enumerate() {
+        if alternating[index] {
             classes.alternating.push((a, b));
         }
     }
@@ -944,6 +973,55 @@ pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
         }
     }
     classes
+}
+
+/// Whether each edge lies on a cycle, that is, is not a bridge (Tarjan's
+/// low-link method, iterative; `O(V + E)`).
+fn edges_on_cycles(n: usize, edges: &[(usize, usize)]) -> Vec<bool> {
+    let mut adjacency: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (index, &(a, b)) in edges.iter().enumerate() {
+        adjacency[a].push((b, index));
+        adjacency[b].push((a, index));
+    }
+    let mut order = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_cycle = vec![true; edges.len()];
+    let mut counter = 0;
+    for root in 0..n {
+        if order[root] != usize::MAX || adjacency[root].is_empty() {
+            continue;
+        }
+        // (vertex, edge it was entered by, next adjacency position)
+        let mut stack: Vec<(usize, usize, usize)> = vec![(root, usize::MAX, 0)];
+        order[root] = counter;
+        low[root] = counter;
+        counter += 1;
+        while let Some(&mut (vertex, entered_by, ref mut position)) = stack.last_mut() {
+            if let Some(&(next, edge)) = adjacency[vertex].get(*position) {
+                *position += 1;
+                if edge == entered_by {
+                    continue;
+                }
+                if order[next] == usize::MAX {
+                    order[next] = counter;
+                    low[next] = counter;
+                    counter += 1;
+                    stack.push((next, edge, 0));
+                } else {
+                    low[vertex] = low[vertex].min(order[next]);
+                }
+            } else {
+                stack.pop();
+                if let Some(&(parent, _, _)) = stack.last() {
+                    low[parent] = low[parent].min(low[vertex]);
+                    if low[vertex] > order[parent] {
+                        on_cycle[entered_by] = false;
+                    }
+                }
+            }
+        }
+    }
+    on_cycle
 }
 
 /// Whether each atom has a bond that alternates between the molecule's Kekulé

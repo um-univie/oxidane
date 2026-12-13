@@ -1,6 +1,6 @@
 # Canonical identity: what depends on what
 
-Status: design proposal (2026-12-13), not yet implemented. Written after the
+Status: implemented on branch `canonical-identity` (2026-12-13), see §9. Written after the
 canonical-Kekulé work showed that patching individual steps keeps exposing new
 order dependence.
 
@@ -257,3 +257,34 @@ the repeated passes; to be measured.
 4. 4.6 writer.
 5. Remove the replaced code (§5) and rerun all checks in §7.
 6. 4.1 semipolar rule on total units.
+
+## 9. What is implemented, and where it differs from the plan
+
+* **4.3 Kekulé classification** — `pi_system::kekule_classes`, exactly as
+  planned (one augmenting-path search per single bond). Agrees with brute-force
+  enumeration on every sample record checked (about 21,000).
+* **4.4 Aromaticity** — implemented as a per-atom relaxation of the per-cycle
+  definition: an atom of a resonance component may contribute any electron count
+  it has in some Kekulé structure (its double bond moved to each alternating bond
+  in turn, `aromatize_with`), and the exact cycle search looks for a 4n+2 cycle
+  over these per-atom options (`CycleSearch::options`). The joint condition (one
+  structure realising all atoms' choices at once) is not imposed; the result is
+  still a function of the molecule alone. On the 996,786-record sample the
+  aromatic set equals v0.6.1's for every record, and no record's set depends on
+  the written structure. The long-path step budget is unchanged (open).
+* **4.5 Coloured graph** — delocalized bonds are marked aromatic for the
+  labeling (`mark_delocalized_resonance`). Stereochemistry enters as gadgets
+  (`stereo_gadgets`) only when the stereo-free graph has a non-trivial
+  automorphism; asymmetric molecules keep their previous canonical SMILES.
+  Allene-like, square-planar, trigonal-bipyramidal and octahedral centres are
+  not covered and fall back to the orbit refinement and the bounded group walk
+  (open).
+* **4.6 Writer** — the structure written for delocalized non-aromatic bonds is
+  chosen by perceiving the canonical molecule once more: localization runs in
+  atom order, which is canonical order at that point.
+* **4.1 Semipolar rule** — not rewritten. Its fixed-point loop (capped at 8
+  passes) never needed more than 2 passes on about 35,000 sample records; the
+  sweep's semipolar writings test the rest (open).
+* **Removed:** `canonical_kekule_structure`, `restore_written_outside`, the
+  re-perception in `canonize_settled`, `order_of_the_sigma_skeleton`, the
+  4-pass bound in `split_orbits_by_stereo`.

@@ -153,3 +153,24 @@ fn tautomer_keys_read_back_into_structures_with_the_same_key() {
 fn a_string_that_is_no_key_is_rejected() {
     assert!(structure_from_tautomer_key("not a key").is_err());
 }
+
+#[test]
+fn every_spelling_of_an_ambiguous_ylide_gives_one_form() {
+    // A phosphonium with two different carbanions: folding the charge onto
+    // either is a choice the molecule does not make, so all spellings end in the
+    // charge-separated form.
+    let forms: BTreeSet<String> = [
+        "C[P+](C)([CH2-])[CH-]C",
+        "CP(C)(=C)[CH-]C",
+        "CP(C)(=CC)[CH2-]",
+    ]
+    .iter()
+    .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
+    .collect();
+    assert_eq!(forms.len(), 1, "{forms:?}");
+    // Interchangeable terminal oxygens still fold.
+    assert_eq!(
+        canonicalize_and_sort_smiles("C[S+]([O-])C", false).unwrap(),
+        canonicalize_and_sort_smiles("CS(C)=O", false).unwrap()
+    );
+}

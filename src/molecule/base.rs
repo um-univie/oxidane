@@ -1203,7 +1203,15 @@ pub(crate) trait CoreInternals: MoleculeCore {
             }
             (charges, bonds)
         };
-        for _ in 0..8 {
+        // Runs to its fixed point. It reaches one: the N(V) rule fires at most
+        // once per nitrogen, since no step makes a nitrogen five-valent again,
+        // and every other step lowers the potential (total |charge|; then
+        // positive charge on N and O; then negative charge on hypervalent
+        // centres) lexicographically, except the isotope ordering of a centre's
+        // chalcogens, which is idempotent between such steps, and the unfolding
+        // of an ambiguous fold, which happens at most once per bond because the
+        // fold is not made again.
+        loop {
             let before = state(self);
             self.normalize_semipolar_bonds_by_period();
             self.fold_charge_separated_bonds();
@@ -1238,8 +1246,14 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 }
             }
         };
+        // A centre whose bonds alternate between Kekulé structures is left as
+        // written: its valence would be read off whichever structure that is.
+        let frozen = crate::molecule::pi_system::atoms_with_alternating_bonds(self);
         for centre in 0..self.len() {
             let element = self.get_atomic_number(centre);
+            if frozen[centre] {
+                continue;
+            }
             if element == 7 {
                 if self.get_atom_charge(centre) != 0 || self.actual_valency(centre) <= 3 {
                     continue;
@@ -1594,8 +1608,92 @@ pub(crate) trait CoreInternals: MoleculeCore {
             }
             false
         }
+        // Anions a positive centre can fold onto, of one rank, are
+        // interchangeable only when they are terminal atoms of one element and
+        // isotope; otherwise which of them takes the double bond is a choice the
+        // molecule does not make.
+        let interchangeable = |molecule: &Self, ends: &[usize]| {
+            let key = |atom: usize| {
+                (
+                    molecule.get_atomic_number(atom),
+                    molecule
+                        .isotopes()
+                        .and_then(|isotopes| isotopes.get(atom).copied())
+                        .unwrap_or(0),
+                )
+            };
+            ends.windows(2).all(|pair| key(pair[0]) == key(pair[1]))
+                && ends
+                    .iter()
+                    .all(|&end| molecule.atom_bonds()[end].len() == 1)
+        };
+        let eligible_end = |molecule: &Self, end: usize, charge_after: i8, valency_after: i8| {
+            fold_rank(molecule.get_atomic_number(end)) != u8::MAX
+                && (!matches!(molecule.get_atomic_number(end), 7 | 8 | 16 | 34)
+                    || molecule.atom_bonds()[end].len() == 1)
+                && plain(molecule, end)
+                && at_a_valence(molecule, end, charge_after, valency_after)
+        };
         loop {
             let mut changed = false;
+            // Atoms whose bonds alternate between Kekulé structures are left as
+            // written; their valence depends on which structure that is.
+            let frozen = crate::molecule::pi_system::atoms_with_alternating_bonds(self);
+
+            // A fold that could have gone to a non-interchangeable anion of the
+            // same rank is undone, so every spelling ends in the one
+            // charge-separated form, which Rule 1 then leaves alone.
+            for centre in 0..self.len() {
+                if !hypervalent(self.get_atomic_number(centre))
+                    || !plain(self, centre)
+                    || frozen[centre]
+                {
+                    continue;
+                }
+                let anions: Vec<usize> = self.atom_bonds()[centre]
+                    .iter()
+                    .filter(|bond| bond.bond_order() == BondOrder::Single)
+                    .map(|bond| bond.target())
+                    .filter(|&end| {
+                        self.get_atom_charge(end) < 0
+                            && !frozen[end]
+                            && eligible_end(
+                                self,
+                                end,
+                                self.get_atom_charge(end) + 1,
+                                self.actual_valency(end) + 1,
+                            )
+                    })
+                    .collect();
+                let folded: Vec<usize> = self.atom_bonds()[centre]
+                    .iter()
+                    .filter(|bond| bond.bond_order() == BondOrder::Double)
+                    .map(|bond| bond.target())
+                    .filter(|&end| {
+                        self.get_atom_charge(end) == 0
+                            && !frozen[end]
+                            && eligible_end(self, end, 0, self.actual_valency(end))
+                    })
+                    .collect();
+                let undo: Vec<usize> = folded
+                    .iter()
+                    .copied()
+                    .filter(|&x| {
+                        let rank = fold_rank(self.get_atomic_number(x));
+                        anions.iter().any(|&y| {
+                            fold_rank(self.get_atomic_number(y)) == rank
+                                && !interchangeable(self, &[x, y])
+                        })
+                    })
+                    .collect();
+                for end in undo {
+                    set_order(self, centre, end, BondOrder::Single);
+                    self.set_atom_charge(end, -1);
+                    let charge = self.get_atom_charge(centre);
+                    self.set_atom_charge(centre, charge + 1);
+                    changed = true;
+                }
+            }
 
             // Rule 1: fewest formal charges.
             for centre in 0..self.len() {
@@ -1603,6 +1701,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if charge <= 0
                     || !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
+                    || frozen[centre]
                 {
                     continue;
                 }
@@ -1629,6 +1728,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             )
                     })
                     .collect();
+                anions.retain(|&end| !frozen[end]);
                 anions.sort_by_key(|&end| (fold_rank(self.get_atomic_number(end)), end));
                 let bonded = self.actual_valency(centre);
                 // As many as the charge allows, but only so many that the centre
@@ -1645,6 +1745,21 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 else {
                     continue;
                 };
+                // The cut between the anions folded and those left must not run
+                // through a group of one rank whose members differ.
+                if count < anions.len() {
+                    let rank = fold_rank(self.get_atomic_number(anions[count - 1]));
+                    if fold_rank(self.get_atomic_number(anions[count])) == rank {
+                        let group: Vec<usize> = anions
+                            .iter()
+                            .copied()
+                            .filter(|&end| fold_rank(self.get_atomic_number(end)) == rank)
+                            .collect();
+                        if !interchangeable(self, &group) {
+                            continue;
+                        }
+                    }
+                }
                 for &end in &anions[..count] {
                     set_order(self, centre, end, BondOrder::Double);
                     let end_charge = self.get_atom_charge(end);
@@ -1661,16 +1776,18 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if self.get_atom_charge(centre) >= 0
                     || !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
+                    || frozen[centre]
                 {
                     continue;
                 }
-                let partner = self.atom_bonds()[centre]
+                let candidates: Vec<(usize, BondOrder)> = self.atom_bonds()[centre]
                     .iter()
                     .map(|bond| (bond.target(), bond.bond_order()))
-                    .find(|&(end, order)| {
+                    .filter(|&(end, order)| {
                         matches!(order, BondOrder::Double | BondOrder::Triple)
                             && matches!(self.get_atomic_number(end), 7 | 8)
                             && self.get_atom_charge(end) > 0
+                            && !frozen[end]
                             && plain(self, end)
                             && at_a_valence(
                                 self,
@@ -1678,8 +1795,20 @@ pub(crate) trait CoreInternals: MoleculeCore {
                                 self.get_atom_charge(end) - 1,
                                 self.actual_valency(end) - 1,
                             )
-                    });
-                let Some((end, order)) = partner else {
+                    })
+                    .collect();
+                // Several partners that are not interchangeable leave a choice
+                // the molecule does not make; the centre is left as written.
+                let ends: Vec<usize> = candidates.iter().map(|&(end, _)| end).collect();
+                if candidates.len() > 1
+                    && !(interchangeable(self, &ends)
+                        && candidates
+                            .iter()
+                            .all(|&(_, order)| order == candidates[0].1))
+                {
+                    continue;
+                }
+                let Some(&(end, order)) = candidates.first() else {
                     continue;
                 };
                 let charge = self.get_atom_charge(centre);
@@ -1708,6 +1837,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if self.get_atom_charge(cation) != 1
                     || !matches!(self.get_atomic_number(cation), 7 | 8)
                     || !plain(self, cation)
+                    || frozen[cation]
                     || !at_a_valence(self, cation, 0, self.actual_valency(cation) - 1)
                 {
                     continue;
@@ -1724,6 +1854,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .find(|&(centre, order)| {
                         order == BondOrder::Double
                             && hypervalent(self.get_atomic_number(centre))
+                            && !frozen[centre]
                             && self.get_atom_charge(centre) == 0
                             && plain(self, centre)
                             && at_a_valence(self, centre, 1, self.actual_valency(centre) - 1)

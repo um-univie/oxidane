@@ -945,3 +945,17 @@ pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
     }
     classes
 }
+
+/// Whether each atom has a bond that alternates between the molecule's Kekulé
+/// structures ([`kekule_classes`]). Rules that read an atom's bond orders, such
+/// as the semipolar normal form, leave such an atom alone, because its orders
+/// are a matter of which structure was written.
+pub fn atoms_with_alternating_bonds<M: MoleculeCore + ?Sized>(molecule: &M) -> Vec<bool> {
+    let classes = kekule_classes(molecule);
+    let mut alternating = vec![false; molecule.atomic_numbers().len()];
+    for &(a, b) in &classes.alternating {
+        alternating[a] = true;
+        alternating[b] = true;
+    }
+    alternating
+}

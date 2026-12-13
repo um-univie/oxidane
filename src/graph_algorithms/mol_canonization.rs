@@ -2,6 +2,7 @@ use crate::io::SMILESParseError;
 use crate::io::SmilesInternals;
 use crate::molecule::aromaticity::{Aromatizer, default_aromaticity_model};
 use crate::molecule::chirality::*;
+use crate::molecule::graph::AdjacencyMatrix;
 use crate::molecule::graph::AtomInvariant;
 use crate::prelude::*;
 use std::cell::RefCell;
@@ -107,23 +108,65 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
 /// Whether two canonically numbered molecules are the same graph, stereo tags
 /// included: equal atoms, equal neighbour lists in the same order, and equal
 /// tags, which are read against that order.
+/// Whether two canonical molecules are the same labeled graph.
+///
+/// The canonical labeling numbers the skeleton atoms; a hydrogen that hangs
+/// off one atom is not a vertex of the labeled graph, and its index follows the
+/// input. So a hydrogen is compared through the atom it is bonded to: each
+/// skeleton atom's neighbours are compared as a set, with every terminal
+/// hydrogen replaced by its isotope.
 fn same_canonical_graph<T: Molecule>(left: &T, right: &T) -> bool {
-    left.len() == right.len()
-        && left.atomic_numbers() == right.atomic_numbers()
-        && left.charges() == right.charges()
-        && left.isotopes() == right.isotopes()
-        && left.radical_states() == right.radical_states()
-        && (0..left.len()).all(|atom| left.get_chiral_class(atom) == right.get_chiral_class(atom))
-        && left
-            .atom_bonds()
+    if left.len() != right.len() {
+        return false;
+    }
+    let is_terminal_hydrogen = |molecule: &T, atom: usize| {
+        molecule.atomic_numbers()[atom] == 1
+            && molecule.atom_bonds()[atom].len() == 1
+            && molecule.atomic_numbers()[molecule.atom_bonds()[atom][0].target()] != 1
+    };
+    let isotope = |molecule: &T, atom: usize| {
+        molecule
+            .isotopes()
+            .and_then(|isotopes| isotopes.get(atom).copied())
+            .unwrap_or(0)
+    };
+    // Neighbour of an atom: a skeleton atom by index, a terminal hydrogen by
+    // isotope only.
+    let signature = |molecule: &T, atom: usize| -> Vec<(bool, usize, u8)> {
+        let mut list: Vec<(bool, usize, u8)> = molecule.atom_bonds()[atom]
             .iter()
-            .zip(right.atom_bonds())
-            .all(|(l, r)| {
-                l.len() == r.len()
-                    && l.iter()
-                        .zip(r.iter())
-                        .all(|(a, b)| a.target() == b.target() && a.bond_order() == b.bond_order())
+            .map(|bond| {
+                let target = bond.target();
+                if is_terminal_hydrogen(molecule, target) {
+                    (
+                        true,
+                        isotope(molecule, target) as usize,
+                        bond.bond_order() as u8,
+                    )
+                } else {
+                    (false, target, bond.bond_order() as u8)
+                }
             })
+            .collect();
+        list.sort_unstable();
+        list
+    };
+    (0..left.len()).all(|atom| {
+        let (l_h, r_h) = (
+            is_terminal_hydrogen(left, atom),
+            is_terminal_hydrogen(right, atom),
+        );
+        if l_h || r_h {
+            // Hydrogens are compared from their atoms.
+            return l_h && r_h;
+        }
+        left.atomic_numbers()[atom] == right.atomic_numbers()[atom]
+            && left.charges()[atom] == right.charges()[atom]
+            && isotope(left, atom) == isotope(right, atom)
+            && left.radical_states().get(atom) == right.radical_states().get(atom)
+            && left.get_chiral_class(atom) == right.get_chiral_class(atom)
+            && signature(left, atom) == signature(right, atom)
+    })
 }
 
 fn refinement_classes<T: Molecule>(molecule: &T) -> Vec<u64> {
@@ -256,6 +299,10 @@ pub struct CanonizationScratch {
     sorted_labels: Vec<AtomInvariant>,
     heavy_labeling: Vec<usize>,
     colors: Vec<u32>,
+    /// Whether the last labeling was computed with stereochemistry encoded in
+    /// the graph (`stereo_gadgets`), so that it is already canonical with
+    /// respect to stereochemistry and needs no further stereo pass.
+    stereo_in_graph: bool,
     /// canonaut's own buffers -- labelling, orbits, partition, workspace and
     /// search tree -- which it grows to each graph and reuses across calls.
     manager: CanonautManager,
@@ -265,6 +312,7 @@ impl Default for CanonizationScratch {
     fn default() -> Self {
         Self {
             sorted_labels: Vec::new(),
+            stereo_in_graph: false,
             heavy_labeling: Vec::new(),
             colors: Vec::new(),
             // Sized from the first molecule: `canonize_with_colors` grows every
@@ -660,7 +708,9 @@ impl Canonizer {
         // Kept before the stereo colouring refines them away, and carried into
         // each later pass's order. See `last_graph_automorphisms`.
         self.graph_automorphisms.clone_from(&self.automorphisms);
-        self.split_orbits_by_stereo(&mut molecule);
+        if !self.scratch.stereo_in_graph {
+            self.split_orbits_by_stereo(&mut molecule);
+        }
         molecule
     }
 
@@ -1282,19 +1332,66 @@ fn run_canonization<T: Molecule + ToSMILES + Clone>(
             .filter(|&x| x < number_of_heavy_atoms),
     );
     scratch.heavy_labeling = heavy_labeling;
-    let labeling = &scratch.heavy_labeling;
 
-    // Collect the automorphism generators nauty found (on the pre-canonical
-    // graph) before reordering, so we can later pick a canonical chirality tag
-    // assignment among symmetry-equivalent ones.
-    let generators = AUTOMORPHISM_GENERATORS.with(|g| std::mem::take(&mut *g.borrow_mut()));
+    // The generators nauty found, on the pre-canonical graph.
+    let mut generators = AUTOMORPHISM_GENERATORS.with(|g| std::mem::take(&mut *g.borrow_mut()));
+    scratch.stereo_in_graph = false;
+
+    // A symmetric graph whose symmetry stereochemistry may break: label again
+    // with the stereochemistry built into the graph, so that the labeling is
+    // canonical with respect to it by construction (see `stereo_gadgets`).
+    if choose_stereo
+        && molecule.is_chiral()
+        && !generators.is_empty()
+        && let Some(gadgets) = stereo_gadgets(molecule, number_of_heavy_atoms, number_of_vertices)
+    {
+        let extended_count = number_of_vertices + gadgets.colours.len();
+        let bits = usize::BITS as usize;
+        let old_words = number_of_vertices.div_ceil(bits);
+        let words = extended_count.div_ceil(bits);
+        let mut extended =
+            AdjacencyMatrix::new(vec![0; words * extended_count], words, extended_count);
+        for row in 0..number_of_vertices {
+            for column in 0..number_of_vertices {
+                if matrix[row * old_words + column / bits] >> (bits - 1 - column % bits) & 1 == 1 {
+                    extended.set(row, column);
+                }
+            }
+        }
+        for &(a, b) in &gadgets.edges {
+            extended.set(a, b);
+            extended.set(b, a);
+        }
+        let first_gadget_cell = colors.iter().copied().max().unwrap_or(0) + 1;
+        let mut extended_colours = colors.clone();
+        extended_colours.extend(
+            gadgets
+                .colours
+                .iter()
+                .map(|&kind| first_gadget_cell + kind as u32),
+        );
+        AUTOMORPHISM_GENERATORS.with(|g| g.borrow_mut().clear());
+        scratch
+            .manager
+            .canonize_with_colors(&extended.matrix, &extended_colours);
+        let relabeled: Vec<usize> = scratch
+            .manager
+            .labeling()
+            .iter()
+            .map(|x| *x as usize)
+            .filter(|&x| x < number_of_heavy_atoms)
+            .collect();
+        scratch.heavy_labeling = relabeled;
+        generators = AUTOMORPHISM_GENERATORS.with(|g| std::mem::take(&mut *g.borrow_mut()));
+        scratch.stereo_in_graph = true;
+    }
+    let labeling = &scratch.heavy_labeling;
 
     reorder_molecule(molecule, labeling);
 
-    // A graph automorphism can flip stereocentre tags (e.g. the bridge swap of a
-    // symmetric ring), yielding several equally valid tag assignments for the
-    // same molecule. Pick the canonical one deterministically.
-    if choose_stereo && molecule.is_chiral() && !generators.is_empty() {
+    // Without stereochemistry in the graph, a graph automorphism can flip
+    // stereocentre tags, and one of the equivalent assignments is chosen.
+    if choose_stereo && !scratch.stereo_in_graph && molecule.is_chiral() && !generators.is_empty() {
         canonicalize_chirality_under_automorphisms(
             molecule,
             &generators,
@@ -3068,4 +3165,161 @@ fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
         }
     }
     marked
+}
+
+/// Vertex kinds of the stereo gadgets, in the order their colours follow the
+/// molecule's own colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GadgetKind {
+    Hydrogen = 0,
+    LonePair = 1,
+    Face = 2,
+    ArcTail = 3,
+    ArcHead = 4,
+    Cis = 5,
+    Trans = 6,
+}
+
+/// Vertices and edges that build a molecule's stereochemistry into the graph
+/// that is labeled.
+struct StereoGadgets {
+    /// The kind of each new vertex, numbered from the first free vertex.
+    colours: Vec<GadgetKind>,
+    /// Undirected edges, by vertex number.
+    edges: Vec<(usize, usize)>,
+}
+
+/// The stereochemistry of a molecule as coloured graph structure, so that graph
+/// isomorphisms of the extended graph are exactly the stereo-preserving ones.
+///
+/// *Tetrahedral centre.* Its four ligands, in the order the tag is stored
+/// against (index-sorted neighbours; a hydrogen, and the lone pair of a
+/// three-coordinate centre, given a vertex of its own; the lone pair last, where
+/// the crate keeps it), span a tetrahedron. For each ligand `x`, a face vertex
+/// joined to the centre and to `x` carries the cyclic order in which the other
+/// three appear seen from `x`: three arcs, each a tail vertex joined to its first
+/// ligand and a head vertex joined to its second, both joined to the face
+/// vertex. A permutation of the four ligands maps this set of oriented faces to
+/// itself exactly when it is even, so an isomorphism of the extended graph maps
+/// a centre onto one of the same configuration, and only then.
+///
+/// *Double bond with a stated geometry.* For every pair of heavy substituents
+/// across it, a vertex coloured cis or trans is joined to both substituents and
+/// to both atoms of the bond.
+///
+/// Returns `None` when the molecule has a stereo class these gadgets do not
+/// cover (allene-like, square-planar, trigonal-bipyramidal, octahedral); the
+/// labeling then falls back to the orbit-based treatment.
+fn stereo_gadgets<T: Molecule>(
+    molecule: &T,
+    number_of_heavy_atoms: usize,
+    first_free_vertex: usize,
+) -> Option<StereoGadgets> {
+    let classes = molecule.chiral_classes()?;
+    let mut gadgets = StereoGadgets {
+        colours: Vec::new(),
+        edges: Vec::new(),
+    };
+    let add_vertex = |gadgets: &mut StereoGadgets, kind: GadgetKind| {
+        gadgets.colours.push(kind);
+        first_free_vertex + gadgets.colours.len() - 1
+    };
+    const LONE_PAIR: usize = usize::MAX;
+    for (centre, &class) in classes.iter().enumerate() {
+        match class {
+            ChiralClass::None
+            | ChiralClass::CisTransClockwise
+            | ChiralClass::CisTransCounterclockwise => {}
+            ChiralClass::TH(stored) => {
+                if centre >= number_of_heavy_atoms {
+                    continue;
+                }
+                let mut ligands = index_sorted_neighbors(molecule, centre);
+                if ligands.len() == 3 {
+                    ligands.push(LONE_PAIR);
+                }
+                if ligands.len() != 4 {
+                    continue;
+                }
+                let vertex_of: Vec<usize> = ligands
+                    .iter()
+                    .map(|&ligand| {
+                        if ligand == LONE_PAIR || ligand >= number_of_heavy_atoms {
+                            let kind = if ligand == LONE_PAIR {
+                                GadgetKind::LonePair
+                            } else {
+                                GadgetKind::Hydrogen
+                            };
+                            let v = add_vertex(&mut gadgets, kind);
+                            gadgets.edges.push((v, centre));
+                            v
+                        } else {
+                            ligand
+                        }
+                    })
+                    .collect();
+                for viewpoint in 0..4 {
+                    let rest: Vec<usize> = (0..4).filter(|&i| i != viewpoint).collect();
+                    let order: Vec<usize> = std::iter::once(viewpoint)
+                        .chain(rest.iter().copied())
+                        .map(|i| ligands[i])
+                        .collect();
+                    // `@` (1): seen from the viewpoint, the others in this order
+                    // turn counterclockwise.
+                    let tag = tetrahedral_tag_for_order(stored, &ligands, &order);
+                    let cycle = if tag == 1 {
+                        [rest[0], rest[1], rest[2]]
+                    } else {
+                        [rest[0], rest[2], rest[1]]
+                    };
+                    let face = add_vertex(&mut gadgets, GadgetKind::Face);
+                    gadgets.edges.push((face, centre));
+                    gadgets.edges.push((face, vertex_of[viewpoint]));
+                    for step in 0..3 {
+                        let (from, to) = (cycle[step], cycle[(step + 1) % 3]);
+                        let tail = add_vertex(&mut gadgets, GadgetKind::ArcTail);
+                        let head = add_vertex(&mut gadgets, GadgetKind::ArcHead);
+                        gadgets.edges.extend([
+                            (tail, vertex_of[from]),
+                            (head, vertex_of[to]),
+                            (tail, head),
+                            (tail, face),
+                            (head, face),
+                        ]);
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    let (sides, bonds) = compute_cistrans_sides(molecule);
+    for (a, b) in bonds {
+        let heavy_sides = |end: usize| -> Vec<(usize, bool)> {
+            let mut list: Vec<(usize, bool)> = sides
+                .iter()
+                .filter(|&(&(atom, substituent), _)| {
+                    atom == end && substituent < number_of_heavy_atoms
+                })
+                .map(|(&(_, substituent), &side)| (substituent, side))
+                .collect();
+            list.sort_unstable();
+            list
+        };
+        let (on_a, on_b) = (heavy_sides(a), heavy_sides(b));
+        for &(x, side_x) in &on_a {
+            for &(y, side_y) in &on_b {
+                let kind = if side_x == side_y {
+                    GadgetKind::Cis
+                } else {
+                    GadgetKind::Trans
+                };
+                let v = add_vertex(&mut gadgets, kind);
+                gadgets.edges.extend([(v, x), (v, y), (v, a), (v, b)]);
+            }
+        }
+    }
+    if gadgets.colours.is_empty() {
+        return None;
+    }
+    Some(gadgets)
 }

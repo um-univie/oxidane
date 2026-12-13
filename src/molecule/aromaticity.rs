@@ -481,11 +481,12 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         // molecule is the reader's job, not perception's -- see
         // `SmilesParseOptions`.
         let _ = self.localize_aromatic_bonds();
-        // The written Kekulé structure is notation wherever the conjugated
-        // system has more than one: perceive from one that depends on the
-        // molecule alone, and give the written one back afterwards where it is
-        // not part of an aromatic system (see `restore_written_outside`).
-        let written_placement = crate::molecule::pi_system::canonical_kekule_structure(self);
+        // Which bonds change between the Kekulé structures of the molecule. The
+        // electron count of an atom whose double bond can lie in a ring or leave
+        // it depends on the structure, so such an atom is given the counts of
+        // every structure (`alternative_flags` below) instead of the count of
+        // the one that happened to be written.
+        let kekule = crate::molecule::pi_system::kekule_classes(self);
 
         let atoms_in_cycles =
             (0..num_atoms).filter(|index| atoms_in_rings_placeholder.contains(*index));
@@ -522,12 +523,73 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             aromaticity_flags[index] = aromaticity_flag;
         }
 
+        // For an atom of a resonance component, the electron count under every
+        // Kekulé structure: its double bond is moved to each alternating bond
+        // whose kind (in a conjugated ring or leaving it, and to which element
+        // and charge) differs from the written one, the count is read, and the
+        // bonds are put back. The set depends on the molecule alone.
+        let mut alternatives: Vec<Vec<AromaticityFlag>> = vec![Vec::new(); num_atoms];
+        for atom in 0..num_atoms {
+            if kekule.component.get(atom).copied().unwrap_or(usize::MAX) == usize::MAX
+                || !atoms_in_rings_placeholder.contains(atom)
+            {
+                continue;
+            }
+            let neighbours: Vec<(usize, BondOrder)> = self
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .map(|bond| (bond.target(), bond.bond_order()))
+                .collect();
+            let Some(&(written, _)) = neighbours
+                .iter()
+                .find(|&&(b, order)| order == BondOrder::Double && kekule.is_alternating(atom, b))
+            else {
+                continue;
+            };
+            let kinds: Vec<(bool, u8, i8)> = neighbours
+                .iter()
+                .map(|&(b, _)| {
+                    (
+                        conjugated_bonds.contains(&order_tuple(atom, b)),
+                        self.get_atomic_number(b),
+                        self.get_atom_charge(b),
+                    )
+                })
+                .collect();
+            let written_kind = neighbours
+                .iter()
+                .position(|&(b, _)| b == written)
+                .map(|index| kinds[index]);
+            let mut seen: Vec<(bool, u8, i8)> = written_kind.into_iter().collect();
+            for (index, &(b, _)) in neighbours.iter().enumerate() {
+                if b == written || !kekule.is_alternating(atom, b) || seen.contains(&kinds[index]) {
+                    continue;
+                }
+                seen.push(kinds[index]);
+                set_bond_order_both(self, atom, written, BondOrder::Single);
+                set_bond_order_both(self, atom, b, BondOrder::Double);
+                let flag = self.handle_aromatic_atom(atom, aromaticity_model, &conjugated_bonds);
+                set_bond_order_both(self, atom, b, BondOrder::Single);
+                set_bond_order_both(self, atom, written, BondOrder::Double);
+                if !alternatives[atom].contains(&flag) {
+                    alternatives[atom].push(flag);
+                }
+            }
+            if aromaticity_flags[atom] == AromaticityFlag::NotAromatic
+                && let Some(&flag) = alternatives[atom]
+                    .iter()
+                    .find(|&&flag| flag != AromaticityFlag::NotAromatic)
+            {
+                aromaticity_flags[atom] = flag;
+            }
+        }
+
         // This has to be checked
         if aromaticity_flags
             .iter()
             .all(|flag| *flag == AromaticityFlag::NotAromatic)
         {
-            crate::molecule::pi_system::restore_written_outside(self, &written_placement, &[]);
             return Ok(());
         }
 
@@ -538,7 +600,6 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             .iter()
             .all(|flag| *flag == AromaticityFlag::NotAromatic)
         {
-            crate::molecule::pi_system::restore_written_outside(self, &written_placement, &[]);
             return Ok(());
         }
 
@@ -553,6 +614,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             &conjugated_bonds,
             path_length,
             aromaticity_flags,
+            &alternatives,
             aromatic_atoms,
             aromatic_bonds,
             visited,
@@ -588,6 +650,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
                         &conjugated_bonds,
                         path_length,
                         aromaticity_flags,
+                        &alternatives,
                         aromatic_atoms,
                         aromatic_bonds,
                         visited,
@@ -613,19 +676,6 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             if !kekulization.unsatisfied.is_empty() {
                 aromatic_bonds.retain(|&(first, _)| !kekulization.is_atom_deficient(first));
             }
-        }
-
-        if !written_placement.is_empty() {
-            let mut in_aromatic_system = vec![false; self.len()];
-            for &(first, second) in aromatic_bonds.iter() {
-                in_aromatic_system[first] = true;
-                in_aromatic_system[second] = true;
-            }
-            crate::molecule::pi_system::restore_written_outside(
-                self,
-                &written_placement,
-                &in_aromatic_system,
-            );
         }
 
         for atom_index in 0..self.len() {
@@ -1711,6 +1761,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         conjugated_bonds: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
+        alternatives: &[Vec<AromaticityFlag>],
         aromatic_atoms: &mut [bool],
         aromatic_bonds: &mut BondSet,
         visited: &mut Vec<u8>,
@@ -1729,6 +1780,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 bonds_in_rings,
                 max_path_length,
                 aromaticity_flags,
+                alternatives,
                 aromatic_atoms,
                 aromatic_bonds,
                 visited,
@@ -1763,6 +1815,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         bonds_in_rings: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
+        alternatives: &[Vec<AromaticityFlag>],
         aromatic_atoms: &mut [bool],
         aromatic_bonds: &mut BondSet,
         _visited: &mut Vec<u8>,
@@ -1791,17 +1844,20 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         if edges.is_empty() {
             return;
         }
-        let weight: Vec<usize> = (0..n)
+        // Each atom's electron counts: its own, and those it has in the Kekulé
+        // structures where its double bond lies elsewhere (see
+        // `alternative_flags` in `aromatize_with`).
+        let options: Vec<Vec<(usize, bool)>> = (0..n)
             .map(|a| {
-                if candidate(a) {
-                    aromaticity_flags[a] as usize
-                } else {
-                    0
-                }
+                let mut list: Vec<(usize, bool)> = std::iter::once(aromaticity_flags[a])
+                    .chain(alternatives.get(a).into_iter().flatten().copied())
+                    .filter(|&flag| flag != AromaticityFlag::NotAromatic)
+                    .map(|flag| (flag as usize, flag == AromaticityFlag::PotentiallyAromaticOneElectron))
+                    .collect();
+                list.sort_unstable();
+                list.dedup();
+                list
             })
-            .collect();
-        let pi: Vec<bool> = (0..n)
-            .map(|a| aromaticity_flags[a] == AromaticityFlag::PotentiallyAromaticOneElectron)
             .collect();
         let limit_max = max_path_length.max(3);
         let mut limits: Vec<usize> = [6usize, 10, 14, 18, limit_max]
@@ -1812,8 +1868,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
 
         let mut search = CycleSearch {
             adjacency: &adjacency,
-            weight: &weight,
-            pi: &pi,
+            options: &options,
             reach: vec![0u8; n * (limit_max + 1)],
             reach_start: usize::MAX,
             reach_rows: 0,
@@ -1926,8 +1981,10 @@ impl<M: MoleculeAromaticity + ?Sized> AromaticityInternals for M {}
 /// to 4n + 2 and that contains a π atom.
 struct CycleSearch<'a> {
     adjacency: &'a [Vec<usize>],
-    weight: &'a [usize],
-    pi: &'a [bool],
+    /// The electron counts an atom can contribute, each with whether it is a
+    /// π atom: one entry for most atoms, several for an atom whose double bond
+    /// can lie in the ring or leave it in different Kekulé structures.
+    options: &'a [Vec<(usize, bool)>],
     /// `reach[k * n + x]`: bit `m + 4 * p` is set when some walk from `x` to
     /// the start, visiting at most `k` atoms before the start, adds weights
     /// summing to `m` (mod 4) and passes a π atom exactly when `p` is 1.
@@ -1987,8 +2044,11 @@ impl CycleSearch<'_> {
             }
             // reach[1][x]: x is a neighbour of u (one atom, x itself, before u).
             for &x in &self.adjacency[u] {
-                let bit = (self.weight[x] & 3) + 4 * usize::from(self.pi[x]);
-                self.reach[n + x] = 1 << bit;
+                let mut mask = 0u8;
+                for &(w, p) in &self.options[x] {
+                    mask |= 1 << ((w & 3) + 4 * usize::from(p));
+                }
+                self.reach[n + x] = mask;
             }
             self.reach_start = u;
             self.reach_rows = 1;
@@ -2005,7 +2065,6 @@ impl CycleSearch<'_> {
         for k in self.reach_rows + 1..=rows {
             for &x in &self.component {
                 let mut mask = self.reach[(k - 1) * n + x];
-                let (w, p) = (self.weight[x] & 3, usize::from(self.pi[x]));
                 for &y in &self.adjacency[x] {
                     if y == u {
                         continue;
@@ -2014,10 +2073,13 @@ impl CycleSearch<'_> {
                     if previous == 0 {
                         continue;
                     }
-                    for bit in 0..8 {
-                        if previous >> bit & 1 == 1 {
-                            let (m, q) = (bit & 3, bit >> 2);
-                            mask |= 1 << (((m + w) & 3) + 4 * (q | p));
+                    for &(w, p) in &self.options[x] {
+                        let (w, p) = (w & 3, usize::from(p));
+                        for bit in 0..8 {
+                            if previous >> bit & 1 == 1 {
+                                let (m, q) = (bit & 3, bit >> 2);
+                                mask |= 1 << (((m + w) & 3) + 4 * (q | p));
+                            }
                         }
                     }
                 }
@@ -2038,7 +2100,14 @@ impl CycleSearch<'_> {
         self.path.clear();
         self.path.push(u);
         self.on_path[u] = true;
-        let found = self.extend(u, v, limit, self.weight[u], self.pi[u]);
+        let mut found = false;
+        for index in 0..self.options[u].len() {
+            let (w, p) = self.options[u][index];
+            if self.extend(u, v, limit, w, p) {
+                found = true;
+                break;
+            }
+        }
         if !found {
             for &a in &self.path {
                 self.on_path[a] = false;
@@ -2063,28 +2132,44 @@ impl CycleSearch<'_> {
         if !Self::completes(self.reach[remaining * n + y], sum, seen_pi) {
             return false;
         }
-        let sum = sum + self.weight[y];
-        let seen_pi = seen_pi || self.pi[y];
         self.path.push(y);
         self.on_path[y] = true;
         let first_step = self.path.len() == 2;
-        for index in 0..self.adjacency[y].len() {
-            let z = self.adjacency[y][index];
-            if z == u {
-                if !first_step && self.path.len() >= 3 && sum & 3 == 2 && seen_pi {
+        for option in 0..self.options[y].len() {
+            let (w, p) = self.options[y][option];
+            let sum = sum + w;
+            let seen_pi = seen_pi || p;
+            for index in 0..self.adjacency[y].len() {
+                let z = self.adjacency[y][index];
+                if z == u {
+                    if !first_step && self.path.len() >= 3 && sum & 3 == 2 && seen_pi {
+                        return true;
+                    }
+                    continue;
+                }
+                if self.on_path[z] || self.distance[z] == usize::MAX {
+                    continue;
+                }
+                if self.extend(u, z, limit, sum, seen_pi) {
                     return true;
                 }
-                continue;
-            }
-            if self.on_path[z] || self.distance[z] == usize::MAX {
-                continue;
-            }
-            if self.extend(u, z, limit, sum, seen_pi) {
-                return true;
             }
         }
         self.path.pop();
         self.on_path[y] = false;
         false
+    }
+}
+
+/// Sets the order of the bond `a`--`b` from both ends.
+fn set_bond_order_both<M: MoleculeCore + ?Sized>(molecule: &mut M, a: usize, b: usize, order: BondOrder) {
+    for (from, to) in [(a, b), (b, a)] {
+        if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
+            for bond in bonds.iter_mut() {
+                if bond.target() == to {
+                    bond.bond_order = order;
+                }
+            }
+        }
     }
 }

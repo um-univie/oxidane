@@ -544,7 +544,7 @@ pub fn index_sorted_neighbors<M: crate::molecule::base::MoleculeCore + ?Sized>(
 /// Two assignments describe the same stereochemistry iff they differ by a
 /// proper rotation of the octahedron (see [`OCT_ROTATIONS`]); the 30 rows are
 /// exactly the 720/24 rotation cosets.
-const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
+pub(crate) const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
     [0, 1, 2, 3, 4, 5], // OH1
     [0, 1, 4, 3, 2, 5], // OH2
     [0, 1, 2, 3, 5, 4], // OH3
@@ -579,7 +579,7 @@ const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
 
 /// The 24 proper rotations of the octahedron as permutations of the vertex
 /// labels used in [`OH_VERTEX_TABLE`] (`rot[v]` is the image of vertex `v`).
-const OCT_ROTATIONS: [[u8; 6]; 24] = [
+pub(crate) const OCT_ROTATIONS: [[u8; 6]; 24] = [
     [0, 1, 2, 3, 4, 5],
     [0, 2, 3, 4, 1, 5],
     [0, 3, 4, 1, 2, 5],
@@ -641,7 +641,7 @@ pub fn remap_oh_number(config: u8, old_neighbors: &[usize], new_neighbors: &[usi
 /// Trigonal-bipyramidal `@TB1`..`@TB20` vertex assignments and the descriptor's
 /// symmetry group (D3, order 6), derived from RDKit. Analogous to
 /// [`OH_VERTEX_TABLE`]/[`OCT_ROTATIONS`].
-const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
+pub(crate) const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
     [0, 1, 2, 3, 4],
     [0, 1, 3, 2, 4],
     [0, 1, 2, 4, 3],
@@ -663,7 +663,7 @@ const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
     [1, 2, 4, 0, 3],
     [1, 2, 4, 3, 0],
 ];
-const TB_ROTATIONS: [[u8; 5]; 6] = [
+pub(crate) const TB_ROTATIONS: [[u8; 5]; 6] = [
     [0, 1, 2, 3, 4],
     [0, 2, 3, 1, 4],
     [0, 3, 1, 2, 4],
@@ -674,8 +674,8 @@ const TB_ROTATIONS: [[u8; 5]; 6] = [
 
 /// Square-planar `@SP1`..`@SP3` vertex assignments and symmetry group (D4, order
 /// 8), derived from RDKit.
-const SP_VERTEX_TABLE: [[u8; 4]; 3] = [[0, 1, 2, 3], [0, 2, 1, 3], [0, 1, 3, 2]];
-const SP_ROTATIONS: [[u8; 4]; 8] = [
+pub(crate) const SP_VERTEX_TABLE: [[u8; 4]; 3] = [[0, 1, 2, 3], [0, 2, 1, 3], [0, 1, 3, 2]];
+pub(crate) const SP_ROTATIONS: [[u8; 4]; 8] = [
     [0, 1, 2, 3],
     [0, 3, 2, 1],
     [1, 0, 3, 2],

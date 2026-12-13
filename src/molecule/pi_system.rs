@@ -417,25 +417,26 @@ pub struct WrittenOrder {
 /// The bonds considered are the single and double bonds between atoms that each
 /// need exactly one π bond ([`pi_demand`]) and have it from one of these bonds.
 /// The written double bonds are a perfect matching of those atoms. Another
-/// perfect matching is computed with [`crate::molecule::matching::maximum_matching`]
-/// on the atoms in canonical order, where the canonical order is the labeling of
-/// the whole molecule by canonaut with atoms coloured by element, charge, isotope,
-/// membership in the matched set and the π bonds committed outside it. All of
-/// these are the same for every SMILES of one molecule, so the matching is a
-/// function of the molecule alone, up to its automorphisms.
+/// perfect matching is chosen lexicographically
+/// ([`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]):
+/// bonds are offered a double bond in order of the shortest cycle through them,
+/// smallest rings first and bonds in no ring last, ties broken by the canonical
+/// order of the molecule (canonaut, atoms coloured by element, charge, isotope,
+/// membership in the matched set and the π bonds committed outside it). All of
+/// this is the same for every SMILES of one molecule, so the matching is a
+/// function of the molecule alone, up to its automorphisms. Offering small
+/// rings first keeps a benzene ring's own Kekulé structure where a quinoid
+/// alternative exists, so perception sees the sextet, in the spirit of Clar's
+/// rule. A double bond with a stated geometry is a stereo fact and stays where
+/// it was written.
 ///
 /// A forest has at most one perfect matching, so a system without a cycle is
 /// left as written and costs no canonical labeling.
 ///
-/// Which perfect matching is taken is a choice made for uniqueness, not for
-/// chemistry. This is a heuristic with a known failure mode: where the matching
-/// puts a ring's double bonds outside it (a quinoid structure) although a
-/// structure with the ring's own Kekulé form exists, the ring is not perceived
-/// as aromatic, and the written placement is kept. The answer is then still the
-/// same for every writing, but it is the chemically worse reading. Offering the
-/// ring bonds first, in canonical order, with
-/// [`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]
-/// would remove it.
+/// The ring-first order is a heuristic for the chemically preferred Kekulé
+/// structure. Its failure mode is a conjugated system whose aromatic reading
+/// needs a double bond in a larger ring while a smaller ring could take it;
+/// perception then sees fewer aromatic rings than the best structure gives.
 ///
 /// Complexity: one canonical labeling of the molecule (exponential in the worst
 /// case, near-linear for molecular graphs, see canonaut) and one maximum
@@ -541,22 +542,40 @@ pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) ->
         .collect();
     let rank = canonical_ranks(&colors, &neighbours);
 
-    let mut ranked_edges: Vec<(usize, usize)> = edges
+    // Which perfect matching to take: double bonds go first into the smallest
+    // rings, then into larger ones, and last onto bonds in no ring, each tier
+    // in canonical order. A benzene ring next to a quinoid alternative keeps its
+    // own Kekulé structure this way, and perception sees the sextet. The ring
+    // size of a bond is the length of the shortest cycle through it, which
+    // depends on the graph alone (a smallest set of smallest rings would not).
+    let ring_size: Vec<usize> = edges
         .iter()
-        .map(|&(a, b)| (rank[a].min(rank[b]), rank[a].max(rank[b])))
+        .map(|&(a, b)| shortest_cycle_through(&neighbours, a, b, MAX_RING_SIZE))
         .collect();
-    ranked_edges.sort_unstable();
-    let partner = crate::molecule::matching::maximum_matching(n, &ranked_edges);
-    // The written placement is a perfect matching of these atoms, so a maximum
-    // matching is perfect too. Should it not be, the written placement is kept
-    // rather than one that loses a π bond.
-    if (0..n).any(|atom| matched[atom] && partner[rank[atom]].is_none()) {
+    let mut order: Vec<usize> = (0..edges.len()).collect();
+    order.sort_by_key(|&edge| {
+        let (a, b) = edges[edge];
+        (ring_size[edge], rank[a].min(rank[b]), rank[a].max(rank[b]))
+    });
+    let priority: Vec<(usize, bool)> = order.iter().map(|&edge| (edge, true)).collect();
+    let degree: Vec<usize> = (0..n).map(|atom| usize::from(matched[atom])).collect();
+    let Some(taken) = crate::molecule::matching::lexicographic_degree_constrained_subgraph(
+        n, &edges, &degree, &priority,
+    ) else {
+        // The written placement is a perfect matching of these atoms, so this
+        // has a solution; should it not, the written placement is kept.
         return Vec::new();
-    }
+    };
+    let partner_of = |a: usize, b: usize| {
+        edges
+            .iter()
+            .position(|&edge| edge == (a.min(b), a.max(b)))
+            .is_some_and(|index| taken[index])
+    };
 
     let mut changed = Vec::new();
     for &(a, b) in &edges {
-        let paired = partner[rank[a]] == Some(rank[b]);
+        let paired = partner_of(a, b);
         let wanted = if paired {
             BondOrder::Double
         } else {
@@ -668,6 +687,38 @@ fn union(parent: &mut [usize], a: usize, b: usize) -> bool {
     }
     parent[ra.max(rb)] = ra.min(rb);
     true
+}
+
+/// Ring sizes beyond this are treated as no ring; it matches the longest cycle
+/// aromaticity perception considers (`AROMATIC_PATH_DEPTH`).
+const MAX_RING_SIZE: usize = 24;
+
+/// Length of the shortest cycle through the edge `a`--`b`, or `usize::MAX` when
+/// there is none of at most `limit` atoms: one plus the shortest path from `a`
+/// to `b` that avoids the edge, by breadth-first search.
+fn shortest_cycle_through(neighbours: &[Vec<usize>], a: usize, b: usize, limit: usize) -> usize {
+    let mut distance = vec![usize::MAX; neighbours.len()];
+    let mut queue = std::collections::VecDeque::new();
+    distance[a] = 0;
+    queue.push_back(a);
+    while let Some(atom) = queue.pop_front() {
+        if distance[atom] + 1 >= limit {
+            break;
+        }
+        for &next in &neighbours[atom] {
+            if atom == a && next == b {
+                continue;
+            }
+            if distance[next] == usize::MAX {
+                distance[next] = distance[atom] + 1;
+                if next == b {
+                    return distance[next] + 1;
+                }
+                queue.push_back(next);
+            }
+        }
+    }
+    usize::MAX
 }
 
 /// Whether the graph on `n` vertices with these edges contains a cycle.

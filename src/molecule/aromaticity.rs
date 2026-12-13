@@ -481,6 +481,11 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         // molecule is the reader's job, not perception's -- see
         // `SmilesParseOptions`.
         let _ = self.localize_aromatic_bonds();
+        // The written Kekulé structure is notation wherever the conjugated
+        // system has more than one: perceive from one that depends on the
+        // molecule alone, and give the written one back afterwards where it is
+        // not part of an aromatic system (see `restore_written_outside`).
+        let written_placement = crate::molecule::pi_system::canonical_kekule_structure(self);
 
         let atoms_in_cycles =
             (0..num_atoms).filter(|index| atoms_in_rings_placeholder.contains(*index));
@@ -522,6 +527,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             .iter()
             .all(|flag| *flag == AromaticityFlag::NotAromatic)
         {
+            crate::molecule::pi_system::restore_written_outside(self, &written_placement, &[]);
             return Ok(());
         }
 
@@ -532,6 +538,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             .iter()
             .all(|flag| *flag == AromaticityFlag::NotAromatic)
         {
+            crate::molecule::pi_system::restore_written_outside(self, &written_placement, &[]);
             return Ok(());
         }
 
@@ -606,6 +613,19 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             if !kekulization.unsatisfied.is_empty() {
                 aromatic_bonds.retain(|&(first, _)| !kekulization.is_atom_deficient(first));
             }
+        }
+
+        if !written_placement.is_empty() {
+            let mut in_aromatic_system = vec![false; self.len()];
+            for &(first, second) in aromatic_bonds.iter() {
+                in_aromatic_system[first] = true;
+                in_aromatic_system[second] = true;
+            }
+            crate::molecule::pi_system::restore_written_outside(
+                self,
+                &written_placement,
+                &in_aromatic_system,
+            );
         }
 
         for atom_index in 0..self.len() {

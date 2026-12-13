@@ -394,3 +394,276 @@ pub fn kekulize<M: MoleculeCore + ?Sized>(molecule: &M, aromatic: &BondSet) -> K
         unsatisfied,
     }
 }
+
+/// A bond whose order [`canonical_kekule_structure`] changed, with the order it
+/// was written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrittenOrder {
+    pub first: usize,
+    pub second: usize,
+    pub order: BondOrder,
+}
+
+/// Replaces the written placement of double bonds in every conjugated system
+/// by one that depends only on the σ-graph, and returns the bonds it changed.
+///
+/// Aromaticity perception counts π electrons ring by ring, and an atom whose
+/// double bond leaves the ring counts differently from one whose double bond
+/// stays in it. Where a conjugated system has more than one Kekulé structure,
+/// the written one therefore decides what is perceived, and two SMILES of one
+/// molecule can be perceived differently. This function removes that freedom.
+///
+/// The bonds considered are the single and double bonds between atoms that each
+/// need exactly one π bond ([`pi_demand`]) and have it from one of these bonds.
+/// The written double bonds are a perfect matching of those atoms. Another
+/// perfect matching is computed with [`crate::molecule::matching::maximum_matching`]
+/// on the atoms in canonical order, where the canonical order is the labeling of
+/// the whole molecule by canonaut with atoms coloured by element, charge, isotope,
+/// membership in the matched set and the π bonds committed outside it. All of
+/// these are the same for every SMILES of one molecule, so the matching is a
+/// function of the molecule alone, up to its automorphisms.
+///
+/// A forest has at most one perfect matching, so a system without a cycle is
+/// left as written and costs no canonical labeling.
+///
+/// Complexity: one canonical labeling of the molecule (exponential in the worst
+/// case, near-linear for molecular graphs, see canonaut) and one maximum
+/// matching, `O(V E)` with the blossom algorithm of Edmonds (1965).
+pub fn canonical_kekule_structure<M: MoleculeCore + ?Sized>(molecule: &mut M) -> Vec<WrittenOrder> {
+    let n = molecule.atomic_numbers().len();
+    let demand = pi_demands(molecule);
+    let mut considered: Vec<(usize, usize)> = Vec::new();
+    let mut double_inside = vec![0u8; n];
+    let mut committed_outside = vec![0u8; n];
+    for atom in 0..n {
+        let Some(bonds) = molecule.get_atom_bonds(atom) else {
+            continue;
+        };
+        for bond in bonds {
+            let target = bond.target();
+            let order = bond.bond_order();
+            let inside = demand[atom] == 1
+                && demand.get(target) == Some(&1)
+                && matches!(order, BondOrder::Single | BondOrder::Double);
+            if inside {
+                if order == BondOrder::Double {
+                    double_inside[atom] += 1;
+                }
+                if atom < target {
+                    considered.push((atom, target));
+                }
+            } else {
+                committed_outside[atom] += match order {
+                    BondOrder::Double => 1,
+                    BondOrder::Triple => 2,
+                    _ => 0,
+                };
+            }
+        }
+    }
+    // Matched atoms: one double bond among the considered ones and nothing
+    // committed elsewhere. An atom left without its π bond (a radical) or with
+    // it outside keeps every bond as written.
+    let matched: Vec<bool> = (0..n)
+        .map(|atom| demand[atom] == 1 && double_inside[atom] == 1 && committed_outside[atom] == 0)
+        .collect();
+    let edges: Vec<(usize, usize)> = considered
+        .into_iter()
+        .filter(|&(a, b)| matched[a] && matched[b])
+        .collect();
+    if !has_cycle(n, &edges) {
+        return Vec::new();
+    }
+
+    let colors: Vec<(u8, i8, u16, bool, u8)> = (0..n)
+        .map(|atom| {
+            (
+                molecule.atomic_numbers()[atom],
+                molecule.charges().get(atom).copied().unwrap_or(0),
+                molecule
+                    .isotopes()
+                    .and_then(|isotopes| isotopes.get(atom).copied())
+                    .unwrap_or(0),
+                matched[atom],
+                committed_outside[atom],
+            )
+        })
+        .collect();
+    let neighbours: Vec<Vec<usize>> = (0..n)
+        .map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .map(|bond| bond.target())
+                .filter(|&target| target != atom && target < n)
+                .collect()
+        })
+        .collect();
+    let rank = canonical_ranks(&colors, &neighbours);
+
+    let mut ranked_edges: Vec<(usize, usize)> = edges
+        .iter()
+        .map(|&(a, b)| (rank[a].min(rank[b]), rank[a].max(rank[b])))
+        .collect();
+    ranked_edges.sort_unstable();
+    let partner = crate::molecule::matching::maximum_matching(n, &ranked_edges);
+    // The written placement is a perfect matching of these atoms, so a maximum
+    // matching is perfect too. Should it not be, the written placement is kept
+    // rather than one that loses a π bond.
+    if (0..n).any(|atom| matched[atom] && partner[rank[atom]].is_none()) {
+        return Vec::new();
+    }
+
+    let mut changed = Vec::new();
+    for &(a, b) in &edges {
+        let paired = partner[rank[a]] == Some(rank[b]);
+        let wanted = if paired {
+            BondOrder::Double
+        } else {
+            BondOrder::Single
+        };
+        let written = bond_order_between(molecule, a, b);
+        if written != Some(wanted) {
+            changed.push(WrittenOrder {
+                first: a,
+                second: b,
+                order: written.unwrap_or(BondOrder::Single),
+            });
+            set_order(molecule, a, b, wanted);
+        }
+    }
+    changed
+}
+
+/// Puts back the written order of every changed bond whose alternating
+/// component touches no atom in `keep_canonical`.
+///
+/// The written and the canonical Kekulé structure differ on vertex-disjoint
+/// alternating cycles. A cycle through an aromatic atom is a difference of
+/// notation and stays canonical. A cycle that touches no aromatic atom is a
+/// difference SMILES semantics keeps, as in a non-aromatic conjugated ring,
+/// and gets its written placement back. No atom of such a cycle is aromatic,
+/// and the double bonds of aromatic atoms are not part of it, so restoring it
+/// cannot change what was perceived.
+pub fn restore_written_outside<M: MoleculeCore + ?Sized>(
+    molecule: &mut M,
+    changed: &[WrittenOrder],
+    keep_canonical: &[bool],
+) {
+    if changed.is_empty() {
+        return;
+    }
+    let n = molecule.atomic_numbers().len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    for written in changed {
+        union(&mut parent, written.first, written.second);
+    }
+    let mut touches = vec![false; n];
+    for written in changed {
+        for atom in [written.first, written.second] {
+            if keep_canonical.get(atom).copied().unwrap_or(false) {
+                let root = find(&mut parent, atom);
+                touches[root] = true;
+            }
+        }
+    }
+    let restore_these: Vec<WrittenOrder> = changed
+        .iter()
+        .copied()
+        .filter(|written| {
+            let root = find(&mut parent, written.first);
+            !touches[root]
+        })
+        .collect();
+    restore(molecule, &restore_these);
+}
+
+fn restore<M: MoleculeCore + ?Sized>(molecule: &mut M, changed: &[WrittenOrder]) {
+    for written in changed {
+        set_order(molecule, written.first, written.second, written.order);
+    }
+}
+
+fn bond_order_between<M: MoleculeCore + ?Sized>(
+    molecule: &M,
+    a: usize,
+    b: usize,
+) -> Option<BondOrder> {
+    molecule
+        .get_atom_bonds(a)?
+        .iter()
+        .find(|bond| bond.target() == b)
+        .map(|bond| bond.bond_order())
+}
+
+fn set_order<M: MoleculeCore + ?Sized>(
+    molecule: &mut M,
+    first: usize,
+    second: usize,
+    order: BondOrder,
+) {
+    for (from, to) in [(first, second), (second, first)] {
+        if let Some(bonds) = molecule.atom_bonds_mut().get_mut(from) {
+            for bond in bonds.iter_mut() {
+                if bond.target() == to {
+                    bond.bond_order = order;
+                }
+            }
+        }
+    }
+}
+
+fn find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn union(parent: &mut [usize], a: usize, b: usize) -> bool {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra == rb {
+        return false;
+    }
+    parent[ra.max(rb)] = ra.min(rb);
+    true
+}
+
+/// Whether the graph on `n` vertices with these edges contains a cycle.
+fn has_cycle(n: usize, edges: &[(usize, usize)]) -> bool {
+    let mut parent: Vec<usize> = (0..n).collect();
+    edges.iter().any(|&(a, b)| !union(&mut parent, a, b))
+}
+
+/// Canonical rank of every atom, atoms coloured by `colors`: isomorphic inputs
+/// with corresponding colours get ranks that correspond under an isomorphism.
+fn canonical_ranks<C: Ord + Clone>(colors: &[C], neighbours: &[Vec<usize>]) -> Vec<usize> {
+    let n = colors.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let bits = usize::BITS as usize;
+    let words = n.div_ceil(bits);
+    let mut matrix = vec![0usize; n * words];
+    for (a, list) in neighbours.iter().enumerate() {
+        for &b in list {
+            matrix[a * words + b / bits] |= 1usize << (bits - 1 - b % bits);
+        }
+    }
+    let mut distinct: Vec<C> = colors.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let color_index: Vec<u32> = colors
+        .iter()
+        .map(|color| distinct.binary_search(color).unwrap_or(0) as u32)
+        .collect();
+    let mut manager = canonaut::structs::CanonautManager::new(n);
+    manager.canonize_with_colors(&matrix, &color_index);
+    let mut rank = vec![0; n];
+    for (position, &atom) in manager.labeling().iter().enumerate() {
+        rank[atom as usize] = position;
+    }
+    rank
+}

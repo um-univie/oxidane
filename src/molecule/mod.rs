@@ -32,6 +32,7 @@ pub mod stereo_edit;
 pub mod stereocentres;
 mod substructure;
 pub mod tautomer;
+pub mod tautomer_key_reader;
 pub mod topology;
 pub mod traits;
 pub mod utils;

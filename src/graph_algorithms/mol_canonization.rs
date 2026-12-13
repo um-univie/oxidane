@@ -905,11 +905,13 @@ impl Canonizer {
     /// unique. The colour is Aut-invariant by construction -- it reads the tag
     /// against the orbits, which every way of writing the molecule agrees on --
     /// so each pass is as canonical as the one before it. Passes strictly
-    /// refine, hence terminate; the bound is there only to keep the cost of a
-    /// pathological case finite.
+    /// refine, hence terminate.
     fn split_orbits_by_stereo<T: Molecule + Clone + ToSMILES>(&mut self, molecule: &mut T) {
-        const MAX_PASSES: usize = 4;
-        for _ in 0..MAX_PASSES {
+        // Every pass splits at least one orbit, and there are fewer orbits than
+        // atoms, so the loop ends after at most as many passes as there are
+        // atoms. No other bound is set: stopping earlier stops at a point the
+        // input order chose, which is not a canonical one.
+        for _ in 0..molecule.atomic_numbers().len().max(1) {
             if self.automorphisms.is_empty() || !molecule.is_chiral() {
                 return;
             }

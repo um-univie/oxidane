@@ -1704,18 +1704,13 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
         }
 
         // Recompute cis/trans classes for each double bond from the captured
-        // sides, so `class(a) != class(b)` still means the new first single-bond
-        // neighbors are trans.
+        // sides, so `class(a) != class(b)` still means the new reference
+        // substituents are trans.
         for &(old_a, old_b) in &cistrans_bonds {
             let a = inverse_mapping[old_a];
             let b = inverse_mapping[old_b];
             let side_of_first = |carbon: usize, partner: usize| -> Option<bool> {
-                let sub0 = mol
-                    .get_atom_bonds(carbon)?
-                    .iter()
-                    .filter(|bo| bo.bond_order() != BondOrder::Double && bo.target() != partner)
-                    .map(|bo| bo.target())
-                    .next()?;
+                let sub0 = cis_trans_reference(mol.get_atom_bonds(carbon)?, partner)?;
                 // The side was captured per (carbon, sub) under the old indexing,
                 // because a linker atom is a substituent of two double bonds.
                 cistrans_sides
@@ -1755,8 +1750,9 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
 /// The two atoms of a bond, as atom indices.
 type AtomPair = (usize, usize);
 
-/// For a double bond `a=b`, the first single neighbor of `a` defines the down
-/// side; the first single neighbor of `b` is on the same side iff the classes are
+/// For a double bond `a=b`, the reference substituent of `a`
+/// ([`cis_trans_reference`]) defines the down side; that of `b` is on the same
+/// side iff the classes are
 /// equal (cis). The second neighbor on each carbon takes the opposite side. These
 /// sides are invariant under relabeling, so classes can be rebuilt from them.
 pub(crate) fn compute_cistrans_sides<T: Molecule>(
@@ -1800,18 +1796,9 @@ pub(crate) fn compute_cistrans_sides<T: Molecule>(
             continue;
         }
 
-        let subs_a: Vec<usize> = bonds_a
-            .iter()
-            .filter(|bo| bo.bond_order() != BondOrder::Double)
-            .map(|bo| bo.target())
-            .collect();
-        let subs_b: Vec<usize> = mol
-            .get_atom_bonds(b)
-            .unwrap_or_default()
-            .iter()
-            .filter(|bo| bo.bond_order() != BondOrder::Double && bo.target() != a)
-            .map(|bo| bo.target())
-            .collect();
+        let subs_a: Vec<usize> = cis_trans_substituents(bonds_a, b).collect();
+        let subs_b: Vec<usize> =
+            cis_trans_substituents(mol.get_atom_bonds(b).unwrap_or_default(), a).collect();
         if subs_a.is_empty() || subs_b.is_empty() {
             continue;
         }

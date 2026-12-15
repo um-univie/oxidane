@@ -6,6 +6,7 @@ use crate::atom::{BOND_CAPACITY, WILDCARD_ATOMIC_NUMBER, WILDCARD_SYMBOL};
 pub use crate::int_map::IntMap;
 use crate::molecule::aromaticity::{AromaticityModel, default_aromaticity_model};
 use crate::molecule::graph::Node;
+use crate::molecule::chirality::{cis_trans_reference, cis_trans_substituents};
 pub use crate::{
     molecule::bond::{BondOrder, BondTarget},
     molecule::chirality::ChiralClass,
@@ -2368,12 +2369,7 @@ pub(crate) trait SmilesInternals: ToSMILES {
             let s = found.next()?;
             found.next().is_none().then_some(s)
         };
-        let first_sub = |x: usize| {
-            bonds(x)
-                .iter()
-                .find(|bo| bo.bond_order() != BondOrder::Double)
-                .map(|bo| bo.target())
-        };
+        let first_sub = |x: usize| cis_trans_reference(bonds(x), partner[x]);
         let hydrogen_of = |x: usize| {
             bonds(x)
                 .iter()
@@ -2889,18 +2885,9 @@ pub(crate) trait SmilesInternals: ToSMILES {
                 continue;
             }
 
-            let subs_a: Vec<usize> = bonds_a
-                .iter()
-                .filter(|bo| bo.bond_order() != BondOrder::Double)
-                .map(|bo| bo.target())
-                .collect();
-            let subs_b: Vec<usize> = self
-                .get_atom_bonds(b)
-                .unwrap_or_default()
-                .iter()
-                .filter(|bo| bo.bond_order() != BondOrder::Double && bo.target() != a)
-                .map(|bo| bo.target())
-                .collect();
+            let subs_a: Vec<usize> = cis_trans_substituents(bonds_a, b).collect();
+            let subs_b: Vec<usize> =
+                cis_trans_substituents(self.get_atom_bonds(b).unwrap_or_default(), a).collect();
             if subs_a.is_empty() || subs_b.is_empty() {
                 continue;
             }

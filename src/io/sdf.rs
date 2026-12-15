@@ -190,13 +190,13 @@ fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
         if !molecule.is_potential_cis_trans(neighbours) {
             continue;
         }
-        let partner = neighbours
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target());
-        if partner
-            .is_some_and(|partner| undefined.contains(&(index.min(partner), index.max(partner))))
-        {
+        // Any double bond at the atom marked "either" withholds its geometry;
+        // an end can carry a second double bond (`P(=S)=C`).
+        if neighbours.iter().any(|bond| {
+            let partner = bond.target();
+            bond.bond_order() == BondOrder::Double
+                && undefined.contains(&(index.min(partner), index.max(partner)))
+        }) {
             continue;
         }
         let class = molecule.determine_cis_trans_chirality(index, neighbours, &mut classes);

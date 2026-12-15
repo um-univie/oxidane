@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
     use crate::io::parse_sdf_file;
     use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
     use crate::prelude::*;
@@ -38,6 +39,33 @@ mod tests {
                 embedded.to_smiles(),
                 smiles,
                 "SMILES -> embed_3d -> identify_chiral_classes -> to_smiles should reproduce the input tag"
+            );
+        }
+    }
+
+    /// A phosphorus with a second double bond is a cis/trans end whichever of
+    /// its double bonds is listed first, and perception from coordinates
+    /// stores the class the SMILES reader would. Each isomer survives
+    /// SMILES -> 3D -> classes from coordinates -> canonical SMILES.
+    #[test]
+    fn a_phosphorus_with_two_double_bonds_keeps_its_geometry_through_3d() {
+        for smiles in [
+            "C/C(=P(=S)/N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            "C/C(=P(=S)\\N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            "C/C=P(/C)=O",
+            "C/C=P(\\C)=O",
+            "S=P(/C)=C/C",
+        ] {
+            let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
+            let mut embedded = mol.embed_3d().unwrap();
+            embedded.chiral_classes = None;
+            embedded.identify_chiral_classes();
+            let expected = canonicalize_and_sort_smiles(smiles, false).unwrap();
+            assert!(expected.contains('/'), "{smiles} -> {expected}");
+            assert_eq!(
+                canonicalize_and_sort_smiles(&embedded.to_smiles(), false).unwrap(),
+                expected,
+                "{smiles}"
             );
         }
     }

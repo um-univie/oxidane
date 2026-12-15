@@ -6,7 +6,7 @@ use crate::io::SmilesInternals;
 use crate::molecule::chirality::{
     ChiralClass, index_sorted_allene_carriers, index_sorted_neighbors, tetrahedral_tag_for_order,
 };
-use crate::molecule::{MolecularGraph, base::MoleculeCore, bond::BondOrder};
+use crate::molecule::{MolecularGraph, base::MoleculeCore};
 
 /// Invalid product-to-source atom correspondence.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,15 +147,13 @@ impl MolecularGraph {
                 continue;
             }
             let (a, b) = (destination[old_a].unwrap(), destination[old_b].unwrap());
-            let first_side = |new: usize, old: usize| {
-                self.atom_bonds()[new]
-                    .iter()
-                    .find(|bond| bond.bond_order() != BondOrder::Double)
-                    .and_then(|bond| origins[bond.target()])
+            let first_side = |new: usize, old: usize, partner: usize| {
+                crate::molecule::chirality::cis_trans_reference(&self.atom_bonds()[new], partner)
+                    .and_then(|reference| origins[reference])
                     .and_then(|old_neighbor| sides.get(&(old, old_neighbor)))
                     .copied()
             };
-            if let (Some(side_a), Some(side_b)) = (first_side(a, old_a), first_side(b, old_b)) {
+            if let (Some(side_a), Some(side_b)) = (first_side(a, old_a, b), first_side(b, old_b, a)) {
                 classes[a] = ChiralClass::CisTransCounterclockwise;
                 classes[b] = if side_a == side_b {
                     ChiralClass::CisTransCounterclockwise

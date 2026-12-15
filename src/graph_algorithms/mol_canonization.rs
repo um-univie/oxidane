@@ -57,11 +57,7 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
             continue;
         }
         let bonds = &molecule.atom_bonds()[atom];
-        let Some(partner) = bonds
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target())
-        else {
+        let Some(partner) = cis_trans_partner(molecule, atom) else {
             continue;
         };
         let substituents: Vec<usize> = bonds

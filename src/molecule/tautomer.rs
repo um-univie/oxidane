@@ -2021,8 +2021,10 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
             .iter()
             .any(|group| group.endpoints.contains(&atom))
     };
-    // A cumulene centre ends two double bonds and carries one class, and which
-    // of them it is about is not a question this needs to answer.
+    // An atom carries one class, so it can state the geometry of one double
+    // bond: the one whose other end carries a class too. A phosphorus with
+    // `P=S` beside a marked `P=C` qualifies; a cumulene centre whose two
+    // double bonds both lead to classed atoms does not.
     let cumulene_free = |molecule: &M, fixed: &BondSet, atom: usize| {
         molecule
             .get_atom_bonds(atom)
@@ -2030,7 +2032,11 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
             .iter()
             .filter(|bond| {
                 let edge = (atom.min(bond.target()), atom.max(bond.target()));
-                fixed.contains(&edge) || bond.bond_order() == BondOrder::Double
+                (fixed.contains(&edge) || bond.bond_order() == BondOrder::Double)
+                    && matches!(
+                        molecule.get_chiral_class(bond.target()),
+                        ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                    )
             })
             .count()
             == 1

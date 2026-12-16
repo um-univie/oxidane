@@ -289,3 +289,25 @@ fn an_atom_ending_two_marked_double_bonds_keeps_neither_geometry() {
         assert_eq!(form, &canonical[0], "{smiles}");
     }
 }
+
+/// A phosphorus with `P=S` beside a marked `P=C` states the geometry of the
+/// `P=C`, whose other end carries the partner class, and keeps it through
+/// tautomer normalization when the molecule has a tautomeric group elsewhere:
+/// the normalized tautomer has the key of its input (PubChem CID 16143708).
+#[test]
+fn a_thiophosphoryl_ylide_keeps_its_geometry_in_the_normalized_tautomer() {
+    use oxidane::molecule::tautomer::normalized_smiles;
+    let rules = TautomerRules::new();
+    for smiles in [
+        "C1=CC=C(C=C1)/P(=C/C2=CC=C(C=C2)[N+](=O)[O-])=S",
+        "C/P(=C/c1ccc(O)cc1)=S",
+    ] {
+        let normalized = normalized_smiles(smiles, &rules).unwrap();
+        assert!(normalized.contains('/'), "{smiles} -> {normalized}");
+        assert_eq!(
+            tautomer_key_from_smiles(&normalized, &rules).unwrap(),
+            tautomer_key_from_smiles(smiles, &rules).unwrap(),
+            "{smiles}"
+        );
+    }
+}

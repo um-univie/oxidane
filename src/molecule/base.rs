@@ -1531,8 +1531,11 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // element at its charge: the phosphorus of a phosphaalkene `P=C` is at
         // its valence of three and has nothing to unfold.
         let above_lowest_valence = |molecule: &Self, atom: usize| {
-            effective_valency(molecule.get_atomic_number(atom), molecule.get_atom_charge(atom))
-                .is_some_and(|lowest| molecule.actual_valency(atom) > lowest)
+            effective_valency(
+                molecule.get_atomic_number(atom),
+                molecule.get_atom_charge(atom),
+            )
+            .is_some_and(|lowest| molecule.actual_valency(atom) > lowest)
         };
         // A centre that may exceed the octet is at a valence it can have when
         // the electrons left after its bonds and charge fill whole lone pairs:

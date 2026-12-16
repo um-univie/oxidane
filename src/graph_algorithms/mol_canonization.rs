@@ -466,16 +466,29 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
-        let delocalized = mark_delocalized_resonance(&mut molecule);
+        let units = mark_delocalized_resonance(&mut molecule);
+        // Each atom's π count is carried through the labeling by its original
+        // index, because the delocalized bonds no longer show it and an atom
+        // can hold two (a cumulated `=C=` in a ring).
+        let atom_count = molecule.atomic_numbers().len();
+        let classes = units.as_ref().map(|_| {
+            molecule
+                .atom_classes_mut()
+                .replace((0..atom_count).collect())
+        });
         let mut canonical = match self.clear_tags_that_are_not_stereogenic(&mut molecule) {
             Some(canonical) => canonical,
             None => self.canonize_settled(molecule),
         };
-        if delocalized {
+        if let (Some(units), Some(classes)) = (units, classes) {
+            let origins = canonical.atom_classes().clone().unwrap_or_default();
+            let required: Vec<u8> = origins.iter().map(|&origin| units[origin]).collect();
+            *canonical.atom_classes_mut() =
+                classes.map(|classes| origins.iter().map(|&origin| classes[origin]).collect());
             // The one choice left is which Kekulé structure to write for the
             // bonds marked delocalized. It is made here, in canonical order,
             // and perception then marks the aromatic rings of that structure.
-            localize_in_canonical_order(&mut canonical);
+            localize_in_canonical_order(&mut canonical, &required);
             let _ =
                 self.aromatizer
                     .aromatize(&mut canonical, default_aromaticity_model(), None, false);
@@ -2466,7 +2479,10 @@ mod tests {
 /// labeling (`Canonizer::canonize_perceived`). The components come from
 /// [`crate::molecule::pi_system::kekule_classes`], which depends on the set of
 /// Kekulé structures only.
-fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
+///
+/// Returns each atom's π count ([`crate::molecule::pi_system::pi_units`]) when
+/// any bond was marked, and `None` otherwise.
+fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> Option<Vec<u8>> {
     let n = molecule.atomic_numbers().len();
     let aromatic: Vec<bool> = (0..n)
         .map(|atom| {
@@ -2478,11 +2494,11 @@ fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
         })
         .collect();
     if !aromatic.iter().any(|&a| a) {
-        return false;
+        return None;
     }
     let mut kekule = molecule.clone();
     if kekule.kekulize().is_err() {
-        return false;
+        return None;
     }
     let classes = crate::molecule::pi_system::kekule_classes(&kekule);
     let mut holds_aromatic = rustc_hash::FxHashSet::default();
@@ -2508,27 +2524,24 @@ fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> bool {
             }
         }
     }
-    marked
+    marked.then(|| crate::molecule::pi_system::pi_units(&kekule))
 }
 
 /// Gives the aromatic bonds of a canonically ordered molecule the Kekulé
 /// structure that is lexicographically first in canonical bond order: each
 /// bond, lowest atoms first, takes as many π units as the rest still allows.
 ///
-/// Each atom needs the π bonds it had before marking, its π demand less its
-/// unpaired electrons, less those on its other bonds. The structure is an
+/// Each atom needs the π bonds it had before marking (`units`, in canonical
+/// order), less those on its other bonds. The structure is an
 /// exact-degree subgraph ([`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]),
 /// so atoms with two π bonds and triple bonds are placed too. Where no
 /// structure exists the bonds stay aromatic for perception to localize.
-fn localize_in_canonical_order<T: Molecule>(molecule: &mut T) {
+fn localize_in_canonical_order<T: Molecule>(molecule: &mut T, units: &[u8]) {
     let n = molecule.atomic_numbers().len();
-    let mut required: Vec<usize> = (0..n)
-        .map(|atom| {
-            let demand = crate::molecule::pi_system::pi_demand(molecule, atom).unwrap_or(0);
-            let radicals = molecule.radical_states().get(atom).copied().unwrap_or(0);
-            demand.saturating_sub(radicals) as usize
-        })
-        .collect();
+    if units.len() != n {
+        return;
+    }
+    let mut required: Vec<usize> = units.iter().map(|&u| usize::from(u)).collect();
     let mut bonds: Vec<(usize, usize)> = Vec::new();
     for atom in 0..n {
         for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
@@ -2624,7 +2637,13 @@ impl StereoGadgets {
     /// The vertex of a ligand: a skeleton atom is its own vertex; a hydrogen,
     /// which is not a vertex of the labeled graph, and a lone pair get one of
     /// their own joined to the centre.
-    fn ligand(&mut self, ligand: usize, centre: usize, number_of_heavy_atoms: usize, isotope: u16) -> usize {
+    fn ligand(
+        &mut self,
+        ligand: usize,
+        centre: usize,
+        number_of_heavy_atoms: usize,
+        isotope: u16,
+    ) -> usize {
         if ligand == LONE_PAIR || ligand >= number_of_heavy_atoms {
             // A hydrogen keeps its isotope, so that protium, deuterium and
             // tritium on one centre are told apart.
@@ -2863,9 +2882,15 @@ fn stereo_gadgets<T: Molecule>(
                 let Ok(ligands) = <[usize; 4]>::try_from(ligands) else {
                     continue;
                 };
-                let vertices =
-                    ligands.map(|ligand| {
-                    let isotope = if ligand == LONE_PAIR { 0 } else { molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0) };
+                let vertices = ligands.map(|ligand| {
+                    let isotope = if ligand == LONE_PAIR {
+                        0
+                    } else {
+                        molecule
+                            .isotopes()
+                            .and_then(|isotopes| isotopes.get(ligand).copied())
+                            .unwrap_or(0)
+                    };
                     gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
                 });
                 gadgets.tetrahedron(centre, &ligands, &vertices, stored);
@@ -2879,7 +2904,15 @@ fn stereo_gadgets<T: Molecule>(
                         // A hydrogen on an end of the allene: its vertex hangs
                         // off that end, not off the centre.
                         let end = molecule.atom_bonds()[ligand][0].target();
-                        gadgets.ligand(ligand, end, number_of_heavy_atoms, molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0))
+                        gadgets.ligand(
+                            ligand,
+                            end,
+                            number_of_heavy_atoms,
+                            molecule
+                                .isotopes()
+                                .and_then(|isotopes| isotopes.get(ligand).copied())
+                                .unwrap_or(0),
+                        )
                     } else {
                         ligand
                     }
@@ -2906,7 +2939,10 @@ fn stereo_gadgets<T: Molecule>(
                 let vertices: Vec<usize> = ligands
                     .iter()
                     .map(|&ligand| {
-                        let isotope = molecule.isotopes().and_then(|isotopes| isotopes.get(ligand).copied()).unwrap_or(0);
+                        let isotope = molecule
+                            .isotopes()
+                            .and_then(|isotopes| isotopes.get(ligand).copied())
+                            .unwrap_or(0);
                         gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
                     })
                     .collect();

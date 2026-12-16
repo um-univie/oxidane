@@ -5,8 +5,8 @@ use crate::atom::Atom;
 use crate::atom::{BOND_CAPACITY, WILDCARD_ATOMIC_NUMBER, WILDCARD_SYMBOL};
 pub use crate::int_map::IntMap;
 use crate::molecule::aromaticity::{AromaticityModel, default_aromaticity_model};
-use crate::molecule::graph::Node;
 use crate::molecule::chirality::{cis_trans_reference, cis_trans_substituents};
+use crate::molecule::graph::Node;
 pub use crate::{
     molecule::bond::{BondOrder, BondTarget},
     molecule::chirality::ChiralClass,

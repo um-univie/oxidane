@@ -1199,7 +1199,9 @@ fn nitrogen_trans_across_p_c(smiles: &str) -> Option<bool> {
     let bonds = &molecule.atom_bonds()[phosphorus];
     let carbon = bonds
         .iter()
-        .find(|bond| bond.bond_order() == BondOrder::Double && molecule.atomic_numbers()[bond.target()] == 6)?
+        .find(|bond| {
+            bond.bond_order() == BondOrder::Double && molecule.atomic_numbers()[bond.target()] == 6
+        })?
         .target();
     let nitrogen = bonds
         .iter()
@@ -1253,8 +1255,16 @@ fn a_geometry_follows_its_atoms_when_a_neighbouring_bond_is_respelled() {
         for (spellings, expected) in [(trans, true), (cis, false)] {
             for smiles in spellings {
                 let canonical = canonicalize_and_sort_smiles(smiles, false).unwrap();
-                assert_eq!(nitrogen_trans_across_p_c(smiles), Some(expected), "{smiles}");
-                assert_eq!(nitrogen_trans_across_p_c(&canonical), Some(expected), "{smiles} -> {canonical}");
+                assert_eq!(
+                    nitrogen_trans_across_p_c(smiles),
+                    Some(expected),
+                    "{smiles}"
+                );
+                assert_eq!(
+                    nitrogen_trans_across_p_c(&canonical),
+                    Some(expected),
+                    "{smiles} -> {canonical}"
+                );
             }
         }
         assert_ne!(normalized(trans[1]), normalized(cis[1]));

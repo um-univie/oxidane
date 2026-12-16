@@ -153,7 +153,8 @@ impl MolecularGraph {
                     .and_then(|old_neighbor| sides.get(&(old, old_neighbor)))
                     .copied()
             };
-            if let (Some(side_a), Some(side_b)) = (first_side(a, old_a, b), first_side(b, old_b, a)) {
+            if let (Some(side_a), Some(side_b)) = (first_side(a, old_a, b), first_side(b, old_b, a))
+            {
                 classes[a] = ChiralClass::CisTransCounterclockwise;
                 classes[b] = if side_a == side_b {
                     ChiralClass::CisTransCounterclockwise

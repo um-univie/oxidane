@@ -29,7 +29,10 @@ fn set_order(molecule: &mut MolecularGraph, a: usize, b: usize, order: BondOrder
 }
 
 fn order_of(molecule: &MolecularGraph, a: usize, b: usize) -> Option<BondOrder> {
-    molecule.atom_bonds()[a].iter().find(|bond| bond.target() == b).map(|bond| bond.bond_order())
+    molecule.atom_bonds()[a]
+        .iter()
+        .find(|bond| bond.target() == b)
+        .map(|bond| bond.bond_order())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,7 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         aromaticity: None,
         ..SmilesParseOptions::default()
     };
-    let mut written = MolecularGraph::from_smiles_single_with(smiles, options).map_err(|e| format!("{e:?}"))?;
+    let mut written =
+        MolecularGraph::from_smiles_single_with(smiles, options).map_err(|e| format!("{e:?}"))?;
     written.kekulize()?;
     let classes = kekule_classes(&written);
     let atoms: Vec<usize> = (0..written.len()).filter(|&a| classes.matched[a]).collect();
@@ -61,7 +65,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         for &(a, b) in edges {
-            let other = if a == first { b } else if b == first { a } else { continue };
+            let other = if a == first {
+                b
+            } else if b == first {
+                a
+            } else {
+                continue;
+            };
             if partner[other].is_none() {
                 partner[first] = Some(other);
                 partner[other] = Some(first);
@@ -81,7 +91,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     walk(&atoms, &edges, &mut start, &mut |partner| {
         let difference = edges
             .iter()
-            .filter(|&&(a, b)| (partner[a] == Some(b)) != (order_of(&written, a, b) == Some(BondOrder::Double)))
+            .filter(|&&(a, b)| {
+                (partner[a] == Some(b)) != (order_of(&written, a, b) == Some(BondOrder::Double))
+            })
             .count();
         if best.as_ref().is_none_or(|(d, _)| difference > *d) {
             best = Some((difference, partner.to_vec()));
@@ -90,7 +102,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut other = written.clone();
     if let Some((_, partner)) = &best {
         for &(a, b) in &edges {
-            let order = if partner[a] == Some(b) { BondOrder::Double } else { BondOrder::Single };
+            let order = if partner[a] == Some(b) {
+                BondOrder::Double
+            } else {
+                BondOrder::Single
+            };
             set_order(&mut other, a, b, order);
         }
     }
@@ -99,7 +115,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tagged = written.clone();
     *tagged.atom_classes_mut() = Some((0..written.len()).collect());
     let mut perceived = tagged.clone();
-    perceived.aromatize(oxidane::molecule::aromaticity::default_aromaticity_model(), None, false)?;
+    perceived.aromatize(
+        oxidane::molecule::aromaticity::default_aromaticity_model(),
+        None,
+        false,
+    )?;
     let canonical = Canonizer::new().canonize(&perceived);
     let origins = canonical.atom_classes().clone().unwrap_or_default();
     let mut drawn = written.clone();
@@ -116,7 +136,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let layout = DrawOptions { cleanup: true, ..Default::default() };
+    let layout = DrawOptions {
+        cleanup: true,
+        ..Default::default()
+    };
     let coordinates = written.get_2d_coordinates_with_options(&layout);
     let draw = DrawOptions {
         coordinates: Some(coordinates),
@@ -127,13 +150,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(out.join("canonical.svg"), drawn.to_svg_with_options(&draw))?;
     std::fs::write(
         out.join("alternating.txt"),
-        edges.iter().map(|(a, b)| format!("{a}-{b}\n")).collect::<String>(),
+        edges
+            .iter()
+            .map(|(a, b)| format!("{a}-{b}\n"))
+            .collect::<String>(),
     )?;
     std::fs::write(out.join("aromatic.txt"), aromatic.join("\n") + "\n")?;
     let canonical_of = |molecule: &MolecularGraph| -> Result<String, Box<dyn std::error::Error>> {
         let text = molecule.write_smiles_as_stored();
-        Ok(oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(&text, false)
-            .map_err(|e| format!("{e:?}"))?)
+        Ok(
+            oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(&text, false)
+                .map_err(|e| format!("{e:?}"))?,
+        )
     };
     std::fs::write(
         out.join("canonical.smi"),

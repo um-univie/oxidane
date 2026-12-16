@@ -564,8 +564,14 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
                 .position(|&(b, _)| b == written)
                 .map(|index| kinds[index]);
             let mut seen: Vec<(bool, u8, i8)> = written_kind.into_iter().collect();
-            for (index, &(b, _)) in neighbours.iter().enumerate() {
-                if b == written || !kekule.is_alternating(atom, b) || seen.contains(&kinds[index]) {
+            for (index, &(b, order)) in neighbours.iter().enumerate() {
+                // Only a single bond can take the moved π bond; an atom that
+                // already holds two (a cumulated `=C=`) keeps both where they are.
+                if b == written
+                    || order != BondOrder::Single
+                    || !kekule.is_alternating(atom, b)
+                    || seen.contains(&kinds[index])
+                {
                     continue;
                 }
                 seen.push(kinds[index]);

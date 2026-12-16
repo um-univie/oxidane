@@ -214,3 +214,31 @@ fn writings_with_radicals_hypervalent_centres_and_distannenes_agree() {
         }
     }
 }
+
+/// A ring atom with two π bonds (a cumulated `=C=`) keeps both through
+/// perception: no radicals appear, and every writing gives one form. PubChem
+/// CID 144439943 holds such a ring.
+#[test]
+fn a_cumulated_ring_atom_keeps_its_two_pi_bonds() {
+    let writings = [
+        "CC(C#CC1=CC2=C(C=C1)N=CN2C3=NC(=C=C=N3)N)(C4=NC=CS4)O",
+        "C1=C(N)N=C(N2C=NC3=C2C=C(C#CC(O)(C)C2=NC=CS2)C=C3)N=C=1",
+        "C1=NC(n2c3c(ccc(C#CC(C)(c4sccn4)O)c3)nc2)=NC(N)=C=1",
+        "C1=C=C(N)N=C(n2cnc3ccc(C#CC(c4sccn4)(C)O)cc32)N=1",
+    ];
+    let canonical: Vec<String> = writings
+        .iter()
+        .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
+        .collect();
+    for (smiles, form) in writings.iter().zip(&canonical) {
+        assert_eq!(form, &canonical[0], "{smiles}");
+        assert!(
+            !form.contains("[C]") && !form.contains("[N]"),
+            "{smiles} -> {form}"
+        );
+    }
+    assert_eq!(
+        canonicalize_and_sort_smiles("C1=CC(N)=C=C=N1", false).unwrap(),
+        "NC=1C=CN=C=C=1"
+    );
+}

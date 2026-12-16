@@ -2149,14 +2149,13 @@ fn cis_trans_class_across(
     // second position — and it is every bit as stereogenic; requiring two
     // threw away the configuration of every oxime and hydrazone in the
     // corpus. Three or more is not a double bond geometry at all.
-    let ends_are_stereogenic =
-        [(first, second), (second, first)]
-            .iter()
-            .all(|&(atom, exclude)| {
-                molecule.get_atom_bonds(atom).is_some_and(|bonds| {
-                    (1..=2).contains(&cis_trans_substituents(bonds, exclude).count())
-                })
-            });
+    let ends_are_stereogenic = [(first, second), (second, first)]
+        .iter()
+        .all(|&(atom, exclude)| {
+            molecule.get_atom_bonds(atom).is_some_and(|bonds| {
+                (1..=2).contains(&cis_trans_substituents(bonds, exclude).count())
+            })
+        });
     if !ends_are_stereogenic {
         return ChiralClass::None;
     }

@@ -308,7 +308,7 @@ impl TautomerRules {
     fn is_endpoint_element(&self, atomic_number: u8) -> bool {
         matches!(atomic_number, 7 | 8 | 16 | 34 | 52)
             || (self.carbon_endpoints && atomic_number == 6)
-            || (self.bare_ions() && is_halogen(atomic_number))
+            || (self.bare_ions() && crate::molecule::utils::is_halogen(atomic_number))
     }
 
     /// Whether `atom` can carry a mobile hydrogen. A sulfonyl or sulfinyl
@@ -341,10 +341,6 @@ fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
         }
     }
     component
-}
-
-fn is_halogen(atomic_number: u8) -> bool {
-    matches!(atomic_number, 9 | 17 | 35 | 53)
 }
 
 /// One set of atoms across which hydrogens and negative charges move.
@@ -1130,7 +1126,7 @@ fn perceive_for<M: Molecule + ?Sized>(
         .map(|atom| {
             is_conjugatable_under(molecule, atom, rules.carbon_endpoints)
                 || (rules.bare_ions()
-                    && is_halogen(molecule.atomic_numbers()[atom])
+                    && crate::molecule::utils::is_halogen(molecule.atomic_numbers()[atom])
                     && heavy_degree(molecule, atom) == 0)
         })
         .collect();
@@ -3505,7 +3501,7 @@ fn takes_negative_charge(atomic_number: u8) -> bool {
 fn holds_negative_charge<M: Molecule + ?Sized>(molecule: &M, atom: usize) -> bool {
     let atomic_number = molecule.atomic_numbers()[atom];
     takes_negative_charge(atomic_number)
-        || (is_halogen(atomic_number) && heavy_degree(molecule, atom) == 0)
+        || (crate::molecule::utils::is_halogen(atomic_number) && heavy_degree(molecule, atom) == 0)
 }
 
 /// Selenium and tellurium belong here for the same reason sulfur does, and
@@ -5164,7 +5160,7 @@ fn pair_off_salt_protons(components: &mut [MolecularGraph]) {
             {
                 cations.push((index, atom));
             } else if charge == -1
-                && (endpoint || is_halogen(element))
+                && (endpoint || crate::molecule::utils::is_halogen(element))
                 && !beside_charge(molecule, atom, 1)
             {
                 anions.push((index, atom));

@@ -264,3 +264,28 @@ fn a_ring_with_a_hypervalent_halogen_is_written_kekule_and_reads_back() {
         );
     }
 }
+
+/// An atom marked as the end of two double bonds, a phosphorus `N=P(=N)N`,
+/// can carry the geometry of neither, since a cis/trans class is stored once
+/// per atom. Both are dropped whichever comes first in the numbering, so every
+/// atom order gives one form (PubChem CIDs 58602387, 59092755).
+#[test]
+fn an_atom_ending_two_marked_double_bonds_keeps_neither_geometry() {
+    let writings = [
+        r"C/N=N/N=P(/N=N/C)=N\N=N\C",
+        r"C/N=N/N=P(=N\N=N\C)/N=N/C",
+        r"N(/N=N/C)=P(\N=N\C)=N/N=N/C",
+        r"N(/N=P(/N=N/C)=N\N=N\C)=N\C",
+        r"N(/P(=N/N=N/C)=N/N=N/C)=N\C",
+        r"N(=P(=N/N=N/C)\N=N\C)/N=N/C",
+        r"N(\C)=N/P(=N/N=N/C)=N/N=N/C",
+        r"P(=N\N=N\C)(=N\N=N\C)/N=N/C",
+    ];
+    let canonical: Vec<String> = writings
+        .iter()
+        .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
+        .collect();
+    for (smiles, form) in writings.iter().zip(&canonical) {
+        assert_eq!(form, &canonical[0], "{smiles}");
+    }
+}

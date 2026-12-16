@@ -106,28 +106,32 @@ pub trait MoleculeChirality: MoleculeCore {
                 .map(|bo| bo.target())
                 .filter(|&target| target > a)
                 .collect();
-            let Some((b, (dir_a, up_a), (dir_b, up_b))) = partners
-                .into_iter()
-                .find_map(|target| Some((target, side_of(self, a)?, side_of(self, target)?)))
-            else {
-                continue; // both ends need a directional bond to be stereogenic
-            };
-            let (Some(sub_a0), Some(sub_b0)) = (
-                first_single_neighbor(self, a, b),
-                first_single_neighbor(self, b, a),
-            ) else {
-                continue;
-            };
+            // Every marked double bond is a candidate, so that an atom marked
+            // as the end of two is seen as such and refused below, whichever
+            // of its partners comes first in the numbering.
+            for b in partners {
+                let (Some((dir_a, up_a)), Some((dir_b, up_b))) =
+                    (side_of(self, a), side_of(self, b))
+                else {
+                    continue; // both ends need a directional bond to be stereogenic
+                };
+                let (Some(sub_a0), Some(sub_b0)) = (
+                    first_single_neighbor(self, a, b),
+                    first_single_neighbor(self, b, a),
+                ) else {
+                    continue;
+                };
 
-            if !is_stereogenic_end(self, a) || !is_stereogenic_end(self, b) {
-                continue;
+                if !is_stereogenic_end(self, a) || !is_stereogenic_end(self, b) {
+                    continue;
+                }
+
+                let side_a0 = if sub_a0 == dir_a { up_a } else { !up_a };
+                let side_b0 = if sub_b0 == dir_b { up_b } else { !up_b };
+                let trans = side_a0 != side_b0;
+
+                candidates.push((a, b, trans));
             }
-
-            let side_a0 = if sub_a0 == dir_a { up_a } else { !up_a };
-            let side_b0 = if sub_b0 == dir_b { up_b } else { !up_b };
-            let trans = side_a0 != side_b0;
-
-            candidates.push((a, b, trans));
         }
 
         // A cis/trans tag is stored on an atom, so an atom can hold the
@@ -990,19 +994,31 @@ impl ChiralClassifier for Molecule3D {
     fn determine_cis_trans_chirality(
         &self,
         center_atom_index: usize,
-        center_neighbors: &[BondTarget],
+        _center_neighbors: &[BondTarget],
         chiral_classes: &mut [ChiralClass],
     ) -> ChiralClass {
         // Every double bond is tried: a phosphorus with `P=S` and `P=C` is an
-        // end of the second only, whichever is listed first.
-        center_neighbors
-            .iter()
-            .filter(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| {
-                cis_trans_class_across(self, center_atom_index, bond.target(), chiral_classes)
-            })
-            .find(|&class| class != ChiralClass::None)
-            .unwrap_or(ChiralClass::None)
+        // end of the second only, whichever is listed first. An atom holds
+        // the geometry of one double bond, so a bond with an end that has two
+        // geometric double bonds gets none, as in the SMILES reader.
+        let geometric = |atom: usize| -> Vec<usize> {
+            self.get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .filter(|bond| bond.bond_order() == BondOrder::Double)
+                .map(|bond| bond.target())
+                .filter(|&partner| {
+                    let mut scratch = chiral_classes.to_vec();
+                    cis_trans_class_across(self, atom, partner, &mut scratch) != ChiralClass::None
+                })
+                .collect()
+        };
+        match geometric(center_atom_index)[..] {
+            [partner] if geometric(partner) == [center_atom_index] => {
+                cis_trans_class_across(self, center_atom_index, partner, chiral_classes)
+            }
+            _ => ChiralClass::None,
+        }
     }
 
     /// Determines the chirality of a square planar structure.

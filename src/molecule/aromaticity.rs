@@ -593,6 +593,33 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             }
         }
 
+        // A halogen holds a π bond only when hypervalent, which no aromatic
+        // writing can express and no reader restores from default valences. A
+        // resonance component holding such a halogen is therefore never
+        // aromatic, under any of its Kekulé structures, so that the answer does
+        // not depend on which one was written (PubChem `C1=CCl=C2C(=Cl1)OO2`,
+        // whose dioxete is a six-electron ring only in the structures where
+        // its carbons do not bond to the chlorines).
+        let mut excluded_components = Vec::new();
+        for atom in 0..num_atoms {
+            let component = kekule.component.get(atom).copied().unwrap_or(usize::MAX);
+            if component != usize::MAX
+                && crate::molecule::utils::is_halogen(self.get_atomic_number(atom))
+                && !excluded_components.contains(&component)
+            {
+                excluded_components.push(component);
+            }
+        }
+        if !excluded_components.is_empty() {
+            for atom in 0..num_atoms {
+                let component = kekule.component.get(atom).copied().unwrap_or(usize::MAX);
+                if component != usize::MAX && excluded_components.contains(&component) {
+                    aromaticity_flags[atom] = AromaticityFlag::NotAromatic;
+                    alternatives[atom].clear();
+                }
+            }
+        }
+
         // Reading an aromatic atom back gives it the π bonds of its default
         // valence inside the ring. An atom that may hold more there keeps its
         // place in the ring only if, read back with fewer, it still has a lone

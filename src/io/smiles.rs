@@ -2249,17 +2249,22 @@ pub trait ToSMILES: Molecule + Clone {
     }
 }
 
+/// Whether an element can be written as an aromatic atom: B, C, N, O, Si, P,
+/// S, As, Se and Te, the lowercase symbols of OpenSMILES and Daylight. An
+/// aromatic system holding any other element is written in Kekulé form.
+pub(crate) fn has_aromatic_symbol(atomic_number: u8) -> bool {
+    matches!(atomic_number, 5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52)
+}
+
 /// The helpers behind [`ToSMILES`], kept out of the public API.
 pub(crate) trait SmilesInternals: ToSMILES {
     /// The SMILES writer, with atom classes written or not.
     fn write_smiles(&self, atom_classes: bool) -> String {
         let unwritable = (0..self.len()).any(|atom| {
-            !matches!(
-                self.atomic_numbers()[atom],
-                5 | 6 | 7 | 8 | 14 | 15 | 16 | 33 | 34 | 52
-            ) && self
-                .get_atom_bonds(atom)
-                .is_some_and(|bonds| bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic))
+            !has_aromatic_symbol(self.atomic_numbers()[atom])
+                && self.get_atom_bonds(atom).is_some_and(|bonds| {
+                    bonds.iter().any(|b| b.bond_order() == BondOrder::Aromatic)
+                })
         });
         if unwritable {
             let mut kekule = self.clone();

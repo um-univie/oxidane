@@ -489,9 +489,23 @@ impl Canonizer {
             // bonds marked delocalized. It is made here, in canonical order,
             // and perception then marks the aromatic rings of that structure.
             localize_in_canonical_order(&mut canonical, &required);
+            let kekule = canonical.clone();
             let _ =
                 self.aromatizer
                     .aromatize(&mut canonical, default_aromaticity_model(), None, false);
+            // An aromatic system holding an element with no aromatic symbol,
+            // such as a hypervalent iodine, is written in Kekulé form, and the
+            // Kekulé structure is the one just chosen: a structure found again
+            // from default valences would miss the hypervalent atom's π bond.
+            let unwritable = (0..canonical.len()).any(|atom| {
+                !crate::io::has_aromatic_symbol(canonical.atomic_numbers()[atom])
+                    && canonical.atom_bonds()[atom]
+                        .iter()
+                        .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+            });
+            if unwritable {
+                canonical = kekule;
+            }
         }
         canonical
     }

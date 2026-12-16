@@ -242,3 +242,25 @@ fn a_cumulated_ring_atom_keeps_its_two_pi_bonds() {
         "NC=1C=CN=C=C=1"
     );
 }
+
+/// An aromatic system holding an element without an aromatic symbol (a
+/// hypervalent iodine or chlorine) is written in Kekulé form, and the canonical
+/// form is its own canonical form. PubChem CIDs 142672066 and 140483499.
+#[test]
+fn a_ring_with_a_hypervalent_halogen_is_written_kekule_and_reads_back() {
+    for smiles in [
+        "I=1C=Cc2n(c3ccccc3c2C=1)CCCC",
+        "Cl=1C=c2cc(oc2=CC=1)C(N(O)C(=O)N)C",
+    ] {
+        let once = canonicalize_and_sort_smiles(smiles, false).unwrap();
+        assert!(
+            !once.contains("i1") && !once.contains("cl1"),
+            "{smiles} -> {once}"
+        );
+        assert_eq!(
+            canonicalize_and_sort_smiles(&once, false).unwrap(),
+            once,
+            "{smiles}"
+        );
+    }
+}

@@ -466,6 +466,7 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
+        self.settle_cis_trans_before_resonance(&mut molecule);
         let units = mark_delocalized_resonance(&mut molecule);
         // Each atom's π count is carried through the labeling by its original
         // index, because the delocalized bonds no longer show it and an atom
@@ -508,6 +509,59 @@ impl Canonizer {
             }
         }
         canonical
+    }
+
+    /// Drops the cis/trans descriptors that are not stereogenic before the
+    /// bonds are classified.
+    ///
+    /// A stated geometry holds its bond double in every Kekulé structure, so
+    /// it shapes the resonance components, which bonds are marked delocalized
+    /// and which rings are aromatic. A descriptor that the stereogenicity test
+    /// then drops, because a symmetry undoes its inversion, would have decided
+    /// those for a molecule that no longer states it, and the canonical form,
+    /// read back without it, would come out with other bonds. The test is run
+    /// on a trial copy; the descriptors it drops are taken off the molecule,
+    /// which is perceived again without them, until none is dropped.
+    /// Descriptors only ever go, so this ends.
+    fn settle_cis_trans_before_resonance<T: Molecule + Clone + ToSMILES>(
+        &mut self,
+        molecule: &mut T,
+    ) {
+        let cis_trans = |molecule: &T| -> Vec<usize> {
+            (0..molecule.len())
+                .filter(|&atom| {
+                    matches!(
+                        molecule.get_chiral_class(atom),
+                        ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                    )
+                })
+                .collect()
+        };
+        loop {
+            let stated = cis_trans(molecule);
+            if stated.is_empty() {
+                return;
+            }
+            let mut trial = molecule.clone();
+            let _ = mark_delocalized_resonance(&mut trial);
+            let _ = self.clear_tags_that_are_not_stereogenic(&mut trial);
+            let kept = cis_trans(&trial);
+            if kept.len() == stated.len() {
+                return;
+            }
+            if let Some(classes) = molecule.chiral_classes_mut() {
+                for atom in stated {
+                    if !kept.contains(&atom) {
+                        classes[atom] = ChiralClass::None;
+                    }
+                }
+            }
+            if molecule.localize_aromatic_bonds().is_ok() {
+                let _ =
+                    self.aromatizer
+                        .aromatize(molecule, default_aromaticity_model(), None, false);
+            }
+        }
     }
 
     /// Takes off every stereo tag that does not make a stereoisomer.

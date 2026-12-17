@@ -364,6 +364,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         path_length_limit: Option<usize>,
         strict_flag: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let model = aromaticity_model;
         // A dative bond is a lone pair lent to a metal, not one of the donor's
         // σ bonds, and the electron counts below read an atom's σ bonds as the
         // length of its bond list. Perceiving with the dative bonds set aside
@@ -400,7 +401,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             aromatic_atoms,
             aromatic_bonds,
             visited,
-        } = scratch;
+        } = &mut *scratch;
         // Before any ring is looked for: an aromatic ring is three or more
         // atoms that can each put an orbital into it, and each of them needs
         // two neighbours to have a ring at all. Counting those is one pass over
@@ -748,6 +749,38 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             if !kekulization.unsatisfied.is_empty() {
                 aromatic_bonds.retain(|&(first, _)| !kekulization.is_atom_deficient(first));
             }
+        }
+
+        // A stated geometry holds its bond double in every Kekulé structure
+        // (`pi_system::kekule_classes`), and so shapes which rings above came
+        // out aromatic. If such a bond is itself aromatic now, the geometry is
+        // one the aromatic writing cannot state, and keeping the rings it
+        // shaped while dropping it made the answer depend on whether the
+        // input stated it (PubChem CIDs 88564979, 136447222). Its geometry goes,
+        // on both ends, and perception runs again without it. Geometries only
+        // go, so this ends.
+        let is_cis_trans = |class: Option<&ChiralClass>| {
+            matches!(
+                class,
+                Some(ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise)
+            )
+        };
+        let pinned_aromatic: Vec<usize> = aromatic_bonds
+            .iter()
+            .filter(|&&(first, second)| {
+                self.chiral_classes().is_some_and(|classes| {
+                    is_cis_trans(classes.get(first)) && is_cis_trans(classes.get(second))
+                })
+            })
+            .flat_map(|&(first, second)| [first, second])
+            .collect();
+        if !pinned_aromatic.is_empty() {
+            if let Some(classes) = self.chiral_classes_mut() {
+                for atom in pinned_aromatic {
+                    classes[atom] = ChiralClass::None;
+                }
+            }
+            return self.aromatize_with(scratch, model, path_length_limit, strict_flag);
         }
 
         for atom_index in 0..self.len() {

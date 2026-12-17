@@ -314,3 +314,20 @@ fn a_thiophosphoryl_ylide_keeps_its_geometry_in_the_normalized_tautomer() {
         );
     }
 }
+
+/// A geometry stated on a bond that perception then reads as aromatic is one
+/// the aromatic writing cannot state, so it is dropped and perception runs
+/// again without the bond held double: the rings it would have shaped do not
+/// depend on whether the input stated it. A porphyrin with an iodine in its
+/// macrocycle and stated macrocycle geometries (PubChem CID 88564979).
+#[test]
+fn a_geometry_on_a_bond_read_as_aromatic_does_not_shape_perception() {
+    let stated = r"CCN(C)CCCOC1=CC=C(C=C1)/C/2=C/3\C=CC(=N3)/C=C\4/C=C/C(=C(/C5=I/C(=C\C6=CC=C2N6)/C=C5)\C7=CC=C(C=C7)OCC[N+](CC)(CC)CC)/N4";
+    let unstated: String = stated.chars().filter(|&c| c != '/' && c != '\\').collect();
+    let once = canonicalize_and_sort_smiles(stated, false).unwrap();
+    assert_eq!(canonicalize_and_sort_smiles(&once, false).unwrap(), once);
+    assert_eq!(
+        canonicalize_and_sort_smiles(&unstated, false).unwrap(),
+        once
+    );
+}

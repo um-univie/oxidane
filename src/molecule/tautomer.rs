@@ -2767,6 +2767,42 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     molecule: &M,
     rules: &TautomerRules,
 ) -> Result<M, NormalizationError> {
+    // One pass need not be a fixed point: a pass that falls back to its input
+    // in semipolar normal form can hand the next pass a spelling from which
+    // the solver's answer passes the checks (`C1=CN=P(=O)N=C1` came back as
+    // `[O-][p+]1ncccn1`, and that as `O=[p+]1nccc[n-]1`). Passes are repeated
+    // until one changes nothing, or around a cycle, whose smallest member every
+    // member leads to, so the answer is its own normalized tautomer.
+    let first = normalize_once(canonizer, molecule, rules)?;
+    let mut walked: Vec<(String, M)> = vec![(first.to_smiles(), first)];
+    for _ in 0..MOST_NORMALIZATION_PASSES {
+        let next = normalize_once(canonizer, &walked[walked.len() - 1].1, rules)?;
+        let smiles = next.to_smiles();
+        if let Some(start) = walked.iter().position(|(seen, _)| *seen == smiles) {
+            let smallest = walked[start..]
+                .iter()
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .map(|(_, structure)| structure.clone());
+            return smallest.ok_or(NormalizationError::DidNotConverge);
+        }
+        walked.push((smiles, next));
+    }
+    Err(NormalizationError::DidNotConverge)
+}
+
+/// How many further passes [`try_normalize_with`] makes before it gives up on
+/// reaching a structure it has seen. Every case found in PubChem settles
+/// within two; the bound is a guard against a walk that does not close.
+const MOST_NORMALIZATION_PASSES: usize = 4;
+
+/// One normalization pass: the solver's answer when it reads back as itself,
+/// in semipolar normal form and with the key of its input, and the input in
+/// semipolar normal form otherwise.
+fn normalize_once<M: Molecule + Clone + ToSMILES>(
+    canonizer: &mut Canonizer,
+    molecule: &M,
+    rules: &TautomerRules,
+) -> Result<M, NormalizationError> {
     // The model has no rules for dative bonds: a molecule with one is left
     // as it was given.
     let dative = (0..molecule.atomic_numbers().len()).any(|atom| {
@@ -2785,6 +2821,9 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     // localized), and normalizing that string again gave another tautomer
     // with another key. Such a molecule is left as it was given, in semipolar
     // normal form, which every writing of it reaches.
+    // It must also have the key of its input. The key keeps some spellings
+    // of a charge apart that the solver moves between (`P=[N+]=P` and
+    // `[P+]-N=P`), and an answer in the other spelling had another key.
     let written = normalized.to_smiles();
     let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
         read.len() == 1
@@ -2792,6 +2831,8 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
                 .canonize(&semipolar_normal_form(&read[0]))
                 .to_smiles()
                 == written
+            && tautomer_key_with(canonizer, &read[0], rules)
+                == tautomer_key_with(canonizer, molecule, rules)
     });
     if !stable {
         return Ok(canonizer.canonize(&semipolar_normal_form(molecule)));

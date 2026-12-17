@@ -1706,6 +1706,21 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 && plain(molecule, end)
                 && at_a_valence(molecule, end, charge_after, valency_after)
         };
+        // An anion two positive centres could each fold onto is a choice the
+        // molecule does not make either: `[P+][CH-][S+]` folded onto whichever
+        // centre came first in the numbering. Such an anion stays charge
+        // separated, and a fold onto it already written is undone.
+        let contested = |molecule: &Self, end: usize, centre: usize, frozen: &[bool]| {
+            molecule.atom_bonds()[end].iter().any(|bond| {
+                let other = bond.target();
+                other != centre
+                    && bond.bond_order() == BondOrder::Single
+                    && molecule.get_atom_charge(other) > 0
+                    && hypervalent(molecule.get_atomic_number(other))
+                    && plain(molecule, other)
+                    && !frozen[other]
+            })
+        };
         loop {
             let mut changed = false;
             // Atoms whose bonds alternate between Kekulé structures are left as
@@ -1797,10 +1812,11 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .copied()
                     .filter(|&x| {
                         let rank = fold_rank(self.get_atomic_number(x));
-                        anions.iter().any(|&y| {
-                            fold_rank(self.get_atomic_number(y)) == rank
-                                && !interchangeable(self, &[x, y])
-                        })
+                        contested(self, x, centre, &frozen)
+                            || anions.iter().any(|&y| {
+                                fold_rank(self.get_atomic_number(y)) == rank
+                                    && !interchangeable(self, &[x, y])
+                            })
                     })
                     .collect();
                 for end in undo {
@@ -1845,7 +1861,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             )
                     })
                     .collect();
-                anions.retain(|&end| !frozen[end]);
+                anions.retain(|&end| !frozen[end] && !contested(self, end, centre, &frozen));
                 anions.sort_by_key(|&end| (fold_rank(self.get_atomic_number(end)), end));
                 let bonded = self.actual_valency(centre);
                 // As many as the charge allows, but only so many that the centre

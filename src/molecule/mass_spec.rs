@@ -235,6 +235,9 @@ fn parents_with(
     };
     for component in &mut components {
         repair_spellings(component);
+        // Breaking a metal bond can leave a centre to normalize, as the
+        // `[Se-](=O)(=O)[O-]` of a sodium selenate drawn with an Se-Na bond.
+        *component = crate::molecule::tautomer::semipolar_normal_form(component);
         if options.natural_isotopes {
             component.remove_natural_isotope_labels();
         }
@@ -326,7 +329,7 @@ fn read_back(canonizer: &mut Canonizer, component: &MolecularGraph) -> Molecular
         }
         *again.atom_classes_mut() = Some(carried);
     }
-    canonizer.canonize(&again)
+    canonizer.canonize(&crate::molecule::tautomer::semipolar_normal_form(&again))
 }
 
 /// The largest component, as RDKit's `LargestFragmentChooser` picks it: the

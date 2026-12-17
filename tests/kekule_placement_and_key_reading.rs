@@ -331,3 +331,38 @@ fn a_geometry_on_a_bond_read_as_aromatic_does_not_shape_perception() {
         once
     );
 }
+
+/// The identity levels that merge semipolar spellings agree on records whose
+/// merge involved a choice: a carbanion between two cations stays charge
+/// separated whatever the atom order, a ring phosphine oxide normalizes to
+/// one form from every spelling and that form is its own normalized tautomer,
+/// and a phosphazenium's normalized tautomer has its key (PubChem CIDs
+/// 176441957, 129713218, 23418319).
+#[test]
+fn semipolar_merges_in_the_identity_levels_are_order_free_and_fixed_points() {
+    use oxidane::molecule::tautomer::normalized_smiles;
+    let rules = TautomerRules::new();
+    let normalized = |smiles: &str| normalized_smiles(smiles, &rules).unwrap();
+    let ylide = [
+        "C[S+]([CH-][P+](C1=CC=CC=C1)(C2=CC=CC=C2)C3=CC=CC=C3)C4=CC=CC=C4",
+        "c1ccc(cc1)[P+](c1ccccc1)(c1ccccc1)[CH-][S+](C)c1ccccc1",
+        "C[S+](c1ccccc1)[CH-][P+](c1ccccc1)(c1ccccc1)c1ccccc1",
+    ];
+    let keys: BTreeSet<String> = ylide
+        .iter()
+        .map(|smiles| tautomer_key_from_smiles(smiles, &rules).unwrap())
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    let forms: BTreeSet<String> = ["C1=CN=P(=O)N=C1", "O=[p+]1nccc[n-]1", "[O-][p+]1ncccn1"]
+        .iter()
+        .map(|smiles| normalized(smiles))
+        .collect();
+    assert_eq!(forms.len(), 1, "{forms:?}");
+    let form = forms.into_iter().next().unwrap();
+    assert_eq!(normalized(&form), form);
+    let phosphazenium = "CCCNP(=[N+]=P(N)(N)NCCC)(N)N";
+    assert_eq!(
+        tautomer_key_from_smiles(&normalized(phosphazenium), &rules).unwrap(),
+        tautomer_key_from_smiles(phosphazenium, &rules).unwrap()
+    );
+}

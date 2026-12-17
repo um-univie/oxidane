@@ -1475,7 +1475,12 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                     return 27;
                 }
 
-                if valency != 4 && bond_count != 3 {
+                // A phosphonium with four σ bonds has no orbital left for a
+                // ring, as a quaternary ammonium has none
+                // (`pi_system::is_pi_capable`); counting one made the
+                // charge-separated spelling of a ring phosphine oxide,
+                // `[P+](C)(C)(C)[O-]`, aromatic where `P(=O)` is not.
+                if bond_count > 3 || (valency != 4 && bond_count != 3) {
                     return 0;
                 }
 

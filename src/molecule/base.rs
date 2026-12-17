@@ -1145,9 +1145,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
     /// A bond between a centre and a terminal oxygen, sulfur, selenium or
     /// nitrogen can be drawn as a double bond or as a charge-separated single
     /// one, `S=O` or `[S+][O-]`. The two are one Lewis structure with its
-    /// formal charges counted differently, and nothing else about the molecule
-    /// tells them apart, so canonical SMILES must not either. One rule, read
-    /// off the centre's period, picks the form:
+    /// formal charges counted differently. They are different graphs, and
+    /// canonical SMILES keep them apart; the normalized tautomer, the tautomer
+    /// key and the parent compound apply this rule first and so give them one
+    /// form. One rule, read off the centre's period, picks the form:
     ///
     /// * **Period 2.** Nitrogen has no valence above three, so a neutral
     ///   nitrogen with more bonds than that, and a double or triple bond to a
@@ -1218,6 +1219,67 @@ pub(crate) trait CoreInternals: MoleculeCore {
             if state(self) == before {
                 break;
             }
+        }
+    }
+
+    /// Reads a neutral nitrogen with more than three bonds, which no valence
+    /// of nitrogen allows, as its charge-separated form: `CN(=O)=O` is the
+    /// nitro group `C[N+](=O)[O-]`, `c1ccn(=O)cc1` the N-oxide, `CN=N#N` the
+    /// azide `CN=[N+]=[N-]`. One double or triple bond to a terminal partner
+    /// is lowered, a chalcogen before a nitrogen, then the lighter element and
+    /// isotope. This is the only reading such a nitrogen has, so it repairs
+    /// the input rather than choosing between spellings, and readers apply it
+    /// alone; the merging of valid spellings is
+    /// [`CoreInternals::normalize_semipolar_bonds`].
+    fn separate_pentavalent_nitrogen(&mut self) {
+        for centre in 0..self.len() {
+            if self.get_atomic_number(centre) != 7
+                || self.get_atom_charge(centre) != 0
+                || self.actual_valency(centre) <= 3
+            {
+                continue;
+            }
+            let partner = self.get_atom_bonds(centre).and_then(|bonds| {
+                bonds
+                    .iter()
+                    .filter(|bond| {
+                        matches!(bond.bond_order(), BondOrder::Double | BondOrder::Triple)
+                            && self.get_atom_charge(bond.target()) == 0
+                            && matches!(self.get_atomic_number(bond.target()), 7 | 8 | 16 | 34)
+                            && self
+                                .get_atom_bonds(bond.target())
+                                .is_some_and(|other| other.len() == 1)
+                    })
+                    .map(|bond| (bond.target(), bond.bond_order()))
+                    .min_by_key(|&(target, _)| {
+                        (
+                            self.get_atomic_number(target) == 7,
+                            self.get_atomic_number(target),
+                            self.isotopes()
+                                .and_then(|isotopes| isotopes.get(target).copied())
+                                .unwrap_or(0),
+                        )
+                    })
+            });
+            let Some((partner, order)) = partner else {
+                continue;
+            };
+            let lower = if order == BondOrder::Triple {
+                BondOrder::Double
+            } else {
+                BondOrder::Single
+            };
+            for (first, second) in [(centre, partner), (partner, centre)] {
+                if let Some(bonds) = self.get_atom_bonds_mut(first) {
+                    for bond in bonds.iter_mut() {
+                        if bond.target() == second {
+                            bond.bond_order = lower;
+                        }
+                    }
+                }
+            }
+            self.set_atom_charge(centre, 1);
+            self.set_atom_charge(partner, -1);
         }
     }
 

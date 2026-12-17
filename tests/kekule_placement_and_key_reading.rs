@@ -157,22 +157,26 @@ fn a_string_that_is_no_key_is_rejected() {
 #[test]
 fn every_spelling_of_an_ambiguous_ylide_gives_one_form() {
     // A phosphonium with two different carbanions: folding the charge onto
-    // either is a choice the molecule does not make, so all spellings end in the
-    // charge-separated form.
-    let forms: BTreeSet<String> = [
+    // either is a choice the molecule does not make, so the normalized
+    // tautomer of every spelling is the charge-separated form. Canonical
+    // SMILES keep the three spellings apart.
+    let rules = TautomerRules::new();
+    let normalized =
+        |smiles: &str| oxidane::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+    let spellings = [
         "C[P+](C)([CH2-])[CH-]C",
         "CP(C)(=C)[CH-]C",
         "CP(C)(=CC)[CH2-]",
-    ]
-    .iter()
-    .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
-    .collect();
+    ];
+    let forms: BTreeSet<String> = spellings.iter().map(|smiles| normalized(smiles)).collect();
     assert_eq!(forms.len(), 1, "{forms:?}");
+    let canonical: BTreeSet<String> = spellings
+        .iter()
+        .map(|smiles| canonicalize_and_sort_smiles(smiles, false).unwrap())
+        .collect();
+    assert_eq!(canonical.len(), 3, "{canonical:?}");
     // Interchangeable terminal oxygens still fold.
-    assert_eq!(
-        canonicalize_and_sort_smiles("C[S+]([O-])C", false).unwrap(),
-        canonicalize_and_sort_smiles("CS(C)=O", false).unwrap()
-    );
+    assert_eq!(normalized("C[S+]([O-])C"), normalized("CS(C)=O"));
 }
 
 /// Every writing of one molecule gives one canonical SMILES, for molecules
@@ -195,7 +199,6 @@ fn writings_with_radicals_hypervalent_centres_and_distannenes_agree() {
         &[
             "CC1=C2C=[P+](C2=C(C(=C1Cl)Cl)Cl)[O-]",
             "Clc1c2[P+]([O-])=Cc2c(c(Cl)c1Cl)C",
-            "Clc1c2P(=O)=Cc2c(c(Cl)c1Cl)C",
         ],
         &["C1C=P[C-]=[P+]=C1", "[P+]=1=CCC=P[C-]=1"],
     ];

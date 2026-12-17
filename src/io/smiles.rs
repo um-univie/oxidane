@@ -363,13 +363,15 @@ impl<'a> SMILESParser<'a> {
             crate::molecule::cip::normalize_higher_order_references(molecule, written);
             crate::molecule::cip::normalize_allene_references(molecule, written);
             molecule.convert_directional_bonds_to_chiral();
-            // The semipolar rule runs twice. Before localization it settles
-            // nitrogen, whose N-oxide `O=n1ccccc1` has no Kekulé structure
-            // until the oxygen is charge-separated. After localization it
-            // settles the centres an aromatic ring left alone: their bonds are
-            // whole only then, and `[O-][s+]1cccc1` and `O=S1C=CC=C1` are one
-            // Kekulé structure there. The rule is idempotent.
-            molecule.normalize_semipolar_bonds();
+            // A pentavalent nitrogen is read charge-separated, before
+            // localization, since the N-oxide `O=n1ccccc1` has no Kekulé
+            // structure until its oxygen is, and again after it, for a
+            // nitrogen whose bonds were aromatic. Valid spellings of a
+            // semipolar bond, `CS(C)=O` and `C[S+](C)[O-]`, are kept as
+            // written: they are different graphs, and canonical SMILES keep
+            // them apart. The normalized tautomer and the parent compound
+            // merge them.
+            molecule.separate_pentavalent_nitrogen();
 
             let written_aromatic = written_aromatic_atoms(molecule);
             if let Some(model) = options.aromaticity {
@@ -389,7 +391,7 @@ impl<'a> SMILESParser<'a> {
                     }
                     *molecule = dative;
                 }
-                molecule.normalize_semipolar_bonds();
+                molecule.separate_pentavalent_nitrogen();
                 settle_localized_radicals(molecule, &written_aromatic);
                 check_localized_valences(molecule, &written_aromatic, smiles)?;
                 // Bonds are whole now, so an atom's count is exact; after
@@ -4317,12 +4319,13 @@ mod tests {
     fn a_selenoxide_counts_as_daylight_counts_a_sulfoxide() {
         // Daylight gives `[Se](=O)` and `[Se+]([O-])` the two electrons it
         // gives `S(=O)`, so selenophene oxide is aromatic however it is
-        // written, exactly as thiophene oxide is, and both spellings read to
-        // `[se](=O)`. A selenoxide outside a ring stays what it is.
+        // written, exactly as thiophene oxide is. The two spellings are kept
+        // apart by canonical SMILES and merged by the normalized tautomer. A
+        // selenoxide outside a ring stays what it is.
         for (smiles, written) in [
             ("O=[Se]1C=CC=C1", "O=[se]1cccc1"),
             ("O=[se]1cccc1", "O=[se]1cccc1"),
-            ("[O-][Se+]1C=CC=C1", "O=[se]1cccc1"),
+            ("[O-][Se+]1C=CC=C1", "[O-][se+]1cccc1"),
             ("O=[Se]1C=CC2=CC=CC=C12", "O=[se]1ccc2ccccc12"),
             ("O=[Se]1CCCC1", "O=[Se]1CCCC1"),
         ] {
@@ -4340,13 +4343,13 @@ mod tests {
     #[test]
     fn a_sulfoxide_drawn_as_s_minus_triple_o_plus_counts_as_s_double_o() {
         // `[S-]#[O+]` and `[S+][O-]` are the sulfoxide with its charges
-        // drawn two other ways, and all three read as one, in an aromatic
-        // ring and in a saturated one. The written form reads back as itself.
+        // drawn two other ways. Each is aromatic in the ring and reads back as
+        // itself; the normalized tautomer gives all three one form.
         for (smiles, written) in [
             ("O=S1C=CC=C1", "O=s1cccc1"),
-            ("[O-][S+]1C=CC=C1", "O=s1cccc1"),
-            ("[O+]#[S-]1C=CC=C1", "O=s1cccc1"),
-            ("[O+]#[S-]1CCCC1", "O=S1CCCC1"),
+            ("[O-][S+]1C=CC=C1", "[O-][s+]1cccc1"),
+            ("[O+]#[S-]1C=CC=C1", "[O+]#[s-]1cccc1"),
+            ("[O+]#[S-]1CCCC1", "[O+]#[S-]1CCCC1"),
         ] {
             assert_eq!(
                 crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles(
@@ -4364,6 +4367,12 @@ mod tests {
                 written,
                 "{smiles}"
             );
+        }
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let normal =
+            |smiles: &str| crate::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+        for smiles in ["[O-][S+]1C=CC=C1", "[O+]#[S-]1C=CC=C1"] {
+            assert_eq!(normal(smiles), normal("O=S1C=CC=C1"), "{smiles}");
         }
     }
 

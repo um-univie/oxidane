@@ -201,6 +201,12 @@ fn parents_with(
     components: Vec<MolecularGraph>,
     options: &ParentOptions,
 ) -> Vec<MolecularGraph> {
+    // A parent merges the spellings of a semipolar bond, which canonical
+    // SMILES keep apart.
+    let components: Vec<MolecularGraph> = components
+        .iter()
+        .map(crate::molecule::tautomer::semipolar_normal_form)
+        .collect();
     let mut components: Vec<MolecularGraph> = if options.disconnect_metals {
         components
             .into_iter()

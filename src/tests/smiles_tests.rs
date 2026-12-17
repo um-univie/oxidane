@@ -1831,5 +1831,8 @@ fn a_negative_centre_keeps_a_charge_it_needs() {
         canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles()
     };
     assert_eq!(canonical("O=[P-]"), "[P-]=O");
-    assert_eq!(canonical("CC[S-](=O)=O"), canonical("CCS(=O)[O-]"));
+    let rules = crate::molecule::tautomer::TautomerRules::new();
+    let normalized =
+        |smiles: &str| crate::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+    assert_eq!(normalized("CC[S-](=O)=O"), normalized("CCS(=O)[O-]"));
 }

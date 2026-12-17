@@ -42,7 +42,7 @@ on different sides of it for different atom orders.
 | atoms: element, isotope | yes | order (N1) |
 | hydrogens per atom | yes | implicit/explicit (N2) |
 | σ-connectivity | yes | branch and ring-closure order (N1) |
-| charges at semipolar centres | no, convention | `S(=O)=O` vs `[S+2]([O-])[O-]` (N5) |
+| charges at semipolar centres | yes (strict SMILES semantics); merged by the normalized tautomer, key and parent | none for canonical SMILES; `S(=O)=O` vs `[S+2]([O-])[O-]` (N5) above them |
 | π placement inside aromatic systems | no | Kekulé vs aromatic, which Kekulé (N3) |
 | π placement elsewhere | yes (strict SMILES semantics) | none |
 | tetrahedral configuration | yes | descriptor relative to written neighbour order (N4) |
@@ -55,7 +55,7 @@ placement. That circularity is the root of every Kekulé-related failure so far.
 ## 3. Dependency order
 
 ```
-parse ──► semipolar/charge normal form ──► π-demand graph D
+parse (pentavalent N repair) ──► π-demand graph D
                                               │
           stated double-bond geometry ────────┤ (forces those bonds double)
                                               ▼
@@ -80,18 +80,21 @@ flows backwards, and no step re-runs an earlier one.
 
 ## 4. The steps and their algorithms
 
-### 4.1 Semipolar and charge normal form (N5)
+### 4.1 Semipolar spellings (N5)
 
-*Reads:* element, σ-degree, hydrogen count, and the total valence units each
-centre uses (charge plus bond units), which is the same in every semipolar
-spelling. *Must not read:* where π bonds were written.
+The valid spellings of a semipolar bond at a hypervalent centre, `CS(C)=O` and
+`C[S+](C)[O-]`, are different graphs, and canonical SMILES keep them apart. A
+rule that merged them before the labeling would have to choose a form, and
+every choice-free form of that rule left some centre as written (an atom with
+alternating bonds), which reads the notation. The canonical layer therefore
+applies only the repair of a pentavalent nitrogen (`CN(=O)=O` is the nitro
+group), which is no choice because nitrogen has no valence of five.
 
-Today the period rule runs on the written bonds and then again on the Kekulé
-structure (thiophene oxide). That second run makes it depend on the π placement.
-**Requirement:** state the rule on (element, σ, H, total units) only, so it
-runs once, before π perception. Where the rule cannot decide without π placement,
-that centre's alternatives become part of the π problem (4.3) instead of being
-decided here.
+The merge belongs to the identity levels above: the tautomer key, the
+normalized tautomer and the parent compound apply
+`CoreInternals::normalize_semipolar_bonds` to their input
+(`tautomer::semipolar_normal_form`), and the normalized tautomer is returned in
+that normal form.
 
 ### 4.2 π-demand graph
 
@@ -260,18 +263,11 @@ the repeated passes; to be measured.
 
 ## 9. What is implemented, and where it differs from the plan
 
-* **4.1 Semipolar normal form** — the rules keep their chemistry and are made
-  choice-free: an atom with a bond that alternates between Kekulé structures is
-  left as written (`pi_system::atoms_with_alternating_bonds`); a fold whose cut
-  runs through anions of one rank that are not interchangeable terminal leaves
-  is not made, and such a fold already written is undone, so every spelling ends
-  in the charge-separated form; a negative centre with several
-  non-interchangeable partners is left as written. The pass loop runs to its
-  fixed point without a cap: the N(V) rule fires at most once per nitrogen, and
-  every other step lowers the potential (total |charge|; positive charge on N
-  and O; negative charge on hypervalent centres) lexicographically, except
-  isotope ordering, which is idempotent between such steps, and the undoing of
-  an ambiguous fold, which happens at most once per bond.
+* **4.1 Semipolar spellings** — readers apply only
+  `CoreInternals::separate_pentavalent_nitrogen`. The full rule
+  (`normalize_semipolar_bonds`, period rule and folds run to their fixed point)
+  runs in `tautomer::semipolar_normal_form` at the start of the key, the
+  normalized tautomer and the parent compound.
 * **4.3 Kekulé classification** — `pi_system::kekule_classes`, one augmenting
   path search per single bond; agrees with brute-force enumeration on every
   sample record checked (about 21,000).

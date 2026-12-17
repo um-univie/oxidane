@@ -1606,6 +1606,10 @@ fn erase<M: Molecule + Clone + ToSMILES>(
     rules: &TautomerRules,
     for_a_structure: bool,
 ) -> (M, TautomericGroups) {
+    // The key and the normalized tautomer merge the spellings of a semipolar
+    // bond, which canonical SMILES keep apart.
+    let normal = semipolar_normal_form(molecule);
+    let molecule = &normal;
     // Each atom's valence as the input actually uses it, measured before
     // anything is erased. For an atom that is not an endpoint this is fixed by
     // its element and charge -- a neutral carbon spends four however its π bond
@@ -2216,6 +2220,32 @@ pub fn tautomer_key<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &Tautom
     with_canonizer(|canonizer| tautomer_key_with(canonizer, molecule, rules))
 }
 
+/// `molecule` with every semipolar bond written one way
+/// ([`crate::molecule::base::CoreInternals::normalize_semipolar_bonds`]):
+/// `CS(C)=O` and `C[S+](C)[O-]` give one structure. The bonds of aromatic rings
+/// are localized for the rule and perceived again afterwards, because a
+/// centre in a ring, as in `[O-][s+]1cccc1`, has whole bonds only in a Kekulé
+/// structure. A molecule whose aromatic bonds have no Kekulé structure is
+/// returned as it is.
+pub(crate) fn semipolar_normal_form<M: Molecule + Clone>(molecule: &M) -> M {
+    use crate::molecule::aromaticity::default_aromaticity_model;
+    use crate::molecule::base::CoreInternals;
+    let mut normal = molecule.clone();
+    let aromatic = normal
+        .atom_bonds()
+        .iter()
+        .flatten()
+        .any(|bond| bond.bond_order() == BondOrder::Aromatic);
+    if aromatic && normal.localize_aromatic_bonds().is_err() {
+        return molecule.clone();
+    }
+    normal.normalize_semipolar_bonds();
+    if aromatic {
+        let _ = normal.aromatize(default_aromaticity_model(), None, false);
+    }
+    normal
+}
+
 /// Puts back the order of every bond whose geometry survived erasure.
 ///
 /// A surviving geometry sits on a bond [`settle_geometries`] found fixed, so
@@ -2745,20 +2775,26 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
             .is_some_and(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
     });
     if dative {
-        return Ok(canonizer.canonize(molecule));
+        return Ok(canonizer.canonize(&semipolar_normal_form(molecule)));
     }
     let normalized = place_and_settle(canonizer, molecule, rules)?;
-    // The answer must be a structure the SMILES reader keeps as it is. The
-    // reader folds charge-separated bonds at hypervalent centres (`P=[NH+]C`
-    // is read as `[P+]NC`, an aromatic `[s+]` beside a `[c-]` as `S=C` once
-    // the ring is localized), and where the solver chose such a form the
-    // string it wrote read back as another tautomer, with another key. Such a
-    // molecule is left as it was given, which every writing of it reads to.
+    // The answer must be a structure that reads back, in semipolar normal
+    // form, as itself. The solver can leave a charge-separated bond at a
+    // hypervalent centre (`P=[NH+]C`, an aromatic `[s+]` beside a `[c-]`)
+    // that the semipolar rule folds (`[P+]NC`, `S=C` once the ring is
+    // localized), and normalizing that string again gave another tautomer
+    // with another key. Such a molecule is left as it was given, in semipolar
+    // normal form, which every writing of it reaches.
     let written = normalized.to_smiles();
-    let stable = MolecularGraph::from_smiles(&written)
-        .is_ok_and(|read| read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written);
+    let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
+        read.len() == 1
+            && canonizer
+                .canonize(&semipolar_normal_form(&read[0]))
+                .to_smiles()
+                == written
+    });
     if !stable {
-        return Ok(canonizer.canonize(molecule));
+        return Ok(canonizer.canonize(&semipolar_normal_form(molecule)));
     }
     Ok(normalized)
 }

@@ -607,14 +607,13 @@ impl Molecule3D {
             };
 
             let _ = molecule.dative_bonds_to_metals();
-            // The same semipolar rules the SMILES reader applies, so a sulfoxide
-            // drawn charge-separated in a MOL block reads as the one drawn with
-            // S=O, and as either SMILES.
-            molecule.normalize_semipolar_bonds_by_period();
+            // The same nitrogen repair the SMILES reader applies; valid
+            // semipolar spellings are kept as drawn.
+            molecule.separate_pentavalent_nitrogen();
             if options.hydrogens {
                 molecule.add_hydrogens_with_valences(&explicit_valences);
             }
-            molecule.normalize_semipolar_bonds();
+            molecule.separate_pentavalent_nitrogen();
             if options.stereochemistry {
                 assign_stereochemistry(&mut molecule, &wedges);
             }
@@ -635,8 +634,8 @@ impl Molecule3D {
 
 #[cfg(test)]
 mod tests {
-    /// A sulfoxide drawn charge-separated in a MOL block reads as the one
-    /// drawn with `S=O`, and as the SMILES.
+    /// A sulfoxide drawn charge-separated in a MOL block reads as the same
+    /// spelling written in SMILES; the uncharged spelling is another graph.
     #[test]
     fn a_semipolar_bond_reads_as_in_smiles() {
         use crate::graph_algorithms::mol_canonization::canonize_mol;
@@ -646,8 +645,11 @@ mod tests {
         let molecules = Molecule3D::from_sdf_entries(entries).expect("reads");
         let from_sdf = canonize_mol(&molecules[0]).to_smiles();
         let from_smiles =
-            canonize_mol(&MolecularGraph::from_smiles_single("CS(C)=O").unwrap()).to_smiles();
+            canonize_mol(&MolecularGraph::from_smiles_single("C[S+](C)[O-]").unwrap()).to_smiles();
         assert_eq!(from_sdf, from_smiles);
+        let uncharged =
+            canonize_mol(&MolecularGraph::from_smiles_single("CS(C)=O").unwrap()).to_smiles();
+        assert_ne!(from_sdf, uncharged);
     }
 
     use super::*;

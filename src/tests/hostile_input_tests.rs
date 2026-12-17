@@ -289,7 +289,10 @@ mod fuzzing_finds {
 
     #[test]
     fn semipolar_writings_of_one_compound_agree() {
-        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        // Spellings of one semipolar bond: one normalized tautomer.
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let canon =
+            |s: &str| crate::molecule::tautomer::normalized_smiles(s, &rules).expect("parses");
         for group in [
             &["CC[S-](=O)=O", "CCS(=O)[O-]", "CC[S+]([O-])[O-]"][..],
             &["CS(=[18O])(=[18O])[O-]", "CS(=[18O])(=O)[18O-]"][..],
@@ -309,7 +312,10 @@ mod fuzzing_finds {
 
     #[test]
     fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
-        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        // Spellings of one semipolar bond: one normalized tautomer.
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let canon =
+            |s: &str| crate::molecule::tautomer::normalized_smiles(s, &rules).expect("parses");
         for group in [
             &[
                 "O=S1c2ccccc2-c2ccccc12",

@@ -2773,10 +2773,16 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     // `[O-][p+]1ncccn1`, and that as `O=[p+]1nccc[n-]1`). Passes are repeated
     // until one changes nothing, or around a cycle, whose smallest member every
     // member leads to, so the answer is its own normalized tautomer.
-    let first = normalize_once(canonizer, molecule, rules)?;
+    // Every pass keeps the key of its input, so the key asked of each answer
+    // is the key of the molecule given.
+    let key = tautomer_key_with(canonizer, molecule, rules);
+    let (first, mut answered) = normalize_once(canonizer, molecule, rules, &key, None)?;
     let mut walked: Vec<(String, M)> = vec![(first.to_smiles(), first)];
     for _ in 0..MOST_NORMALIZATION_PASSES {
-        let next = normalize_once(canonizer, &walked[walked.len() - 1].1, rules)?;
+        let (smiles, previous) = &walked[walked.len() - 1];
+        let checked = answered.then_some(smiles.as_str());
+        let (next, next_answered) = normalize_once(canonizer, previous, rules, &key, checked)?;
+        answered = next_answered;
         let smiles = next.to_smiles();
         if let Some(start) = walked.iter().position(|(seen, _)| *seen == smiles) {
             let smallest = walked[start..]
@@ -2796,13 +2802,17 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
 const MOST_NORMALIZATION_PASSES: usize = 4;
 
 /// One normalization pass: the solver's answer when it reads back as itself,
-/// in semipolar normal form and with the key of its input, and the input in
-/// semipolar normal form otherwise.
+/// in semipolar normal form and with the key `key` of its input, and the input
+/// in semipolar normal form otherwise, with whether the solver's answer was
+/// kept. `checked` names an answer of an earlier pass that was kept; an
+/// identical answer is not read back again.
 fn normalize_once<M: Molecule + Clone + ToSMILES>(
     canonizer: &mut Canonizer,
     molecule: &M,
     rules: &TautomerRules,
-) -> Result<M, NormalizationError> {
+    key: &str,
+    checked: Option<&str>,
+) -> Result<(M, bool), NormalizationError> {
     // The model has no rules for dative bonds: a molecule with one is left
     // as it was given.
     let dative = (0..molecule.atomic_numbers().len()).any(|atom| {
@@ -2811,7 +2821,7 @@ fn normalize_once<M: Molecule + Clone + ToSMILES>(
             .is_some_and(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
     });
     if dative {
-        return Ok(canonizer.canonize(&semipolar_normal_form(molecule)));
+        return Ok((canonizer.canonize(&semipolar_normal_form(molecule)), false));
     }
     let normalized = place_and_settle(canonizer, molecule, rules)?;
     // The answer must be a structure that reads back, in semipolar normal
@@ -2825,19 +2835,19 @@ fn normalize_once<M: Molecule + Clone + ToSMILES>(
     // of a charge apart that the solver moves between (`P=[N+]=P` and
     // `[P+]-N=P`), and an answer in the other spelling had another key.
     let written = normalized.to_smiles();
-    let stable = MolecularGraph::from_smiles(&written).is_ok_and(|read| {
-        read.len() == 1
-            && canonizer
-                .canonize(&semipolar_normal_form(&read[0]))
-                .to_smiles()
-                == written
-            && tautomer_key_with(canonizer, &read[0], rules)
-                == tautomer_key_with(canonizer, molecule, rules)
-    });
+    let stable = checked == Some(written.as_str())
+        || MolecularGraph::from_smiles(&written).is_ok_and(|read| {
+            read.len() == 1
+                && canonizer
+                    .canonize(&semipolar_normal_form(&read[0]))
+                    .to_smiles()
+                    == written
+                && tautomer_key_with(canonizer, &read[0], rules) == key
+        });
     if !stable {
-        return Ok(canonizer.canonize(&semipolar_normal_form(molecule)));
+        return Ok((canonizer.canonize(&semipolar_normal_form(molecule)), false));
     }
-    Ok(normalized)
+    Ok((normalized, true))
 }
 
 fn place_and_settle<M: Molecule + Clone + ToSMILES>(

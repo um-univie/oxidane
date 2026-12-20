@@ -966,6 +966,9 @@ fn main() {
             }
         });
 
+        // Dropped on a panic as well, which would otherwise leave the scope
+        // waiting for the reporter.
+        let _finish = SetOnDrop(&finished);
         spans.par_iter().enumerate().for_each(|(worker, span)| {
             let local = Counts::default();
             let mut at = 0usize;
@@ -998,8 +1001,6 @@ fn main() {
             in_flight.record[worker].store(u64::MAX, Ordering::Relaxed);
             counts.merge(&local);
         });
-
-        finished.store(true, Ordering::Relaxed);
     });
 
     counts.report(started.elapsed().as_secs_f64());
@@ -1034,6 +1035,15 @@ fn main() {
     .any(|count| count.load(Ordering::Relaxed) != 0)
     {
         std::process::exit(1);
+    }
+}
+
+/// Sets its flag when it goes out of scope.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 

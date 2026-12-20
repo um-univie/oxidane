@@ -985,12 +985,6 @@ pub trait MoleculeCore {
     }
 }
 
-/// Bound on the rounds of the semipolar rules, per atom of the molecule. Each
-/// round that changes anything moves the charge of at least one atom, and a
-/// charge settles within a few moves; the bound keeps a molecule on which two
-/// rules disagree from running forever.
-const SEMIPOLAR_ROUNDS_PER_ATOM: usize = 4;
-
 /// The helpers behind [`MoleculeCore`], kept out of the public API.
 pub(crate) trait CoreInternals: MoleculeCore {
     /// Whether `atom_index` is one of an aromatic ring's atoms.
@@ -1180,8 +1174,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // Two rules share the work: the period rule for terminal partners and
         // [`CoreInternals::fold_charge_separated_bonds`] for the rest (ylides,
         // anionic ends inside the molecule, a cation beside a hypervalent
-        // centre). Each can hand the other something to do, so they run until
-        // neither changes the charges or bond orders.
+        // centre), which applies the period rule again wherever a fold leaves
+        // it something to do.
         //
         // Every fold needs a charged atom, and the period rule acts only on a
         // hypervalent element or a neutral nitrogen with more than three bonds,
@@ -1197,36 +1191,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
         if !has_work {
             return;
         }
-        let state = |molecule: &Self| -> (Vec<i8>, Vec<(usize, usize, BondOrder)>) {
-            let mut charges = Vec::with_capacity(molecule.len());
-            let mut bonds = Vec::new();
-            for (atom, atom_bonds) in molecule.atom_bonds().iter().enumerate() {
-                charges.push(molecule.get_atom_charge(atom));
-                bonds.extend(
-                    atom_bonds
-                        .iter()
-                        .map(|bond| (atom, bond.target(), bond.bond_order())),
-                );
-            }
-            (charges, bonds)
-        };
-        // Runs to its fixed point. It reaches one: the N(V) rule fires at most
-        // once per nitrogen, since no step makes a nitrogen five-valent again,
-        // and every other step lowers the potential (total |charge|; then
-        // positive charge on N and O; then negative charge on hypervalent
-        // centres) lexicographically, except the isotope ordering of a centre's
-        // chalcogens, which is idempotent between such steps, and the unfolding
-        // of an ambiguous fold. An unfolded anion has a rival of its rank or a
-        // second positive centre, and the fold is not made again while it has;
-        // the number of rounds is bounded all the same.
-        for _ in 0..SEMIPOLAR_ROUNDS_PER_ATOM * self.len() {
-            let before = state(self);
-            self.normalize_semipolar_bonds_by_period();
-            self.fold_charge_separated_bonds();
-            if state(self) == before {
-                break;
-            }
-        }
+        self.normalize_semipolar_bonds_by_period();
+        self.fold_charge_separated_bonds();
     }
 
     /// Reads a neutral nitrogen with more than three bonds, which no valence
@@ -1567,7 +1533,9 @@ pub(crate) trait CoreInternals: MoleculeCore {
     ///    aminophosphonium ion `C[P+](C)(C)NC`.
     ///
     /// The second rule can leave a cation beside an anion, which the first then
-    /// folds, so the two run until neither changes anything. Second-period
+    /// folds, so the two run until neither changes anything. Where a centre has
+    /// a choice of anions that the molecule does not make, the bonds are written
+    /// charge separated, and that is settled before anything is folded. Second-period
     /// atoms are left alone: a nitro group or an N-oxide has no uncharged form,
     /// because nitrogen has no valence of five. Aromatic bonds and atoms with
     /// unpaired electrons are left as drawn.
@@ -1735,7 +1703,66 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 other != centre && bond.bond_order() == BondOrder::Single && competing[other]
             })
         };
-        for _ in 0..SEMIPOLAR_ROUNDS_PER_ATOM * self.len() {
+        // Rule 2. It lowers a bond and leaves a positive centre, so it belongs to
+        // the unfolding, and is applied again where a fold makes room for it.
+        let move_charge_to_centres = |molecule: &mut Self, frozen: &[bool]| -> bool {
+            let mut moves: Vec<(usize, usize)> = Vec::new();
+            for cation in 0..molecule.len() {
+                if molecule.get_atom_charge(cation) != 1
+                    || !matches!(molecule.get_atomic_number(cation), 7 | 8)
+                    || !plain(molecule, cation)
+                    || frozen[cation]
+                    || !at_a_valence(molecule, cation, 0, molecule.actual_valency(cation) - 1)
+                {
+                    continue;
+                }
+                // The centre must end at a valence its element has as a cation,
+                // as phosphorus does in `C[P+](C)(C)NC`: a terminal `[N+]=S`
+                // would leave a one-bonded `[S+]`. And the bond must lie on no
+                // ring: in a phosphinine `P=[NH+]` is a Kekulé bond of the
+                // aromatic ring, and moving the charge broke the ring's
+                // conjugation in one Kekulé structure and not in the other.
+                let partner = molecule.atom_bonds()[cation]
+                    .iter()
+                    .map(|bond| (bond.target(), bond.bond_order()))
+                    .find(|&(centre, order)| {
+                        order == BondOrder::Double
+                            && hypervalent(molecule.get_atomic_number(centre))
+                            && !frozen[centre]
+                            && molecule.get_atom_charge(centre) == 0
+                            && plain(molecule, centre)
+                            && at_a_valence(molecule, centre, 1, molecule.actual_valency(centre) - 1)
+                            && !bond_on_a_ring(molecule, cation, centre)
+                            // Only the one double bond between two otherwise
+                            // singly bonded atoms: where either holds another
+                            // multiple bond, as in a sulfonimidate
+                            // `S(=[O+]C)=[N-]` or a phosphazide, the tautomer
+                            // model moves the charges and writes this form.
+                            && only_this_multiple_bond(molecule, centre, cation)
+                            && only_this_multiple_bond(molecule, cation, centre)
+                    });
+                if let Some((centre, _)) = partner {
+                    moves.push((cation, centre));
+                }
+            }
+            let mut moved = false;
+            for (cation, centre) in moves {
+                // An earlier move this round may have touched either atom.
+                if molecule.get_atom_charge(cation) != 1 || molecule.get_atom_charge(centre) != 0 {
+                    continue;
+                }
+                set_order(molecule, cation, centre, BondOrder::Single);
+                molecule.set_atom_charge(cation, 0);
+                molecule.set_atom_charge(centre, 1);
+                moved = true;
+            }
+            moved
+        };
+        // First the bonds that must be charge separated are unfolded, until
+        // none is left. Each step lowers the order of a bond and none raises
+        // one, so this ends. An unfolding leaves one more positive centre and
+        // one more anion, which can only make further folds ambiguous.
+        loop {
             let mut changed = false;
             // Atoms whose bonds alternate between Kekulé structures are left as
             // written; their valence depends on which structure that is.
@@ -1866,8 +1893,70 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 changed = true;
             }
 
+            changed |= move_charge_to_centres(self, &frozen);
+            if !changed {
+                break;
+            }
+        }
+
+        // Then bonds are folded, and nothing is unfolded again. Every step
+        // lowers, in lexicographic order: the number of five-valent nitrogens;
+        // the total |charge|; the positive charge on N and O; the negative
+        // charge on hypervalent atoms other than terminal chalcogens; and the
+        // isotope masses on the double bonds of a centre. All are bounded
+        // below, so this ends too.
+        let state = |molecule: &Self| -> (Vec<i8>, Vec<(usize, usize, BondOrder)>) {
+            let mut charges = Vec::with_capacity(molecule.len());
+            let mut bonds = Vec::new();
+            for (atom, atom_bonds) in molecule.atom_bonds().iter().enumerate() {
+                charges.push(molecule.get_atom_charge(atom));
+                bonds.extend(
+                    atom_bonds
+                        .iter()
+                        .map(|bond| (atom, bond.target(), bond.bond_order())),
+                );
+            }
+            (charges, bonds)
+        };
+        loop {
+            let before = state(self);
+            self.normalize_semipolar_bonds_by_period();
+            let frozen = crate::molecule::pi_system::atoms_with_alternating_bonds(self);
+
             // Rule 1: fewest formal charges.
             let competitors = competing(self, &frozen);
+            // A fold onto a phosphorus or arsenic makes a bond that can be read
+            // from that end as well, as the end's own fold onto the centre. It
+            // is refused where that reading would be ambiguous.
+            let charges: Vec<i8> = (0..self.len())
+                .map(|atom| self.get_atom_charge(atom))
+                .collect();
+            let ambiguous_from_the_end = |molecule: &Self, centre: usize, end: usize| {
+                let element = molecule.get_atomic_number(end);
+                if !hypervalent(element)
+                    || !effective_valency(element, charges[end] + 1)
+                        .is_some_and(|lowest| molecule.actual_valency(end) + 1 > lowest)
+                {
+                    return false;
+                }
+                let rank = fold_rank(molecule.get_atomic_number(centre));
+                contested(molecule, centre, end, &competitors)
+                    || molecule.atom_bonds()[end].iter().any(|bond| {
+                        let rival = bond.target();
+                        rival != centre
+                            && bond.bond_order() == BondOrder::Single
+                            && charges[rival] < 0
+                            && !frozen[rival]
+                            && fold_rank(molecule.get_atomic_number(rival)) == rank
+                            && eligible_end(
+                                molecule,
+                                rival,
+                                charges[rival] + 1,
+                                molecule.actual_valency(rival) + 1,
+                            )
+                            && !interchangeable(molecule, &[centre, rival])
+                    })
+            };
             for centre in 0..self.len() {
                 let charge = self.get_atom_charge(centre);
                 if charge <= 0
@@ -1902,11 +1991,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .collect();
                 // A contested anion is never folded, but it remains a choice
                 // beside an anion of its own rank, which is therefore not
-                // folded either: the step above would undo that fold, and the
-                // two would alternate.
+                // folded either, as a written fold of it is unfolded above.
                 let contested_ranks: Vec<u8> = anions
                     .iter()
-                    .filter(|&&end| contested(self, end, centre, &competitors))
+                    .filter(|&&end| {
+                        contested(self, end, centre, &competitors)
+                            || ambiguous_from_the_end(self, centre, end)
+                    })
                     .map(|&end| fold_rank(self.get_atomic_number(end)))
                     .collect();
                 anions.retain(|&end| {
@@ -1950,7 +2041,6 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     self.set_atom_charge(end, end_charge + 1);
                 }
                 self.set_atom_charge(centre, charge - count as i8);
-                changed = true;
             }
 
             // Rule 1, drawn the other way round: an anionic centre multiply
@@ -2012,61 +2102,12 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 self.set_atom_charge(centre, charge + 1);
                 let end_charge = self.get_atom_charge(end);
                 self.set_atom_charge(end, end_charge - 1);
-                changed = true;
             }
 
             // Rule 2: the positive charge on the less electronegative atom.
-            let mut moves: Vec<(usize, usize)> = Vec::new();
-            for cation in 0..self.len() {
-                if self.get_atom_charge(cation) != 1
-                    || !matches!(self.get_atomic_number(cation), 7 | 8)
-                    || !plain(self, cation)
-                    || frozen[cation]
-                    || !at_a_valence(self, cation, 0, self.actual_valency(cation) - 1)
-                {
-                    continue;
-                }
-                // The centre must end at a valence its element has as a cation,
-                // as phosphorus does in `C[P+](C)(C)NC`: a terminal `[N+]=S`
-                // would leave a one-bonded `[S+]`. And the bond must lie on no
-                // ring: in a phosphinine `P=[NH+]` is a Kekulé bond of the
-                // aromatic ring, and moving the charge broke the ring's
-                // conjugation in one Kekulé structure and not in the other.
-                let partner = self.atom_bonds()[cation]
-                    .iter()
-                    .map(|bond| (bond.target(), bond.bond_order()))
-                    .find(|&(centre, order)| {
-                        order == BondOrder::Double
-                            && hypervalent(self.get_atomic_number(centre))
-                            && !frozen[centre]
-                            && self.get_atom_charge(centre) == 0
-                            && plain(self, centre)
-                            && at_a_valence(self, centre, 1, self.actual_valency(centre) - 1)
-                            && !bond_on_a_ring(self, cation, centre)
-                            // Only the one double bond between two otherwise
-                            // singly bonded atoms: where either holds another
-                            // multiple bond, as in a sulfonimidate
-                            // `S(=[O+]C)=[N-]` or a phosphazide, the tautomer
-                            // model moves the charges and writes this form.
-                            && only_this_multiple_bond(self, centre, cation)
-                            && only_this_multiple_bond(self, cation, centre)
-                    });
-                if let Some((centre, _)) = partner {
-                    moves.push((cation, centre));
-                }
-            }
-            for (cation, centre) in moves {
-                // An earlier move this round may have touched either atom.
-                if self.get_atom_charge(cation) != 1 || self.get_atom_charge(centre) != 0 {
-                    continue;
-                }
-                set_order(self, cation, centre, BondOrder::Single);
-                self.set_atom_charge(cation, 0);
-                self.set_atom_charge(centre, 1);
-                changed = true;
-            }
+            move_charge_to_centres(self, &frozen);
 
-            if !changed {
+            if state(self) == before {
                 break;
             }
         }

@@ -369,12 +369,17 @@ fn semipolar_merges_in_the_identity_levels_are_order_free_and_fixed_points() {
 
 /// A carbanion shared by two hypervalent centres that each hold another
 /// carbanion of the same rank (PubChem CIDs 58771585, 58931902, 136657307,
-/// 167327492 and 177470457): folding and unfolding must not alternate.
+/// 167327492 and 177470457), or whose second centre gets its charge from a
+/// nitrogen (168348211): the rules must end, at a fixed point.
 #[test]
 fn a_contested_anion_beside_a_rival_fold_settles() {
     use oxidane::molecule::tautomer::normalized_smiles;
     let rules = TautomerRules::new();
     for spellings in [
+        vec![
+            "CC(C)(C)[NH+]=P(C=P(C)(C)[N-]C(C)(C)C)(C)C",
+            "CC(C)(C)N[P+]([CH-][P+](C)(C)[N-]C(C)(C)C)(C)C",
+        ],
         vec![
             "C[C-](P(=C)(C)C)P(=C)(C)C",
             "C[C-]([P+]([CH2-])(C)C)[P+]([CH2-])(C)C",

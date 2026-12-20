@@ -366,3 +366,37 @@ fn semipolar_merges_in_the_identity_levels_are_order_free_and_fixed_points() {
         tautomer_key_from_smiles(phosphazenium, &rules).unwrap()
     );
 }
+
+/// A carbanion shared by two hypervalent centres that each hold another
+/// carbanion of the same rank (PubChem CIDs 58771585, 58931902, 136657307,
+/// 167327492 and 177470457): folding and unfolding must not alternate.
+#[test]
+fn a_contested_anion_beside_a_rival_fold_settles() {
+    use oxidane::molecule::tautomer::normalized_smiles;
+    let rules = TautomerRules::new();
+    for spellings in [
+        vec![
+            "C[C-](P(=C)(C)C)P(=C)(C)C",
+            "C[C-]([P+]([CH2-])(C)C)[P+]([CH2-])(C)C",
+            "C=P(C)(C)[C-](C)P(C)(C)=C",
+        ],
+        vec!["CP(=C)[C-](P(=C)C)P(=C)C", "C=P(C)[C-](P(C)=C)P(=C)C"],
+        vec![
+            "CCO/N=C(/CC1C2N(C1=O)C(=C)[C-](CS2)[SH+][C-]3N=C(C=[S+]3)C4=CC=[N+](C=C4)C)\\C5=NSC(=N5)C",
+        ],
+        vec![
+            "[2H]P=S(P(P1(=S2(=P1(I2P)P3(=[S-]4=[P+]3[I-]4)[2H])P5(=[S-]6=[P+]5[I-]6)[2H])[2H])P7(=S8(=P7(I8P9(=[S-]1=[P+]9[I-]1)[2H])P1(=[S-]2=[P+]1[I-]2)[2H])P1(=S2(=P1(I2S)S)O)[2H])[2H])I",
+        ],
+        vec![
+            "CC(C)(C)C(=P(C1=CC=CC=C1)(C2=CC=CC=C2)[C-](P(=N[Si](C)(C)C)(C3=CC=CC=C3)C4=CC=CC=C4)[P+](C5=CC=CC=C5)(C6=CC=CC=C6)[Si](C)(C)C)[Si](C)(C)C",
+        ],
+    ] {
+        let forms: BTreeSet<String> = spellings
+            .iter()
+            .map(|smiles| normalized_smiles(smiles, &rules).unwrap())
+            .collect();
+        assert_eq!(forms.len(), 1, "{forms:?}");
+        let form = forms.into_iter().next().unwrap();
+        assert_eq!(normalized_smiles(&form, &rules).unwrap(), form);
+    }
+}

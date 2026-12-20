@@ -985,6 +985,12 @@ pub trait MoleculeCore {
     }
 }
 
+/// Bound on the rounds of the semipolar rules, per atom of the molecule. Each
+/// round that changes anything moves the charge of at least one atom, and a
+/// charge settles within a few moves; the bound keeps a molecule on which two
+/// rules disagree from running forever.
+const SEMIPOLAR_ROUNDS_PER_ATOM: usize = 4;
+
 /// The helpers behind [`MoleculeCore`], kept out of the public API.
 pub(crate) trait CoreInternals: MoleculeCore {
     /// Whether `atom_index` is one of an aromatic ring's atoms.
@@ -1210,9 +1216,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // positive charge on N and O; then negative charge on hypervalent
         // centres) lexicographically, except the isotope ordering of a centre's
         // chalcogens, which is idempotent between such steps, and the unfolding
-        // of an ambiguous fold, which happens at most once per bond because the
-        // fold is not made again.
-        loop {
+        // of an ambiguous fold. An unfolded anion has a rival of its rank or a
+        // second positive centre, and the fold is not made again while it has;
+        // the number of rounds is bounded all the same.
+        for _ in 0..SEMIPOLAR_ROUNDS_PER_ATOM * self.len() {
             let before = state(self);
             self.normalize_semipolar_bonds_by_period();
             self.fold_charge_separated_bonds();
@@ -1710,18 +1717,25 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // molecule does not make either: `[P+][CH-][S+]` folded onto whichever
         // centre came first in the numbering. Such an anion stays charge
         // separated, and a fold onto it already written is undone.
-        let contested = |molecule: &Self, end: usize, centre: usize, frozen: &[bool]| {
+        // Which centres compete is read once before each step, so that the
+        // folds of a step do not depend on the order it visits the centres.
+        let competing = |molecule: &Self, frozen: &[bool]| -> Vec<bool> {
+            (0..molecule.len())
+                .map(|atom| {
+                    molecule.get_atom_charge(atom) > 0
+                        && hypervalent(molecule.get_atomic_number(atom))
+                        && plain(molecule, atom)
+                        && !frozen[atom]
+                })
+                .collect()
+        };
+        let contested = |molecule: &Self, end: usize, centre: usize, competing: &[bool]| {
             molecule.atom_bonds()[end].iter().any(|bond| {
                 let other = bond.target();
-                other != centre
-                    && bond.bond_order() == BondOrder::Single
-                    && molecule.get_atom_charge(other) > 0
-                    && hypervalent(molecule.get_atomic_number(other))
-                    && plain(molecule, other)
-                    && !frozen[other]
+                other != centre && bond.bond_order() == BondOrder::Single && competing[other]
             })
         };
-        loop {
+        for _ in 0..SEMIPOLAR_ROUNDS_PER_ATOM * self.len() {
             let mut changed = false;
             // Atoms whose bonds alternate between Kekulé structures are left as
             // written; their valence depends on which structure that is.
@@ -1774,6 +1788,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // A fold that could have gone to a non-interchangeable anion of the
             // same rank is undone, so every spelling ends in the one
             // charge-separated form, which Rule 1 then leaves alone.
+            // All are chosen before any is undone, because an atom can be the
+            // centre of one fold and the end of another.
+            let competitors = competing(self, &frozen);
+            let mut unfolded: Vec<(usize, usize)> = Vec::new();
             for centre in 0..self.len() {
                 if !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
@@ -1807,28 +1825,49 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             && eligible_end(self, end, 0, self.actual_valency(end))
                     })
                     .collect();
-                let undo: Vec<usize> = folded
-                    .iter()
-                    .copied()
-                    .filter(|&x| {
-                        let rank = fold_rank(self.get_atomic_number(x));
-                        contested(self, x, centre, &frozen)
-                            || anions.iter().any(|&y| {
-                                fold_rank(self.get_atomic_number(y)) == rank
-                                    && !interchangeable(self, &[x, y])
-                            })
-                    })
-                    .collect();
-                for end in undo {
-                    set_order(self, centre, end, BondOrder::Single);
-                    self.set_atom_charge(end, -1);
-                    let charge = self.get_atom_charge(centre);
-                    self.set_atom_charge(centre, charge + 1);
-                    changed = true;
-                }
+                unfolded.extend(
+                    folded
+                        .iter()
+                        .copied()
+                        .filter(|&x| {
+                            let rank = fold_rank(self.get_atomic_number(x));
+                            contested(self, x, centre, &competitors)
+                                || anions.iter().any(|&y| {
+                                    fold_rank(self.get_atomic_number(y)) == rank
+                                        && !interchangeable(self, &[x, y])
+                                })
+                        })
+                        .map(|end| (centre, end)),
+                );
+            }
+            // A bond between two hypervalent atoms can be chosen from either
+            // side: the more electronegative atom takes the negative charge,
+            // and between equals the bond stays as written. So does a bond
+            // whose end two centres would charge.
+            let undo: Vec<(usize, usize)> = unfolded
+                .iter()
+                .copied()
+                .filter(|&(centre, end)| {
+                    let from_both_sides = unfolded.contains(&(end, centre))
+                        && fold_rank(self.get_atomic_number(end))
+                            <= fold_rank(self.get_atomic_number(centre));
+                    let charged_twice = unfolded
+                        .iter()
+                        .any(|&(other, shared)| shared == end && other != centre);
+                    !from_both_sides && !charged_twice
+                })
+                .collect();
+            for (centre, end) in undo {
+                set_order(self, centre, end, BondOrder::Single);
+                let end_charge = self.get_atom_charge(end);
+                self.set_atom_charge(end, end_charge - 1);
+                let charge = self.get_atom_charge(centre);
+                self.set_atom_charge(centre, charge + 1);
+                changed = true;
             }
 
             // Rule 1: fewest formal charges.
+            let competitors = competing(self, &frozen);
             for centre in 0..self.len() {
                 let charge = self.get_atom_charge(centre);
                 if charge <= 0
@@ -1861,7 +1900,19 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             )
                     })
                     .collect();
-                anions.retain(|&end| !frozen[end] && !contested(self, end, centre, &frozen));
+                // A contested anion is never folded, but it remains a choice
+                // beside an anion of its own rank, which is therefore not
+                // folded either: the step above would undo that fold, and the
+                // two would alternate.
+                let contested_ranks: Vec<u8> = anions
+                    .iter()
+                    .filter(|&&end| contested(self, end, centre, &competitors))
+                    .map(|&end| fold_rank(self.get_atomic_number(end)))
+                    .collect();
+                anions.retain(|&end| {
+                    !frozen[end]
+                        && !contested_ranks.contains(&fold_rank(self.get_atomic_number(end)))
+                });
                 anions.sort_by_key(|&end| (fold_rank(self.get_atomic_number(end)), end));
                 let bonded = self.actual_valency(centre);
                 // As many as the charge allows, but only so many that the centre

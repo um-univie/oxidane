@@ -2639,7 +2639,6 @@ pub fn normalize<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &TautomerR
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormalizationError {
     NoAssignment,
-    DidNotConverge,
     /// The named atom's bonds exceed every valence its element and charge have,
     /// so the structure is not one this can be asked about. See
     /// [`impossible_valence`].
@@ -2650,7 +2649,6 @@ impl std::fmt::Display for NormalizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoAssignment => f.write_str("no feasible tautomer assignment"),
-            Self::DidNotConverge => f.write_str("normalization did not reach a repeated state"),
             Self::ImpossibleValence(atom) => write!(
                 f,
                 "atom {atom} spends more valence than its element and charge allow"
@@ -2777,29 +2775,42 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     // is the key of the molecule given.
     let key = tautomer_key_with(canonizer, molecule, rules);
     let (first, mut answered) = normalize_once(canonizer, molecule, rules, &key, None)?;
-    let mut walked: Vec<(String, M)> = vec![(first.to_smiles(), first)];
-    for _ in 0..MOST_NORMALIZATION_PASSES {
-        let (smiles, previous) = &walked[walked.len() - 1];
-        let checked = answered.then_some(smiles.as_str());
+    smallest_on_the_cycle(first, |smiles, previous| {
+        let checked = answered.then_some(smiles);
         let (next, next_answered) = normalize_once(canonizer, previous, rules, &key, checked)?;
         answered = next_answered;
-        let smiles = next.to_smiles();
-        if let Some(start) = walked.iter().position(|(seen, _)| *seen == smiles) {
-            let smallest = walked[start..]
-                .iter()
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .map(|(_, structure)| structure.clone());
-            return smallest.ok_or(NormalizationError::DidNotConverge);
-        }
-        walked.push((smiles, next));
-    }
-    Err(NormalizationError::DidNotConverge)
+        Ok(next)
+    })
 }
 
-/// How many further passes [`try_normalize_with`] makes before it gives up on
-/// reaching a structure it has seen. Every case found in PubChem settles
-/// within two; the bound is a guard against a walk that does not close.
-const MOST_NORMALIZATION_PASSES: usize = 4;
+/// Applies `step` from `first` until a structure comes up a second time, and
+/// returns the member of the cycle so reached whose SMILES is smallest. Every
+/// member of the cycle leads to the same answer.
+///
+/// `step` keeps the atoms of the molecule, over which there are finitely many
+/// structures, and every round but the last finds one not seen before, so the
+/// walk ends.
+fn smallest_on_the_cycle<M: Clone + ToSMILES>(
+    first: M,
+    mut step: impl FnMut(&str, &M) -> Result<M, NormalizationError>,
+) -> Result<M, NormalizationError> {
+    let mut walked: Vec<(String, M)> = Vec::new();
+    let mut smiles = first.to_smiles();
+    let mut current = first;
+    loop {
+        if let Some(start) = walked.iter().position(|(seen, _)| *seen == smiles) {
+            let (_, smallest) = walked
+                .drain(start..)
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .unwrap_or((smiles, current));
+            return Ok(smallest);
+        }
+        let next = step(&smiles, &current)?;
+        walked.push((smiles, current));
+        smiles = next.to_smiles();
+        current = next;
+    }
+}
 
 /// One normalization pass: the solver's answer when it reads back as itself,
 /// in semipolar normal form and with the key `key` of its input, and the input
@@ -2880,25 +2891,12 @@ fn place_and_settle<M: Molecule + Clone + ToSMILES>(
     // through the mirror images of one answer. Following it to the cycle and
     // taking the smallest member is a choice every member of the cycle makes
     // the same way, which is what makes the answer a fixed point.
-    const MOST_PASSES: usize = 4;
-    let mut walked: Vec<(String, M)> = vec![(settled.to_smiles(), settled)];
-    for _ in 0..MOST_PASSES {
-        let Some((next, _)) = place_the_totals(canonizer, &walked[walked.len() - 1].1, rules)
-        else {
-            return Err(NormalizationError::NoAssignment);
-        };
-        let smiles = next.to_smiles();
-        if let Some(first) = walked.iter().position(|(seen, _)| *seen == smiles) {
-            let smallest = walked[first..]
-                .iter()
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .unwrap();
-            return Ok(with_hub_charges_written_back(canonizer, smallest.1.clone()));
-        }
-        walked.push((smiles, next));
-    }
-    // An unfinished walk is not a canonical answer.
-    Err(NormalizationError::DidNotConverge)
+    let smallest = smallest_on_the_cycle(settled, |_, previous| {
+        place_the_totals(canonizer, previous, rules)
+            .map(|(next, _)| next)
+            .ok_or(NormalizationError::NoAssignment)
+    })?;
+    Ok(with_hub_charges_written_back(canonizer, smallest))
 }
 
 /// The half of [`normalize_with`] that puts the erased hydrogens, charges and

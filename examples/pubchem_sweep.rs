@@ -138,7 +138,6 @@ struct Counts {
     record_key_permutation: AtomicU64,
     record_key_canonical: AtomicU64,
     record_key: AtomicU64,
-    nonconverged: AtomicU64,
     /// The parent compound's promises; see `check_parent`.
     parent_reparse: AtomicU64,
     parent_idempotence: AtomicU64,
@@ -174,7 +173,6 @@ impl Counts {
             (&self.record_key_permutation, &other.record_key_permutation),
             (&self.record_key_canonical, &other.record_key_canonical),
             (&self.record_key, &other.record_key),
-            (&self.nonconverged, &other.nonconverged),
             (&self.parent_reparse, &other.parent_reparse),
             (&self.parent_idempotence, &other.parent_idempotence),
             (&self.parent_permutation, &other.parent_permutation),
@@ -214,7 +212,6 @@ impl Counts {
             &self.record_key_permutation,
             &self.record_key_canonical,
             &self.record_key,
-            &self.nonconverged,
             &self.parent_reparse,
             &self.parent_idempotence,
             &self.parent_permutation,
@@ -309,10 +306,6 @@ impl Counts {
             self.record_key_canonical.load(Ordering::Relaxed)
         );
         println!("  record_key : {}", self.record_key.load(Ordering::Relaxed));
-        println!(
-            "  did not converge       : {}",
-            self.nonconverged.load(Ordering::Relaxed)
-        );
         for (label, counter) in [
             ("parent_reparse", &self.parent_reparse),
             ("parent_idempotence", &self.parent_idempotence),
@@ -471,7 +464,6 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
             Err(error) => {
                 let (counter, label) = match error {
                     NormalizationError::NoAssignment => (&counts.no_answer, "no answer"),
-                    NormalizationError::DidNotConverge => (&counts.nonconverged, "nonconvergence"),
                     NormalizationError::ImpossibleValence(_) => {
                         (&counts.impossible, "impossible valence")
                     }
@@ -1032,7 +1024,6 @@ fn main() {
         &counts.key,
         &counts.panics,
         &counts.oversize,
-        &counts.nonconverged,
         &counts.parent_reparse,
         &counts.parent_idempotence,
         &counts.parent_permutation,

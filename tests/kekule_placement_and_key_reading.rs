@@ -376,6 +376,14 @@ fn a_contested_anion_beside_a_rival_fold_settles() {
     use oxidane::molecule::tautomer::normalized_smiles;
     let rules = TautomerRules::new();
     for spellings in [
+        // A fold that makes a double bond the centre already has ambiguous
+        // (CIDs 169085523 and 168332167).
+        vec![
+            "CC[P+](=C[P+](=O)O)[O-]",
+            "CCP(=C[P+](=O)O)=O",
+            "CC[P+](=O)[CH-][P+](=O)O",
+        ],
+        vec!["CC(C)(C)[C-]1C(=[PH+]C(=[PH+]1)C(C)(C)C)C(C)(C)C"],
         vec![
             "CC(C)(C)[NH+]=P(C=P(C)(C)[N-]C(C)(C)C)(C)C",
             "CC(C)(C)N[P+]([CH-][P+](C)(C)[N-]C(C)(C)C)(C)C",
@@ -403,5 +411,9 @@ fn a_contested_anion_beside_a_rival_fold_settles() {
         assert_eq!(forms.len(), 1, "{forms:?}");
         let form = forms.into_iter().next().unwrap();
         assert_eq!(normalized_smiles(&form, &rules).unwrap(), form);
+        assert_eq!(
+            tautomer_key_from_smiles(&form, &rules).unwrap(),
+            tautomer_key_from_smiles(spellings[0], &rules).unwrap()
+        );
     }
 }

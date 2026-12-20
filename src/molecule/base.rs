@@ -1823,8 +1823,15 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 if !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
                     || frozen[centre]
-                    || !above_lowest_valence(self, centre)
                 {
+                    continue;
+                }
+                // A positive centre at its lowest valence holds no fold yet,
+                // but will once it takes another anion's bond. A double bond
+                // that would be ambiguous then makes way for that anion now:
+                // `[P+]([O-])=C[P+]` is `[P+](=O)[CH-][P+]`.
+                let holds_a_fold = above_lowest_valence(self, centre);
+                if !holds_a_fold && self.get_atom_charge(centre) <= 0 {
                     continue;
                 }
                 let anions: Vec<usize> = self.atom_bonds()[centre]
@@ -1858,6 +1865,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
                         .copied()
                         .filter(|&x| {
                             let rank = fold_rank(self.get_atomic_number(x));
+                            if !holds_a_fold {
+                                return contested(self, x, centre, &competitors)
+                                    && anions.iter().any(|&y| {
+                                        fold_rank(self.get_atomic_number(y)) != rank
+                                            && !contested(self, y, centre, &competitors)
+                                    });
+                            }
                             contested(self, x, centre, &competitors)
                                 || anions.iter().any(|&y| {
                                     fold_rank(self.get_atomic_number(y)) == rank
@@ -2034,6 +2048,24 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             continue;
                         }
                     }
+                }
+                // The fold must not leave a double bond the centre already had
+                // ambiguous, as in a diphospholyl ring `[C-][PH+]=C[PH+]`.
+                let spoils_another = self.atom_bonds()[centre].iter().any(|bond| {
+                    let held = bond.target();
+                    bond.bond_order() == BondOrder::Double
+                        && self.get_atom_charge(held) == 0
+                        && !frozen[held]
+                        && eligible_end(self, held, 0, self.actual_valency(held))
+                        && (contested(self, held, centre, &competitors)
+                            || anions[count..].iter().any(|&left| {
+                                fold_rank(self.get_atomic_number(left))
+                                    == fold_rank(self.get_atomic_number(held))
+                                    && !interchangeable(self, &[held, left])
+                            }))
+                });
+                if spoils_another {
+                    continue;
                 }
                 for &end in &anions[..count] {
                     set_order(self, centre, end, BondOrder::Double);

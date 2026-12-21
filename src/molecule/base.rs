@@ -1674,8 +1674,16 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .iter()
                     .all(|&end| molecule.atom_bonds()[end].len() == 1)
         };
+        // An anionic S or Se inside a chain is a hypervalent centre itself, and in
+        // a polysulfide `S[S-](=S)=S(=S)=S` the tautomer model moves its charge
+        // along the chain. Only a terminal one is the end of a semipolar bond.
+        let can_end_a_fold = |molecule: &Self, end: usize| {
+            let element = molecule.get_atomic_number(end);
+            fold_rank(element) != u8::MAX
+                && (!matches!(element, 8 | 16 | 34) || molecule.atom_bonds()[end].len() == 1)
+        };
         let eligible_end = |molecule: &Self, end: usize, charge_after: i8, valency_after: i8| {
-            fold_rank(molecule.get_atomic_number(end)) != u8::MAX
+            can_end_a_fold(molecule, end)
                 && plain(molecule, end)
                 && at_a_valence(molecule, end, charge_after, valency_after)
         };
@@ -1984,7 +1992,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .map(|bond| bond.target())
                     .filter(|&end| {
                         self.get_atom_charge(end) < 0
-                            && fold_rank(self.get_atomic_number(end)) != u8::MAX
+                            && can_end_a_fold(self, end)
                             && plain(self, end)
                             && at_a_valence(
                                 self,

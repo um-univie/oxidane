@@ -327,11 +327,7 @@ mod fuzzing_finds {
             )
         };
         for group in [
-            &[
-                "CS(C)(=O)=NC",
-                "C[S+](C)(=O)[N-]C",
-                "C[S+2](C)([O-])[N-]C",
-            ][..],
+            &["CS(C)(=O)=NC", "C[S+](C)(=O)[N-]C", "C[S+2](C)([O-])[N-]C"][..],
             &["CS(C)(=O)=N", "C[S+](C)(=O)[NH-]"][..],
             &["CP(C)(C)=NC", "C[P+](C)(C)[N-]C"][..],
             &["CP(C)(C)=N", "C[P+](C)(C)[NH-]"][..],
@@ -341,6 +337,29 @@ mod fuzzing_finds {
                 assert_eq!(levels(other), first, "{other}");
             }
             stable(group[0]);
+        }
+    }
+
+    #[test]
+    fn a_polysulfide_chain_keeps_its_key_when_normalized() {
+        // An anionic sulfur inside the chain is no end of a semipolar bond.
+        use crate::molecule::tautomer::{normalized_smiles, tautomer_key_from_smiles};
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        for smiles in [
+            "CO[S-](=S)=S(=S)=S(=S)=S",
+            "CS(=S(=S)=S(=S)=S(=S)=[S-](=S)I)C",
+            "CCCCO[S-](=S)=S(=S)=S(=S)=S=S",
+            "CS[S-](=S)=S(=S)=S(=S)=S",
+            "CCCO[S-](=S)=S(=S)=S(=S)=S",
+        ] {
+            let normalized = normalized_smiles(smiles, &rules)
+                .expect("parses")
+                .to_string();
+            assert_eq!(
+                tautomer_key_from_smiles(&normalized, &rules).expect("parses"),
+                tautomer_key_from_smiles(smiles, &rules).expect("parses"),
+                "{smiles}"
+            );
         }
     }
 

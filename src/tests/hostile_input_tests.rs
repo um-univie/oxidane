@@ -311,6 +311,40 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn semipolar_bonds_to_substituted_anions_have_one_form() {
+        // A sulfoximine or an iminophosphorane whose nitrogen carries a
+        // substituent: every spelling gives one key, one normalized tautomer
+        // and one parent.
+        use crate::molecule::mass_spec::{ParentOptions, parent_smiles};
+        use crate::molecule::tautomer::{normalized_smiles, tautomer_key_from_smiles};
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let options = ParentOptions::default();
+        let levels = |s: &str| {
+            (
+                tautomer_key_from_smiles(s, &rules).expect("parses"),
+                normalized_smiles(s, &rules).expect("parses").to_string(),
+                parent_smiles(s, &options).expect("parses"),
+            )
+        };
+        for group in [
+            &[
+                "CS(C)(=O)=NC",
+                "C[S+](C)(=O)[N-]C",
+                "C[S+2](C)([O-])[N-]C",
+            ][..],
+            &["CS(C)(=O)=N", "C[S+](C)(=O)[NH-]"][..],
+            &["CP(C)(C)=NC", "C[P+](C)(C)[N-]C"][..],
+            &["CP(C)(C)=N", "C[P+](C)(C)[NH-]"][..],
+        ] {
+            let first = levels(group[0]);
+            for other in &group[1..] {
+                assert_eq!(levels(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
     fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
         // Spellings of one semipolar bond: one normalized tautomer.
         let rules = crate::molecule::tautomer::TautomerRules::new();

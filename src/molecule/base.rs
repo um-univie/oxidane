@@ -1676,8 +1676,6 @@ pub(crate) trait CoreInternals: MoleculeCore {
         };
         let eligible_end = |molecule: &Self, end: usize, charge_after: i8, valency_after: i8| {
             fold_rank(molecule.get_atomic_number(end)) != u8::MAX
-                && (!matches!(molecule.get_atomic_number(end), 7 | 8 | 16 | 34)
-                    || molecule.atom_bonds()[end].len() == 1)
                 && plain(molecule, end)
                 && at_a_valence(molecule, end, charge_after, valency_after)
         };
@@ -1987,13 +1985,6 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .filter(|&end| {
                         self.get_atom_charge(end) < 0
                             && fold_rank(self.get_atomic_number(end)) != u8::MAX
-                            // An anionic N, O, S or Se inside the molecule is a
-                            // tautomer site: the tautomer model moves its charge
-                            // with the hub's, and folding it here made the
-                            // normalized tautomer of an iminophosphorane read
-                            // back as another structure.
-                            && (!matches!(self.get_atomic_number(end), 7 | 8 | 16 | 34)
-                                || self.atom_bonds()[end].len() == 1)
                             && plain(self, end)
                             && at_a_valence(
                                 self,

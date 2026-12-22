@@ -7,7 +7,7 @@ from ._oxidane import (
     CommonSubgraphMatch,
     MolParser,
     PyMolecule,
-    PyMolecule3D,
+    PyMolecularGeometry,
     ReactionRecord,
     ReactionSmarts,
     Smarts,
@@ -33,10 +33,13 @@ from ._display import Reaction
 from ._files import process_file
 
 Molecule = PyMolecule
-Molecule3D = PyMolecule3D
+MolecularGeometry = PyMolecularGeometry
 __version__ = "0.6.1"
+
+_RENAMED = {"Molecule3D": "MolecularGeometry", "PyMolecule3D": "PyMolecularGeometry"}
+
 __all__ = [
-    "Molecule", "Molecule3D", "PyMolecule", "PyMolecule3D", "MolParser",
+    "Molecule", "MolecularGeometry", "PyMolecule", "PyMolecularGeometry", "MolParser",
     "Smarts", "Reaction", "ReactionRecord", "ReactionSmarts",
     "canonical_smiles", "canonical_tautomer", "tautomer_key", "parent_compound",
     "process_file",
@@ -51,9 +54,21 @@ if "generate_isomers" in globals():
 
 from typing import TYPE_CHECKING
 
-if not TYPE_CHECKING:  # type checkers should still flag unknown names
+if TYPE_CHECKING:
+    Molecule3D = PyMolecularGeometry
+    PyMolecule3D = PyMolecularGeometry
+else:  # type checkers should still flag unknown names
 
     def __getattr__(name):
+        if name in _RENAMED:
+            import warnings
+
+            warnings.warn(
+                f"oxidane.{name} is renamed to oxidane.{_RENAMED[name]}",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            return globals()[_RENAMED[name]]
         from ._hints import message
 
         raise AttributeError(message("module 'oxidane'", name, __all__))

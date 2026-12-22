@@ -18,7 +18,7 @@
 
 use oxidane::io::{SdfParseOptions, parse_sdf_file};
 use oxidane::molecule::base::MoleculeCore;
-use oxidane::prelude::Molecule3D;
+use oxidane::prelude::MolecularGeometry;
 use std::io::Cursor;
 
 /// Reads one JSON string field, undoing the escaping the oracle applies.
@@ -89,7 +89,7 @@ fn main() {
         };
         let parsed = parse_sdf_file(Cursor::new(sdf.as_str()))
             .ok()
-            .and_then(|entries| Molecule3D::from_sdf_entries_with(entries, options).ok())
+            .and_then(|entries| MolecularGeometry::from_sdf_entries_with(entries, options).ok())
             .and_then(|mut molecules| (!molecules.is_empty()).then(|| molecules.remove(0)));
 
         total += 1;

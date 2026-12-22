@@ -1,5 +1,5 @@
 use crate::io::{CxSMARTSError, CxSMARTSPattern, parse_cxsmarts};
-use crate::molecule::{MolecularGraph, Molecule3D};
+use crate::molecule::{MolecularGeometry, MolecularGraph};
 
 impl MolecularGraph {
     /// Whether this molecule contains a match for a SMARTS string.
@@ -49,7 +49,7 @@ impl MolecularGraph {
     }
 }
 
-impl Molecule3D {
+impl MolecularGeometry {
     /// Whether this molecule's stored graph contains a SMARTS match.
     ///
     /// Uses the stored bonds and stereochemical tags; coordinates are not used
@@ -61,9 +61,9 @@ impl Molecule3D {
     /// match returns `Ok(false)`. Parsing happens before the topology is copied.
     ///
     /// ```
-    /// use oxidane::molecule::Molecule3D;
+    /// use oxidane::molecule::MolecularGeometry;
     ///
-    /// let molecules = Molecule3D::from_sdf("tests/pentene.sdf").unwrap();
+    /// let molecules = MolecularGeometry::from_sdf("tests/pentene.sdf").unwrap();
     /// assert!(molecules[0].contains_smarts("C=C")?);
     /// assert!(!molecules[0].contains_smarts("N")?);
     /// # Ok::<(), Box<dyn std::error::Error>>(())

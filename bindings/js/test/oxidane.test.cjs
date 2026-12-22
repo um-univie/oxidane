@@ -69,9 +69,16 @@ test('conformers and force fields', () => {
 
 test('XYZ and SDF read, with bond orders from the geometry', () => {
   const xyz = '3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n';
-  assert.strictEqual(ox.Molecule3D.fromXyz(xyz)[0].toCanonicalSmiles(), 'O=C=O');
+  assert.strictEqual(ox.MolecularGeometry.fromXyz(xyz)[0].toCanonicalSmiles(), 'O=C=O');
   const ion = '4\n\nN 0 0 0.37\nH 0 0.94 0\nH 0.81 -0.47 0\nH -0.81 -0.47 0\n';
-  assert.strictEqual(ox.Molecule3D.fromXyz(ion, 1)[0].toCanonicalSmiles(), '[NH3+]');
+  assert.strictEqual(ox.MolecularGeometry.fromXyz(ion, 1)[0].toCanonicalSmiles(), '[NH3+]');
+  const c = new ox.Molecule('CCO').embed(3);
+  assert.strictEqual(ox.MolecularGeometry.fromSdf(c.toMolblock('ethanol'))[0].toCanonicalSmiles(), 'OCC');
+});
+
+test('the former name Molecule3D still reads XYZ and SDF', () => {
+  const xyz = '3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n';
+  assert.ok(ox.Molecule3D.fromXyz(xyz)[0] instanceof ox.MolecularGeometry);
   const c = new ox.Molecule('CCO').embed(3);
   assert.strictEqual(ox.Molecule3D.fromSdf(c.toMolblock('ethanol'))[0].toCanonicalSmiles(), 'OCC');
 });

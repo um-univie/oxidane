@@ -221,7 +221,7 @@ impl MolecularGraph {
     /// Every vector must be indexed by atom and the same length; the bonds must
     /// be symmetric and in range. Nothing is perceived and nothing is checked,
     /// which is why this is not public: it exists so that another representation
-    /// of the same molecule -- a [`crate::molecule::Molecule3D`], say -- can
+    /// of the same molecule -- a [`crate::molecule::MolecularGeometry`], say -- can
     /// hand over what it already has rather than being written out and read
     /// back.
     #[allow(clippy::too_many_arguments)]

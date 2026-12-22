@@ -169,7 +169,7 @@
 //! - **[`super::mces`] has not been given the same treatment**; it still
 //!   compares chirality by type only, so the fallback keeps exactly the
 //!   behaviour it was validated with.
-//! - **[`Molecule3D`] gets no CIP descriptors** (see [`CipConfigs`]), so
+//! - **[`MolecularGeometry`] gets no CIP descriptors** (see [`CipConfigs`]), so
 //!   3-D molecules silently fall back to stereocentre-vs-not matching.
 //! - **Explicit-stack search.** Recursion depth here is bounded by
 //!   `min(|V(G1)|, |V(G2)|)` — safe for any realistic molecule, so plain
@@ -195,7 +195,7 @@ use crate::graph_algorithms::mol_canonization::canonical_chiral_classes;
 use crate::molecule::base::{Molecule, MoleculeCore};
 use crate::molecule::chirality::ChiralClass;
 use crate::molecule::cip::CipConfig;
-use crate::molecule::{MolecularGraph, Molecule3D};
+use crate::molecule::{MolecularGeometry, MolecularGraph};
 use budget::Budget;
 pub use budget::SearchTimeout;
 use graph::Graph;
@@ -1592,7 +1592,7 @@ impl CipConfigs for MolecularGraph {
     }
 }
 
-impl CipConfigs for Molecule3D {
+impl CipConfigs for MolecularGeometry {
     /// CIP assignment is only implemented for [`MolecularGraph`], so 3D
     /// molecules fall back to no descriptors: their stereocentres are still
     /// distinguished from non-stereocentres (via

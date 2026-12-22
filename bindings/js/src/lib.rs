@@ -81,7 +81,7 @@ impl Molecule {
         if entries.len() != 1 {
             return Err(JsError::new(&format!("expected one MOL block, found {}", entries.len())));
         }
-        let mut molecules = oxidane::molecule::Molecule3D::from_sdf_entries(entries).map_err(error)?;
+        let mut molecules = oxidane::molecule::MolecularGeometry::from_sdf_entries(entries).map_err(error)?;
         Ok(Self { inner: molecules.remove(0).to_graph() })
     }
 
@@ -248,18 +248,18 @@ impl Molecule {
     /// One low-energy conformer: distance geometry, MMFF94 relaxation (UFF
     /// where MMFF94 cannot type an atom) and torsion search, hydrogens
     /// explicit. `seed` makes it reproducible; `fast` trades quality for speed.
-    pub fn embed(&self, seed: Option<u32>, fast: Option<bool>) -> Result<Molecule3D, JsError> {
-        Ok(Molecule3D { inner: self.inner.embed_3d_with_config(&config(seed, fast.unwrap_or(false))).map_err(error)? })
+    pub fn embed(&self, seed: Option<u32>, fast: Option<bool>) -> Result<MolecularGeometry, JsError> {
+        Ok(MolecularGeometry { inner: self.inner.embed_3d_with_config(&config(seed, fast.unwrap_or(false))).map_err(error)? })
     }
 
     /// `n` independent conformers (default 10) for covering the
     /// conformational space, reproducible from one `seed`.
-    pub fn conformers(&self, n: Option<usize>, seed: Option<u32>, fast: Option<bool>) -> Result<Vec<Molecule3D>, JsError> {
+    pub fn conformers(&self, n: Option<usize>, seed: Option<u32>, fast: Option<bool>) -> Result<Vec<MolecularGeometry>, JsError> {
         let found = self
             .inner
             .embed_conformers(n.unwrap_or(10), &config(seed, fast.unwrap_or(true)))
             .map_err(error)?;
-        Ok(found.into_iter().map(|inner| Molecule3D { inner }).collect())
+        Ok(found.into_iter().map(|inner| MolecularGeometry { inner }).collect())
     }
 }
 
@@ -272,35 +272,35 @@ fn config(seed: Option<u32>, fast: bool) -> EmbedConfig {
 }
 
 /// A molecule with coordinates, in Å.
-#[wasm_bindgen(js_name = Molecule3D)]
-pub struct Molecule3D {
-    inner: oxidane::molecule::Molecule3D,
+#[wasm_bindgen(js_name = MolecularGeometry)]
+pub struct MolecularGeometry {
+    inner: oxidane::molecule::MolecularGeometry,
 }
 
-#[wasm_bindgen(js_class = Molecule3D)]
-impl Molecule3D {
+#[wasm_bindgen(js_class = MolecularGeometry)]
+impl MolecularGeometry {
     /// Every frame of XYZ text. Bonds come from the distances; bond orders,
     /// formal charges and unpaired electrons from an exact search over Lewis
     /// structures for the total `charge` (default 0); bonds to transition
     /// metals are dative.
     #[wasm_bindgen(js_name = fromXyz)]
-    pub fn from_xyz(text: &str, charge: Option<i32>) -> Result<Vec<Molecule3D>, JsError> {
-        let frames = oxidane::molecule::Molecule3D::from_xyz_frames_str(text).map_err(error)?;
+    pub fn from_xyz(text: &str, charge: Option<i32>) -> Result<Vec<MolecularGeometry>, JsError> {
+        let frames = oxidane::molecule::MolecularGeometry::from_xyz_frames_str(text).map_err(error)?;
         Ok(frames
             .into_iter()
             .map(|(_, mut inner)| {
                 inner.identify_bond_types_with_charge(charge.unwrap_or(0));
-                Molecule3D { inner }
+                MolecularGeometry { inner }
             })
             .collect())
     }
 
     /// Every molecule of SDF text, with its 3D coordinates.
     #[wasm_bindgen(js_name = fromSdf)]
-    pub fn from_sdf(text: &str) -> Result<Vec<Molecule3D>, JsError> {
+    pub fn from_sdf(text: &str) -> Result<Vec<MolecularGeometry>, JsError> {
         let entries = oxidane::io::parse_sdf_file(std::io::Cursor::new(text.as_bytes())).map_err(error)?;
-        let molecules = oxidane::molecule::Molecule3D::from_sdf_entries(entries).map_err(error)?;
-        Ok(molecules.into_iter().map(|inner| Molecule3D { inner }).collect())
+        let molecules = oxidane::molecule::MolecularGeometry::from_sdf_entries(entries).map_err(error)?;
+        Ok(molecules.into_iter().map(|inner| MolecularGeometry { inner }).collect())
     }
 
     /// The molecule without coordinates.
@@ -359,6 +359,26 @@ impl Molecule3D {
     #[wasm_bindgen(js_name = toMolblock)]
     pub fn to_molblock(&self, name: Option<String>) -> Result<String, JsError> {
         self.inner.to_molfile(name.as_deref().unwrap_or("")).map_err(error)
+    }
+}
+
+/// Former name of `MolecularGeometry`, deprecated. Only the constructors
+/// remain; they return `MolecularGeometry` objects.
+#[wasm_bindgen(js_name = Molecule3D)]
+pub struct Molecule3D;
+
+#[wasm_bindgen(js_class = Molecule3D)]
+impl Molecule3D {
+    /// Same as `MolecularGeometry.fromXyz`.
+    #[wasm_bindgen(js_name = fromXyz)]
+    pub fn from_xyz(text: &str, charge: Option<i32>) -> Result<Vec<MolecularGeometry>, JsError> {
+        MolecularGeometry::from_xyz(text, charge)
+    }
+
+    /// Same as `MolecularGeometry.fromSdf`.
+    #[wasm_bindgen(js_name = fromSdf)]
+    pub fn from_sdf(text: &str) -> Result<Vec<MolecularGeometry>, JsError> {
+        MolecularGeometry::from_sdf(text)
     }
 }
 

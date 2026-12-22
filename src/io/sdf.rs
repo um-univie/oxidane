@@ -9,7 +9,7 @@ use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
 use crate::{
     atom::BOND_CAPACITY,
     molecule::bond::{BondOrder, BondTarget},
-    molecule::molecule3d::Molecule3D,
+    molecule::molecular_geometry::MolecularGeometry,
     vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
@@ -82,7 +82,7 @@ impl Default for SdfParseOptions {
 /// to give it coordinates to read: for a flat depiction every atom sits at
 /// z = 0 and the signed volume at a stereocentre is zero, which reads as "not a
 /// stereocentre" rather than as "configuration unknown".
-fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8)]) {
+fn assign_stereochemistry(molecule: &mut MolecularGeometry, wedges: &[(usize, usize, u8)]) {
     // A double bond the file marks as "either" -- code 3 -- has no
     // configuration, and that is a statement, not an omission. It binds however
     // the atoms happen to be placed: `tests/pentene.sdf` carries 3D coordinates
@@ -174,7 +174,7 @@ fn assign_stereochemistry(molecule: &mut Molecule3D, wedges: &[(usize, usize, u8
 /// coordinates rather than in a marker: the substituents are drawn on the sides
 /// of the double bond that they are on, which is why such a file cannot be
 /// relaid out freely.
-fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
+fn assign_planar_cis_trans(molecule: &mut MolecularGeometry, undefined: &BondSet) {
     let mut classes = molecule
         .chiral_classes()
         .map(<[_]>::to_vec)
@@ -215,7 +215,7 @@ fn assign_planar_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
 ///
 /// The flat path never assigns those in the first place; this is for the 3D
 /// path, where the general perception has already read the coordinates.
-fn clear_undefined_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
+fn clear_undefined_cis_trans(molecule: &mut MolecularGeometry, undefined: &BondSet) {
     if undefined.is_empty() {
         return;
     }
@@ -237,7 +237,7 @@ fn clear_undefined_cis_trans(molecule: &mut Molecule3D, undefined: &BondSet) {
 /// The tetrahedral class at `centre`, reading `neighbour` as lifted off the
 /// page by `sign`.
 fn wedge_chirality(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     centre: usize,
     neighbour: usize,
     sign: f64,
@@ -446,8 +446,8 @@ pub fn parse_sdf_file<R: BufRead>(reader: R) -> Result<Vec<SDFEntry>, SDFParseEr
     Ok(entries)
 }
 
-impl Molecule3D {
-    /// Parses an SDF file and returns a vector of `Molecule3D` instances.
+impl MolecularGeometry {
+    /// Parses an SDF file and returns a vector of `MolecularGeometry` instances.
     ///
     /// # Errors
     /// Returns an error if the SDF file cannot be read or parsed.
@@ -456,11 +456,11 @@ impl Molecule3D {
     ///
     /// ```
     /// use std::path::Path;
-    /// use oxidane::prelude::Molecule3D;
+    /// use oxidane::prelude::MolecularGeometry;
     /// use oxidane::io::ToSMILES;
     ///
     /// let sdf_path = Path::new("tests/pentene.sdf");
-    /// let molecules = Molecule3D::from_sdf(sdf_path).unwrap();
+    /// let molecules = MolecularGeometry::from_sdf(sdf_path).unwrap();
     /// assert_eq!(molecules.len(), 1);
     /// let molecule = molecules.into_iter().next().unwrap();
     /// assert_eq!(molecule.to_smiles(), "C(C=CC)C");
@@ -573,7 +573,7 @@ impl Molecule3D {
                     held.push(BondTarget::new(to, order));
                 }
             }
-            let mut molecule = Molecule3D {
+            let mut molecule = MolecularGeometry {
                 charges,
                 positions,
                 atomic_numbers,
@@ -642,7 +642,7 @@ mod tests {
         use crate::prelude::*;
         let block = "\n  oxidane\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.5000    0.0000    0.0000 S   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500    1.3000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    2.2500   -1.3000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0\n  2  3  1  0\n  2  4  1  0\nM  CHG  2   2   1   4  -1\nM  END\n$$$$\n";
         let entries = parse_sdf_file(std::io::Cursor::new(block)).expect("parses");
-        let molecules = Molecule3D::from_sdf_entries(entries).expect("reads");
+        let molecules = MolecularGeometry::from_sdf_entries(entries).expect("reads");
         let from_sdf = canonize_mol(&molecules[0]).to_smiles();
         let from_smiles =
             canonize_mol(&MolecularGraph::from_smiles_single("C[S+](C)[O-]").unwrap()).to_smiles();

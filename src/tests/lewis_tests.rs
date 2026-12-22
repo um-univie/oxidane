@@ -273,7 +273,7 @@ fn a_contact_across_a_strained_ring_is_left_out_when_no_structure_fits() {
     use chemistry_consts::ElementProperties;
     let path = std::env::temp_dir().join(format!("qm9_3541_{}.xyz", std::process::id()));
     std::fs::write(&path, QM9_3541).unwrap();
-    let mut read = Molecule3D::from_xyz(&path).unwrap();
+    let mut read = MolecularGeometry::from_xyz(&path).unwrap();
     std::fs::remove_file(&path).ok();
     let mut molecule = read.remove(0);
 
@@ -322,7 +322,7 @@ const ACODUR: &str = "17\ntmQMg ACODUR\nFe 0.0414 0.0000 -0.0596\nC 1.0368 -0.00
 fn bonds_to_a_metal_are_dative_and_the_metal_takes_the_remaining_charge() {
     let path = std::env::temp_dir().join(format!("acodur_{}.xyz", std::process::id()));
     std::fs::write(&path, ACODUR).unwrap();
-    let mut molecule = Molecule3D::from_xyz(&path).unwrap().remove(0);
+    let mut molecule = MolecularGeometry::from_xyz(&path).unwrap().remove(0);
     std::fs::remove_file(&path).ok();
     let start = std::time::Instant::now();
     molecule.identify_bond_types_with_charge(0);

@@ -5,7 +5,7 @@
 //!
 //! Bringing this module into scope with `use oxidane::prelude::*;` provides:
 //!
-//! - **Molecular representations**: [`MolecularGraph`] (2D/topological molecule) and [`Molecule3D`] (molecule with 3D coordinates).
+//! - **Molecular representations**: [`MolecularGraph`] (2D/topological molecule) and [`MolecularGeometry`] (molecule with 3D coordinates).
 //! - **Core trait extensions**: [`Molecule`], [`MoleculeCore`], [`MolecularDescriptors`], [`Embed3D`], [`Draw`], [`ToSMILES`].
 //! - **Pattern matching**: [`parse_cxsmarts`], [`matches_cxsmarts`], [`find_cxsmarts_matches`].
 //! - **2D Depiction**: [`Draw`], [`DrawOptions`].
@@ -25,6 +25,8 @@
 //! assert!(matches_cxsmarts(&aspirin, "[CX3](=O)[OX2H1]").unwrap()); // Carboxylic acid
 //! ```
 
+#[allow(deprecated)]
+pub use crate::molecule::Molecule3D;
 pub use crate::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
 pub use crate::{
     atom::Atom,
@@ -34,6 +36,8 @@ pub use crate::{
         find_maximum_common_edge_subgraph,
     },
     io::{CxSMARTSError, CxSMARTSPattern, find_cxsmarts_matches, matches_cxsmarts, parse_cxsmarts},
-    molecule::{MolecularGraph, Molecule3D, bond::BondOrder, chirality::ChiralClass, traits::*},
+    molecule::{
+        MolecularGeometry, MolecularGraph, bond::BondOrder, chirality::ChiralClass, traits::*,
+    },
     vector::Vector3D,
 };

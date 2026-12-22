@@ -4,7 +4,7 @@
 //!
 //! Lengths are in bohr and fields in atomic units throughout, as in cube
 //! files. [`Grid::enclosing_molecule`] and [`promolecular_density`] take a
-//! [`Molecule3D`] in ångström and convert it.
+//! [`MolecularGeometry`] in ångström and convert it.
 //!
 //! ```
 //! use oxidane::prelude::*;
@@ -30,7 +30,7 @@ pub use density::{
 };
 pub use isosurface::{Mesh, isosurface};
 
-use crate::molecule::molecule3d::Molecule3D;
+use crate::molecule::molecular_geometry::MolecularGeometry;
 use chemistry_consts::BOHR_RADIUS_ANGSTROM;
 
 /// The most points a grid may hold: 2^27 values take 1 GiB as `f64`.
@@ -197,7 +197,7 @@ impl Grid {
     /// # Errors
     /// As [`Grid::enclosing`].
     pub fn enclosing_molecule(
-        molecule: &Molecule3D,
+        molecule: &MolecularGeometry,
         spacing_angstrom: f64,
         margin_angstrom: f64,
     ) -> Result<Grid, GridError> {
@@ -296,7 +296,7 @@ impl Grid {
     }
 }
 
-pub(crate) fn positions_bohr(molecule: &Molecule3D) -> Vec<[f64; 3]> {
+pub(crate) fn positions_bohr(molecule: &MolecularGeometry) -> Vec<[f64; 3]> {
     molecule
         .positions
         .iter()

@@ -16,6 +16,6 @@ fuzz_target!(|data: &[u8]| {
     if atoms.is_empty() || atoms.iter().any(bad) {
         return;
     }
-    let molecule = Molecule3D::from_atoms(&atoms);
+    let molecule = MolecularGeometry::from_atoms(&atoms);
     let _ = molecule.to_graph().to_smiles();
 });

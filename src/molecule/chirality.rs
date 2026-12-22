@@ -2,7 +2,7 @@ use crate::molecule::base::CoreInternals;
 use crate::{
     molecule::{
         bond::{BondOrder, BondTarget},
-        molecule3d::Molecule3D,
+        molecular_geometry::MolecularGeometry,
         traits::*,
     },
     vector::Vector3D,
@@ -931,7 +931,7 @@ pub trait ChiralClassifier {
     fn is_mol_chiral(&self) -> bool;
 }
 
-impl ChiralClassifier for Molecule3D {
+impl ChiralClassifier for MolecularGeometry {
     fn identify_chiral_classes(&mut self) {
         if self.chiral_classes.is_some() {
             return;
@@ -2139,7 +2139,7 @@ pub fn oh_config_from_number(oh_number: u8) -> (OctahedralShape, AxisDirection, 
 /// `partner`, read from coordinates; sets both ends in `chiral_classes`.
 /// `ChiralClass::None` when that bond has no geometry.
 fn cis_trans_class_across(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     center_atom_index: usize,
     partner: usize,
     chiral_classes: &mut [ChiralClass],

@@ -20,7 +20,7 @@ use crate::portable_math::PortableMath;
 use rayon::prelude::*;
 
 use super::{Grid, positions_bohr};
-use crate::molecule::molecule3d::Molecule3D;
+use crate::molecule::molecular_geometry::MolecularGeometry;
 use chemistry_consts::promolecular::PROMOLECULAR_DENSITY_FITS;
 use chemistry_consts::slater::{
     SLATER_DEEP_INNER, SLATER_EFFECTIVE_N, SLATER_NEXT_INNER_SHELL, SLATER_SAME_GROUP,
@@ -288,14 +288,14 @@ fn ln_gamma(x: f64) -> f64 {
 /// over atoms in input order for every point, so the result does not depend
 /// on the number of threads. Cost is O(points within each atom's cutoff
 /// radius), about O(N · (r_cut / spacing)³) for N atoms.
-pub fn promolecular_density(molecule: &Molecule3D, grid: &mut Grid) {
+pub fn promolecular_density(molecule: &MolecularGeometry, grid: &mut Grid) {
     let atoms = molecule_atoms(molecule);
     let positions = positions_bohr(molecule);
     fill_density(&atoms, &positions, grid);
 }
 
 /// Promolecular density of `molecule` at arbitrary positions in bohr.
-pub fn promolecular_density_at(molecule: &Molecule3D, points: &[[f64; 3]]) -> Vec<f64> {
+pub fn promolecular_density_at(molecule: &MolecularGeometry, points: &[[f64; 3]]) -> Vec<f64> {
     let atoms = molecule_atoms(molecule);
     let positions = positions_bohr(molecule);
     points
@@ -314,7 +314,7 @@ pub fn promolecular_density_at(molecule: &Molecule3D, points: &[[f64; 3]]) -> Ve
         .collect()
 }
 
-fn molecule_atoms(molecule: &Molecule3D) -> Vec<Option<AtomicDensity>> {
+fn molecule_atoms(molecule: &MolecularGeometry) -> Vec<Option<AtomicDensity>> {
     let mut cache: Vec<Option<Option<AtomicDensity>>> =
         vec![None; usize::from(MAX_ATOMIC_NUMBER) + 1];
     molecule

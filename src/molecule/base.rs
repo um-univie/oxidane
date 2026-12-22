@@ -41,7 +41,7 @@ pub trait MoleculeCore {
     /// the trait knows about, so that [`MoleculeCore::add_atom`] keeps them in
     /// step with the rest.
     ///
-    /// `Molecule3D` indexes `positions` directly, and adding an atom without
+    /// `MolecularGeometry` indexes `positions` directly, and adding an atom without
     /// this left it shorter than the atom count — reading an SDF that omits its
     /// hydrogens and adding them gave twelve atoms and six positions, and the
     /// next thing to ask for a distance panicked.
@@ -194,7 +194,7 @@ pub trait MoleculeCore {
     ///
     /// ```
     /// use oxidane::prelude::*;
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     ///
     /// assert_eq!(molecule.cmp_electronegativities(0, 1), std::cmp::Ordering::Equal);
     /// ```
@@ -219,7 +219,7 @@ pub trait MoleculeCore {
     ///
     /// ```
     /// use oxidane::prelude::*;
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// assert_eq!(molecule.electronegativity(0), Some(255)); // Carbon's electronegativity
     /// assert_eq!(molecule.electronegativity(2), Some(220)); // Hydrogen's electronegativity
     /// ```
@@ -233,7 +233,7 @@ pub trait MoleculeCore {
     ///
     /// ```
     /// use oxidane::prelude::*;
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// assert_eq!(molecule.get_oxidation_state(0), -3);
     /// ```
     fn get_oxidation_state(&self, atom_index: usize) -> i8 {

@@ -2644,7 +2644,7 @@ mod tests {
 
     // #[test]
     // fn test_mol_canonization() {
-    //     let mol = Molecule3D::from_sdf("tests/cis_2_butene.sdf").unwrap()[0].clone();
+    //     let mol = MolecularGeometry::from_sdf("tests/cis_2_butene.sdf").unwrap()[0].clone();
     //     let labeling = mol_canonization(&mol);
     //     println!("{:?}", labeling);
     // }

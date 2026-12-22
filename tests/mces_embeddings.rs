@@ -2,8 +2,8 @@ use oxidane::graph_algorithms::mces::find_all_maximum_common_edge_subgraphs;
 use oxidane::prelude::*;
 use std::collections::BTreeSet;
 
-fn disconnected(smiles: &str) -> Molecule3D {
-    let mut result = Molecule3D::default();
+fn disconnected(smiles: &str) -> MolecularGeometry {
+    let mut result = MolecularGeometry::default();
     for graph in MolecularGraph::from_smiles(smiles).unwrap() {
         let offset = result.len();
         result

@@ -18,9 +18,9 @@ pub mod mass_spec;
 pub mod matching;
 pub mod methods;
 pub mod minimize;
+pub mod molecular_geometry;
 pub mod molecular_graph;
 pub mod molecular_system;
-pub mod molecule3d;
 pub mod neighbor_grid;
 pub mod pi_system;
 pub mod reaction;
@@ -39,9 +39,13 @@ pub mod utils;
 
 pub use base::Molecule;
 pub use bond::{BondAngle, BondChange, BondState};
+pub use molecular_geometry::MolecularGeometry;
 pub use molecular_graph::{MolecularGraph, SplitError};
 pub use molecular_system::MolecularSystem;
-pub use molecule3d::Molecule3D;
+
+/// Former name of [`MolecularGeometry`], kept so existing code still builds.
+#[deprecated(since = "0.7.0", note = "renamed to `MolecularGeometry`")]
+pub type Molecule3D = MolecularGeometry;
 pub use neighbor_grid::NeighborGrid;
 
 pub use crate::{

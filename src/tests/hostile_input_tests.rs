@@ -4,7 +4,7 @@
 use crate::atom::Atom;
 use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
 use crate::io::{InChIError, parse_sdf_file, to_dot_file};
-use crate::molecule::Molecule3D;
+use crate::molecule::MolecularGeometry;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::molecular_graph::SplitError;
 use crate::molecule::reaction::ReactionSmarts;
@@ -145,14 +145,18 @@ fn a_dot_file_that_cannot_be_written_is_an_error() {
 
 #[test]
 fn a_missing_xyz_file_is_an_error() {
-    assert!(Molecule3D::from_xyz("tests/no-such-file.xyz").is_err());
+    assert!(MolecularGeometry::from_xyz("tests/no-such-file.xyz").is_err());
 }
 
 #[test]
 fn coordinates_past_the_grid_still_bond() {
     let carbon = |x: f64| Atom::new(6).with_position((x, 0.0, 0.0));
-    let molecule =
-        Molecule3D::from_atoms(&[carbon(3e19), carbon(3e19 + 1.0), carbon(0.0), carbon(1.5)]);
+    let molecule = MolecularGeometry::from_atoms(&[
+        carbon(3e19),
+        carbon(3e19 + 1.0),
+        carbon(0.0),
+        carbon(1.5),
+    ]);
     assert_eq!(molecule.atom_bonds()[2].len(), 1);
 }
 
@@ -219,7 +223,7 @@ mod fuzzing_finds {
     fn a_degenerate_octahedron_gets_no_class() {
         let file = std::fs::read("tests/fuzz/degenerate_octahedron.sdf").unwrap();
         if let Ok(entries) = parse_sdf_file(Cursor::new(file))
-            && let Ok(molecules) = Molecule3D::from_sdf_entries(entries)
+            && let Ok(molecules) = MolecularGeometry::from_sdf_entries(entries)
         {
             for molecule in molecules {
                 let _ = molecule.to_smiles();

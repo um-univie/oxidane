@@ -10,7 +10,7 @@ FIXTURES = Path(__file__).parent
 
 def test_original_api_and_import_names():
     assert molecules.PyMolecule is ox.Molecule is ox.PyMolecule
-    assert molecules.PyMolecule3D is ox.Molecule3D
+    assert molecules.PyMolecularGeometry is ox.MolecularGeometry
     assert molecules.MolParser is ox.MolParser
     mol = molecules.PyMolecule("OCC")
     original = mol.to_smiles()
@@ -31,10 +31,10 @@ def test_legacy_file_parsers_and_3d_methods(filename):
     if filename.endswith("xyz"):
         assert len(mols) == 2  # Upstream's blank-separated, headerless second frame.
     for mol in mols:
-        assert isinstance(mol, ox.Molecule3D)
+        assert isinstance(mol, ox.MolecularGeometry)
         before = mol.to_smiles()
         clone = mol.canonize_mol()
-        assert isinstance(clone, ox.Molecule3D)
+        assert isinstance(clone, ox.MolecularGeometry)
         assert mol.to_smiles() == before
         assert mol.contains_smarts("C")
         assert mol.contains(ox.Smarts("C"))

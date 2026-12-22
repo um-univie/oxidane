@@ -767,6 +767,137 @@ mod chiral_canonization_tests {
         }
     }
 
+    /// Every assignment of `@`/`@@` to the three marked centres of `template`
+    /// (written with `{}` for each mark), grouped by canonical string.
+    fn spellings_by_canonical_form(
+        template: &str,
+    ) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for bits in 0..8u8 {
+            let mut smiles = template.to_string();
+            for centre in 0..3 {
+                let mark = if bits >> centre & 1 == 1 { "@@" } else { "@" };
+                smiles = smiles.replacen("{}", mark, 1);
+            }
+            groups.entry(canon(&smiles)).or_default().push(smiles);
+        }
+        groups
+    }
+
+    /// Two descriptors can each be removable alone but not together. In
+    /// cis,cis,trans-1,3,5-trimethylcyclohexane, inverting either centre of
+    /// the cis pair gives the same isomer, but inverting both gives the
+    /// all-cis isomer, so all three descriptors stay. The eight spellings fall
+    /// into the two isomers InChI and RDKit find, six and two.
+    #[test]
+    fn descriptors_removable_alone_but_not_together_are_kept() {
+        for (template, sizes) in [
+            ("C[C{}H]1C[C{}H](C)C[C{}H](C)C1", vec![2, 6]),
+            ("O[C{}H]1C[C{}H](O)C[C{}H](O)C1", vec![2, 6]),
+            ("C[C{}H]1[C{}H](C)[C{}H]1C", vec![2, 6]),
+        ] {
+            let groups = spellings_by_canonical_form(template);
+            let mut found: Vec<usize> = groups.values().map(Vec::len).collect();
+            found.sort_unstable();
+            assert_eq!(found, sizes, "{template}: {groups:#?}");
+            for canonical in groups.keys() {
+                assert_eq!(canonical.matches("[C@").count(), 3, "{canonical}");
+            }
+        }
+    }
+
+    /// 2,3,4-Trihydroxyglutaric acid has two meso forms, in which C3 is
+    /// pseudo-asymmetric and keeps its descriptor, and a pair of enantiomers,
+    /// in which C3 is not stereogenic and loses it.
+    #[test]
+    fn a_pseudo_asymmetric_centre_keeps_its_descriptor_only_in_the_meso_forms() {
+        let groups = spellings_by_canonical_form("OC(=O)[C{}H](O)[C{}H](O)[C{}H](O)C(=O)O");
+        let mut marks: Vec<(usize, usize)> = groups
+            .iter()
+            .map(|(canonical, spellings)| (canonical.matches("[C@").count(), spellings.len()))
+            .collect();
+        marks.sort_unstable();
+        assert_eq!(marks, [(2, 2), (2, 2), (3, 2), (3, 2)], "{groups:#?}");
+    }
+
+    /// A chain of eleven quaternary carbons, each carrying two identical
+    /// stereo branches, has 2^11 symmetries that permute its descriptors,
+    /// more than are listed one by one, so its configuration is labelled with
+    /// gadgets. Two spellings are the same molecule exactly when every unit
+    /// carries the same pair of configurations, in either order.
+    #[test]
+    fn a_configuration_with_many_symmetries_is_labelled_exactly() {
+        const UNITS: usize = 11;
+        let write = |pairs: &[(bool, bool)]| {
+            let mark = |clockwise: bool| if clockwise { "@@" } else { "@" };
+            let units: String = pairs
+                .iter()
+                .map(|&(a, b)| format!("C(C[C{}H](F)Cl)(C[C{}H](F)Cl)", mark(a), mark(b)))
+                .collect();
+            format!("OC{units}N")
+        };
+        let configurations: Vec<Vec<(bool, bool)>> = (0..4u32)
+            .map(|seed| {
+                (0..UNITS)
+                    .map(|unit| {
+                        let bits = (seed * 7 + unit as u32 * 3) % 4;
+                        (bits & 1 == 1, bits & 2 == 2)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut forms = std::collections::BTreeMap::new();
+        for (index, pairs) in configurations.iter().enumerate() {
+            let swapped: Vec<(bool, bool)> = pairs
+                .iter()
+                .enumerate()
+                .map(|(unit, &(a, b))| if unit % 2 == 0 { (b, a) } else { (a, b) })
+                .collect();
+            let (one, other) = (canon(&write(pairs)), canon(&write(&swapped)));
+            assert_eq!(one, other, "configuration {index}");
+            assert_eq!(one.matches("[C@").count(), 2 * UNITS, "{one}");
+            let unordered: Vec<(bool, bool)> =
+                pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+            forms.entry(one).or_insert_with(Vec::new).push(unordered);
+        }
+        for (form, keys) in &forms {
+            assert!(
+                keys.windows(2).all(|w| w[0] == w[1]),
+                "{form} merges {keys:?}"
+            );
+        }
+        let distinct: std::collections::BTreeSet<_> = configurations
+            .iter()
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|&(a, b)| (a.min(b), a.max(b)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(forms.len(), distinct.len());
+    }
+
+    /// Square-planar descriptors are cleaned like tetrahedral ones: with four
+    /// equal ligands every arrangement is the same and the descriptor goes;
+    /// with two pairs, the cis and the trans arrangement stay apart.
+    #[test]
+    fn square_planar_descriptors_are_kept_exactly_when_they_tell_isomers_apart() {
+        for smiles in ["[Pt@SP1](Cl)(Cl)(Cl)Cl", "[Pt@SP2](Cl)(Cl)(Cl)Cl"] {
+            assert!(!canon(smiles).contains('@'), "{smiles}");
+        }
+        let forms: std::collections::BTreeSet<String> = [
+            "[Pt@SP1](N)(N)(Cl)Cl",
+            "[Pt@SP2](N)(N)(Cl)Cl",
+            "[Pt@SP3](N)(N)(Cl)Cl",
+        ]
+        .iter()
+        .map(|smiles| canon(smiles))
+        .collect();
+        assert_eq!(forms.len(), 2, "{forms:?}");
+        assert!(forms.iter().all(|form| form.contains("@SP")), "{forms:?}");
+    }
+
     /// A double bond in a ring of fewer than eight atoms has no geometry to
     /// state; a mark on it is dropped.
     #[test]

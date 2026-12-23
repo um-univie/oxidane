@@ -4,12 +4,16 @@
 //! heavy-atom map of each matching site.
 
 mod gml;
+pub mod predicate;
 
 use crate::io::GmlRuleError;
 use crate::molecule::canonical::CanonicalMolecule;
 use crate::molecule::reaction::{ReactionError, ReactionSmarts, Semantics};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+use predicate::StagedPredicate;
+pub use predicate::{MoleculeTest, PredicateError, Quantifier, ReactionPredicate};
 
 /// Mass check of a parsed rule. oxidane reads a reactant atom given only by
 /// recursive SMARTS, such as `[$(C=CO)!$(C(C)=CO):1]`, as having no element,
@@ -234,6 +238,7 @@ pub struct ReactionRule {
     reaction: Arc<ReactionSmarts>,
     arity: RuleArity,
     max_carbons: Option<usize>,
+    predicate: Option<Arc<StagedPredicate>>,
 }
 
 impl ReactionRule {
@@ -265,6 +270,7 @@ impl ReactionRule {
             reaction,
             arity,
             max_carbons: None,
+            predicate: None,
         })
     }
 
@@ -351,6 +357,7 @@ impl ReactionRule {
             reaction,
             arity,
             max_carbons: None,
+            predicate: None,
         })
     }
 
@@ -380,6 +387,80 @@ impl ReactionRule {
     pub fn with_max_carbons(mut self, max: usize) -> Self {
         self.max_carbons = Some(max);
         self
+    }
+
+    /// Keeps only the applications `predicate` accepts, in addition to any
+    /// predicate the rule has; see [`predicate`] for when each part runs.
+    ///
+    /// ```
+    /// use oxidane::molecule::canonical::CanonicalMolecule;
+    /// use oxidane::molecule::rule::{MoleculeTest, Quantifier, ReactionPredicate, ReactionRule, RuleArity};
+    ///
+    /// let hydrate = ReactionRule::new("hydrate", "[C:1]=[O:2].[OH2:3]>>[C:1]([O:2])[O:3]",
+    ///                                 RuleArity::Bimolecular).unwrap();
+    /// let aromatic = ReactionPredicate::reactants(
+    ///     Quantifier::None, MoleculeTest::contains("c1ccccc1").unwrap());
+    /// let rule = hydrate.with_predicate(aromatic);
+    /// let water = CanonicalMolecule::from_smiles("O").unwrap();
+    /// let formaldehyde = CanonicalMolecule::from_smiles("C=O").unwrap();
+    /// let benzaldehyde = CanonicalMolecule::from_smiles("O=Cc1ccccc1").unwrap();
+    /// assert_eq!(rule.execute(&[&formaldehyde, &water]).len(), 1);
+    /// assert!(rule.execute(&[&benzaldehyde, &water]).is_empty());
+    /// ```
+    pub fn with_predicate(mut self, predicate: ReactionPredicate) -> Self {
+        let predicate = match self.predicate.take() {
+            Some(own) => own.whole().clone().and(predicate),
+            None => predicate,
+        };
+        self.predicate = Some(Arc::new(StagedPredicate::new(predicate)));
+        self
+    }
+
+    /// Identifies the rule's predicate, for caches of rule applications
+    /// that must not mix rules with the same pattern: equal for clones of a
+    /// rule, different after every [`Self::with_predicate`], `None` without
+    /// a predicate.
+    pub fn predicate_id(&self) -> Option<u64> {
+        self.predicate.as_deref().map(StagedPredicate::id)
+    }
+
+    /// The molecule tests the rule's reactant predicates use, numbered as
+    /// [`Self::admits_reactants_with`] numbers them; empty without such
+    /// predicates. Engines that apply a rule to many combinations of the
+    /// same species run each test once per species and pass the results in.
+    pub fn reactant_tests(&self) -> &[MoleculeTest] {
+        self.predicate
+            .as_deref()
+            .map_or(&[], StagedPredicate::reactant_tests)
+    }
+
+    /// Whether the reactants pass the rule's reactant predicates, given
+    /// `result(t, i)`: test `t` of [`Self::reactant_tests`] on reactant `i`.
+    /// Functions of the reactants ([`ReactionPredicate::left`]) still run.
+    pub fn admits_reactants_with(
+        &self,
+        reactants: &[&CanonicalMolecule],
+        result: impl Fn(usize, usize) -> bool,
+    ) -> bool {
+        self.predicate
+            .as_deref()
+            .is_none_or(|p| p.before_with(reactants, &result))
+    }
+
+    /// False if no application to `known` followed by `unknown` more
+    /// reactants can pass the rule's reactant predicates, whatever those
+    /// are; true otherwise. With `unknown == 0` it is the exact check. A
+    /// simulator uses it to leave a species out of a rule's rate when no
+    /// partner could make the rule fire on it.
+    pub fn may_admit(&self, known: &[&CanonicalMolecule], unknown: usize) -> bool {
+        self.predicate
+            .as_deref()
+            .is_none_or(|p| p.may_admit(known, unknown))
+    }
+
+    /// The rule's predicate, if it has one.
+    pub fn predicate(&self) -> Option<&ReactionPredicate> {
+        self.predicate.as_deref().map(StagedPredicate::whole)
     }
 
     pub fn name(&self) -> &str {
@@ -424,11 +505,36 @@ impl ReactionRule {
         &self,
         reactants: &[&CanonicalMolecule],
     ) -> Vec<(Vec<CanonicalMolecule>, Vec<AtomTransfer>)> {
+        self.apply(reactants, true)
+    }
+
+    /// [`Self::execute`] for reactants the caller has already checked with
+    /// [`Self::admits_reactants_with`]: the reactant predicates are not run
+    /// again, the product predicates are.
+    pub fn execute_admitted(
+        &self,
+        reactants: &[&CanonicalMolecule],
+    ) -> Vec<Vec<CanonicalMolecule>> {
+        self.apply(reactants, false)
+            .into_iter()
+            .map(|(prods, _)| prods)
+            .collect()
+    }
+
+    fn apply(
+        &self,
+        reactants: &[&CanonicalMolecule],
+        check_reactants: bool,
+    ) -> Vec<(Vec<CanonicalMolecule>, Vec<AtomTransfer>)> {
         match (self.arity, reactants.len()) {
             (RuleArity::Unimolecular, 1) => {}
             (RuleArity::Bimolecular, 2) => {}
             (RuleArity::Any, 1 | 2) => {}
             _ => return Vec::new(),
+        }
+        let predicate = self.predicate.as_deref();
+        if check_reactants && predicate.is_some_and(|p| !p.before(reactants)) {
+            return Vec::new();
         }
 
         // Tag each reactant heavy atom with a distinct sequential class 1, 2, ...
@@ -490,6 +596,12 @@ impl ReactionRule {
             {
                 continue;
             }
+            if let Some(p) = predicate
+                && p.has_raw()
+                && !p.raw(reactants, &pieces)
+            {
+                continue;
+            }
 
             let mut piece_entries: Vec<(CanonicalMolecule, Vec<usize>)> =
                 Vec::with_capacity(pieces.len());
@@ -522,6 +634,15 @@ impl ReactionRule {
 
             // Keep products deterministically sorted
             piece_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some(p) = predicate
+                && p.has_after()
+            {
+                let products: Vec<CanonicalMolecule> =
+                    piece_entries.iter().map(|(m, _)| m.clone()).collect();
+                if !p.after(reactants, &products) {
+                    continue;
+                }
+            }
 
             // Trace each product heavy atom back to its reactant source
             let mut transfers = Vec::new();

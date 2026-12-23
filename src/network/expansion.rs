@@ -17,10 +17,10 @@ use crate::io::{CxSMARTSPattern, parse_cxsmarts, smarts_matches_with};
 use rayon::prelude::*;
 
 use crate::molecule::canonical::CanonicalMolecule;
-use crate::molecule::rule::{ReactionRule, split_components};
+use crate::molecule::rule::{ReactionPredicate, ReactionRule, split_components};
 
 /// When an expansion stops short of closing the network.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ExpansionLimits {
     /// Products with more carbons are dropped, with the reaction that made
     /// them.
@@ -30,6 +30,9 @@ pub struct ExpansionLimits {
     pub max_species: usize,
     /// At most this many rounds.
     pub generations: Option<usize>,
+    /// Applications of any rule that this rejects are dropped, in addition
+    /// to the rules' own predicates.
+    pub predicate: Option<ReactionPredicate>,
 }
 
 impl Default for ExpansionLimits {
@@ -38,6 +41,7 @@ impl Default for ExpansionLimits {
             max_carbons: None,
             max_species: usize::MAX,
             generations: None,
+            predicate: None,
         }
     }
 }
@@ -113,8 +117,8 @@ pub fn expand<R: AsRef<ReactionRule>>(
         }
     }
 
-    // The expansion's carbon limit, given to each rule, which applies it
-    // before canonizing a product rather than after.
+    // The expansion's carbon limit and predicate, given to each rule, which
+    // applies them before canonizing a product where it can.
     let rules: Vec<ReactionRule> = rules
         .iter()
         .map(|rule| (rule.as_ref(), limits.max_carbons))
@@ -125,11 +129,18 @@ pub fn expand<R: AsRef<ReactionRule>>(
             }
             None => rule.clone(),
         })
+        .map(|rule| match &limits.predicate {
+            Some(p) => rule.with_predicate(p.clone()),
+            None => rule,
+        })
         .collect();
     let rules = rules.as_slice();
     let filters: Vec<Option<PairFilter>> = rules.iter().map(PairFilter::new).collect();
     // Per rule, which parts of its pattern each species matches.
     let mut parts_matched: Vec<Vec<[bool; 2]>> = vec![Vec::new(); rules.len()];
+    // Per rule and species, the results of the rule's reactant tests, so
+    // that each runs once per species rather than once per pair.
+    let mut tests_passed: Vec<Vec<Vec<bool>>> = vec![Vec::new(); rules.len()];
 
     let mut found: Vec<ExpandedReaction> = Vec::new();
     let mut index: HashMap<(Vec<String>, Vec<String>, String), usize> = HashMap::new();
@@ -152,17 +163,38 @@ pub fn expand<R: AsRef<ReactionRule>>(
                 let missing = &species[matched.len()..];
                 matched.par_extend(missing.par_iter().map(|m| filter.matches(m)));
             }
+            let tests = rule.reactant_tests();
+            if !tests.is_empty() {
+                let passed = &mut tests_passed[rule_index];
+                let missing = &species[passed.len()..];
+                passed.par_extend(
+                    missing
+                        .par_iter()
+                        .map(|m| tests.iter().map(|t| t.test(m)).collect::<Vec<bool>>()),
+                );
+            }
+            let passed = &tests_passed[rule_index];
+            let admitted = |ids: &[usize]| {
+                rule.predicate().is_none() || {
+                    let result = |t: usize, i: usize| passed[ids[i]][t];
+                    match *ids {
+                        [a] => rule.admits_reactants_with(&[&species[a]], result),
+                        [a, b] => rule.admits_reactants_with(&[&species[a], &species[b]], result),
+                        _ => unreachable!("rules take one or two reactants"),
+                    }
+                }
+            };
             let matched = &parts_matched[rule_index];
             let viable = |a: usize, b: usize| {
-                filter.is_none() || {
+                (filter.is_none() || {
                     let ([a0, a1], [b0, b1]) = (matched[a], matched[b]);
                     (a0 && b1) || (a1 && b0)
-                }
+                }) && admitted(&[a, b])
             };
 
             let mut candidates = Vec::new();
             if rule.arity().allows_unimolecular() {
-                candidates.extend(new.clone().map(Candidate::One));
+                candidates.extend(new.clone().filter(|&a| admitted(&[a])).map(Candidate::One));
             }
             if rule.arity().allows_bimolecular() {
                 for a in old.clone() {
@@ -185,8 +217,8 @@ pub fn expand<R: AsRef<ReactionRule>>(
                 .par_iter()
                 .map(|&candidate| {
                     let products = match candidate {
-                        Candidate::One(a) => rule.execute(&[&species[a]]),
-                        Candidate::Two(a, b) => rule.execute(&[&species[a], &species[b]]),
+                        Candidate::One(a) => rule.execute_admitted(&[&species[a]]),
+                        Candidate::Two(a, b) => rule.execute_admitted(&[&species[a], &species[b]]),
                     };
                     (candidate, products)
                 })
@@ -292,5 +324,86 @@ mod tests {
         assert!(net.species.iter().all(|m| m.carbon_count() <= 3));
         assert!(net.reactions.iter().all(|r| r.multiplicity >= 1));
         assert!(net.species.len() > 2);
+    }
+
+    #[test]
+    fn predicates_prune_the_network() {
+        use crate::molecule::rule::{MoleculeTest, Quantifier};
+        let aldol = ReactionRule::new(
+            "aldol",
+            "[C;!H0:1]-[C:2]=[O:3].[C:4]=[O:5]>>[C:2](=[O:3])-[C:1]-[C:4]-[O:5]",
+            crate::molecule::rule::RuleArity::Bimolecular,
+        )
+        .unwrap();
+        let start = [mol("C=O"), mol("OCC=O")];
+        let by_carbons = ExpansionLimits {
+            max_carbons: Some(4),
+            ..Default::default()
+        };
+        let by_predicate = ExpansionLimits {
+            predicate: Some(ReactionPredicate::products(
+                Quantifier::All,
+                MoleculeTest::element(6, ..=4).unwrap(),
+            )),
+            ..Default::default()
+        };
+        let a = expand(std::slice::from_ref(&aldol), &start, by_carbons);
+        let b = expand(std::slice::from_ref(&aldol), &start, by_predicate);
+        assert_eq!(a.reactions, b.reactions);
+
+        // A substructure test, which runs on the canonical products.
+        let structural = ExpansionLimits {
+            max_carbons: Some(4),
+            predicate: Some(!ReactionPredicate::products(
+                Quantifier::Any,
+                MoleculeTest::contains("OCC(O)C=O").unwrap(),
+            )),
+            ..Default::default()
+        };
+        let c = expand(&[aldol], &start, structural);
+        assert!(c.reactions.len() < a.reactions.len());
+        assert!(
+            c.species
+                .iter()
+                .all(|m| !MoleculeTest::contains("OCC(O)C=O").unwrap().test(m))
+        );
+    }
+
+    #[test]
+    fn cached_reactant_tests_agree_with_running_them() {
+        use crate::molecule::rule::{MoleculeTest, Quantifier};
+        let aldol = || {
+            ReactionRule::new(
+                "aldol",
+                "[C;!H0:1]-[C:2]=[O:3].[C:4]=[O:5]>>[C:2](=[O:3])-[C:1]-[C:4]-[O:5]",
+                crate::molecule::rule::RuleArity::Bimolecular,
+            )
+            .unwrap()
+        };
+        // Any needs both reactants, so the cached path evaluates it per pair.
+        let predicate =
+            ReactionPredicate::reactants(Quantifier::Any, MoleculeTest::element(6, 3..).unwrap())
+                .or(ReactionPredicate::reactants(
+                    Quantifier::All,
+                    MoleculeTest::heavy_atoms(..=4),
+                ));
+        let start = [mol("C=O"), mol("OCC=O")];
+        let limits = ExpansionLimits {
+            max_carbons: Some(6),
+            predicate: Some(predicate.clone()),
+            ..Default::default()
+        };
+        let cached = expand(&[aldol()], &start, limits);
+        // A function of the reactants has no tests to cache, so here every
+        // pair runs the tests itself.
+        let direct = ReactionPredicate::left(move |rs| predicate.holds(rs, &[]));
+        let limits = ExpansionLimits {
+            max_carbons: Some(6),
+            predicate: Some(direct),
+            ..Default::default()
+        };
+        let uncached = expand(&[aldol()], &start, limits);
+        assert_eq!(cached.reactions, uncached.reactions);
+        assert!(!cached.reactions.is_empty());
     }
 }

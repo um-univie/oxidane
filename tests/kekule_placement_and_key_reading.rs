@@ -332,6 +332,27 @@ fn a_geometry_on_a_bond_read_as_aromatic_does_not_shape_perception() {
     );
 }
 
+/// Two exocyclic double bonds on adjacent atoms of a ring read as aromatic
+/// keep their geometries: the ring bond between them has a cis/trans tag at
+/// each end, but neither tag is about that bond. The two geometries of an
+/// ortho-quinodimethane give two canonical SMILES, and each is the same from
+/// every writing (PubChem CID 163817866).
+#[test]
+fn exocyclic_geometries_on_adjacent_aromatic_atoms_are_kept() {
+    let both_e = canonicalize_and_sort_smiles(r"C/C(F)=C1/C=CC=C/C1=C(/C)Cl", false).unwrap();
+    let one_z = canonicalize_and_sort_smiles(r"C/C(F)=C1/C=CC=C/C1=C(\C)Cl", false).unwrap();
+    assert_ne!(both_e, one_z);
+    for form in [&both_e, &one_z] {
+        assert_eq!(&canonicalize_and_sort_smiles(form, false).unwrap(), form);
+    }
+    assert_eq!(
+        canonicalize_and_sort_smiles(r"Cl/C(C)=C1\C=CC=C\C1=C(\C)F", false).unwrap(),
+        both_e
+    );
+    let record = r"CC1=C(N=CC=C1)C2=CC(=CC=C2)/C(=C/3\C=CC=C\C3=C(\C=C)/C4=CC=C(C5=CC=CC=C54)C6=C(C=C(C=C6C)C)C)/C";
+    assert!(canonicalize_and_sort_smiles(record, false).unwrap().contains('/'));
+}
+
 /// The identity levels that merge semipolar spellings agree on records whose
 /// merge involved a choice: a carbanion between two cations stays charge
 /// separated whatever the atom order, a ring phosphine oxide normalizes to

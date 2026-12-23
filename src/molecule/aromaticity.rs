@@ -759,6 +759,11 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         // input stated it (PubChem CIDs 88564979, 136447222). Its geometry goes,
         // on both ends, and perception runs again without it. Geometries only
         // go, so this ends.
+        // Both ends being tagged is not enough: in an ortho-quinodimethane the
+        // ring bond between the two exocyclic carbons has a tagged atom at each
+        // end, but the tags describe the exocyclic double bonds (PubChem CID
+        // 163817866). The bond carries a stated geometry only when it is itself
+        // double here, in the Kekulé form.
         let is_cis_trans = |class: Option<&ChiralClass>| {
             matches!(
                 class,
@@ -770,6 +775,10 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             .filter(|&&(first, second)| {
                 self.chiral_classes().is_some_and(|classes| {
                     is_cis_trans(classes.get(first)) && is_cis_trans(classes.get(second))
+                }) && self.get_atom_bonds(first).is_some_and(|bonds| {
+                    bonds.iter().any(|bond| {
+                        bond.target() == second && bond.bond_order() == BondOrder::Double
+                    })
                 })
             })
             .flat_map(|&(first, second)| [first, second])

@@ -3084,7 +3084,7 @@ mod tests {
 ///
 /// Returns each atom's π count ([`crate::molecule::pi_system::pi_units`]) when
 /// any bond was marked, and `None` otherwise.
-fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> Option<Vec<u8>> {
+pub(crate) fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> Option<Vec<u8>> {
     let n = molecule.atomic_numbers().len();
     let aromatic: Vec<bool> = (0..n)
         .map(|atom| {

@@ -243,7 +243,7 @@ impl CanonicalMolecule {
             .collect()
     }
 
-    /// Full ionic formula formatted with brackets and charge sign (e.g. "[C2H3O]+" or "[C6H12O]+*").
+    /// Full ionic formula formatted with brackets and charge sign (e.g. `[C2H3O]+` or `[C6H12O]+*`).
     pub fn ion_formula(&self, default_charge_sign: Option<&str>) -> String {
         let base = self.formula();
         let fc = self.formal_charge();

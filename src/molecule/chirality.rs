@@ -13,7 +13,7 @@ pub trait MoleculeChirality: MoleculeCore {
     /// classes for stereogenic double bonds.
     ///
     /// The two classes are set so that `class(a) != class(b)` holds exactly when
-    /// the reference substituents of the two ends ([`cis_trans_reference`]) sit
+    /// the reference substituents of the two ends (`cis_trans_reference`) sit
     /// on opposite sides (trans) of the double bond — the invariant that `to_smiles` reads
     /// back to emit directional bonds and that canonization maintains.
     ///
@@ -977,7 +977,7 @@ impl ChiralClassifier for MolecularGeometry {
     /// SMILES side stores it.
     ///
     /// `convert_directional_bonds_to_chiral` fixes that convention: the
-    /// reference substituent at each end is [`cis_trans_reference`]; the end with the lower atom index is
+    /// reference substituent at each end is `cis_trans_reference`; the end with the lower atom index is
     /// always `CisTransCounterclockwise`, and the other end is
     /// `CisTransClockwise` when the two references are on opposite sides and
     /// `CisTransCounterclockwise` when they are on the same one.

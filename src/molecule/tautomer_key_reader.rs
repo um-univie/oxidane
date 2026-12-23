@@ -34,7 +34,7 @@ const MAX_PLACEMENTS: usize = 200_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyReadError {
     /// No reading of the string gave a structure with this key, within
-    /// [`MAX_PLACEMENTS`] placements per reading.
+    /// `MAX_PLACEMENTS` placements per reading.
     NoStructure,
 }
 

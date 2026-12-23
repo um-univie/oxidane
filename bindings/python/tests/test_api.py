@@ -101,15 +101,19 @@ def test_reaction_rewriting_and_diagrams():
     assert any(product.contains("C=O") for product in products)
     assert mol.contains("[OX2H1]")
     assert len(rule.apply_to([mol])) == len(products)
-    assert len(ET.fromstring(rule.to_svg(reactants=[mol])).findall("{*}svg")) == len(products)
+    assert "data-reaction-mode=\"scheme\"" in rule.to_svg(reactants=[mol])
+    assert "data-reaction-mode=\"its\"" in rule.to_svg(reactants=[mol], style="its")
     assert "No matching" in rule.to_svg(reactants=[ox.Molecule("N")])
-    query_text = "".join(ET.fromstring(rule.to_svg()).itertext())
+    assert "data-reaction-mode=\"scheme\"" in rule.to_svg()
+    assert "data-reaction-mode=\"its\"" in rule.to_svg(style="its")
+    query_text = "".join(ET.fromstring(rule.to_svg(style="smarts")).itertext())
     assert "[C:1]-[O:2]" in query_text
     reaction = ox.Reaction(["CCO", "O"], products, name='<script>&" example')
     root = ET.fromstring(reaction.to_svg())
     assert root.find("{*}title").text == '<script>&" example'
     assert root.find(".//{*}script") is None
-    assert len(root.findall("{*}svg")) == 2 + len(products)
+    assert root.get("data-reaction-mode") == "scheme"
+    assert "data-reaction-mode=\"its\"" in ox.Reaction(["[C:1]-[O:2]"], ["[C:1]=[O:2]"]).to_svg(style="its")
     assert "∅" in ox.Reaction([], ["O"]).to_svg()
     assert "∅" in ox.Reaction(["O"], []).to_svg()
     with pytest.raises(TypeError):

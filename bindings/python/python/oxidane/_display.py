@@ -3,7 +3,7 @@ import operator
 import textwrap
 import xml.etree.ElementTree as ET
 
-from ._oxidane import PyMolecule, PyMolecule3D
+from ._oxidane import PyMolecule, PyMolecule3D, _reaction_to_svg
 
 _NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", _NS)
@@ -96,43 +96,75 @@ class Reaction:
         self.products = tuple(_molecule(value) for value in products)
         self.name = name
 
-    def to_svg(self, *, width=800, height=260):
-        r"""The scheme as SVG text, without displaying it or importing IPython.
+    def to_svg(
+        self,
+        *,
+        style="scheme",
+        width=None,
+        height=None,
+        atom_maps=None,
+        highlight=True,
+        bond_labels=False,
+        legend=None,
+        cleanup=False,
+    ):
+        r"""The reaction as SVG text, without displaying it or importing IPython.
+
+        ``style`` is ``"scheme"`` (side-by-side ``L → R``, default) or ``"its"``
+        (unified Imaginary Transition State graph, using stored atom map
+        numbers when present).
 
         >>> import oxidane as ox
         >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
         True
         """
-        width, height = _dimensions(width, height)
-        root = _root(width, height, self.name)
-        root.set("viewBox", "0 0 800 260")
-        _element(root, "text", self.name, x=12, y=22, font_family="sans-serif", font_size=15)
-        _element(root, "path", d="M 365 145 H 435 M 425 137 L 435 145 L 425 153",
-                 fill="none", stroke="#243247", stroke_width=2)
-        for molecules, left in [(self.reactants, 0), (self.products, 450)]:
-            slot = 350 / max(1, len(molecules))
-            if not molecules:
-                _element(root, "text", "∅", x=left + 175, y=145,
-                         text_anchor="middle", font_size=24)
-            for index, molecule in enumerate(molecules):
-                panel = ET.fromstring(molecule.to_svg())
-                panel.set("x", str(left + index * slot + 10))
-                panel.set("y", "35")
-                panel.set("width", str(max(1, slot - 20)))
-                panel.set("height", "215")
-                root.append(panel)
-                if index:
-                    _element(root, "text", "+", x=left + index * slot, y=145,
-                             text_anchor="middle", font_size=20)
-        return ET.tostring(root, encoding="unicode")
+        if width is not None:
+            width = _dimensions(width, 1)[0]
+        if height is not None:
+            height = _dimensions(1, height)[1]
+        return _reaction_to_svg(
+            list(self.reactants),
+            list(self.products),
+            style=style,
+            width=width,
+            height=height,
+            title=self.name,
+            atom_maps=atom_maps,
+            highlight=highlight,
+            bond_labels=bond_labels,
+            legend=legend,
+            cleanup=cleanup,
+        )
 
-    def plot(self, *, width=800, height=260):
-        r"""Show the scheme in a Jupyter notebook right away. Returns ``None``.
+    def plot(
+        self,
+        *,
+        style="scheme",
+        width=None,
+        height=None,
+        atom_maps=None,
+        highlight=True,
+        bond_labels=False,
+        legend=None,
+        cleanup=False,
+    ):
+        r"""Show the reaction in a Jupyter notebook right away. Returns ``None``.
 
         >>> import oxidane as ox
         >>> ox.Reaction(["CCO"], ["CC=O"]).plot()  # doctest: +SKIP
         """
-        plot_svg(self.to_svg(width=width, height=height))
+        plot_svg(
+            self.to_svg(
+                style=style,
+                width=width,
+                height=height,
+                atom_maps=atom_maps,
+                highlight=highlight,
+                bond_labels=bond_labels,
+                legend=legend,
+                cleanup=cleanup,
+            )
+        )
 
     def _repr_svg_(self):
         return self.to_svg()

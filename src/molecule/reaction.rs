@@ -1090,6 +1090,78 @@ impl ReactionSmarts {
         self.semantics
     }
 
+    pub(crate) fn reactant_pattern(&self) -> &CxSMARTSPattern {
+        &self.reactants.pattern
+    }
+
+    pub(crate) fn product_pattern(&self) -> &CxSMARTSPattern {
+        &self.products.pattern
+    }
+
+    pub(crate) fn reactant_map_indices(&self) -> &[usize] {
+        &self.reactants.map_index_of
+    }
+
+    pub(crate) fn product_map_indices(&self) -> &[usize] {
+        &self.products.map_index_of
+    }
+
+    /// Builds the Imaginary Transition State (ITS / condensed reaction) graph
+    /// of this rule.
+    pub fn to_its_graph(&self) -> crate::molecule::draw::ItsGraph {
+        crate::molecule::draw::ItsGraph::from_reaction_smarts(self)
+    }
+
+    /// Renders this rule as a structural `L → R` reaction scheme SVG with
+    /// atom-map notes and reaction-center highlights.
+    pub fn to_svg(&self) -> String {
+        self.to_svg_with_options(&crate::molecule::draw::ReactionDrawOptions::scheme())
+    }
+
+    /// Renders this rule in either [`ReactionDrawMode::Scheme`](crate::molecule::draw::ReactionDrawMode::Scheme) or
+    /// [`ReactionDrawMode::Its`](crate::molecule::draw::ReactionDrawMode::Its) mode.
+    pub fn to_svg_with_options(
+        &self,
+        options: &crate::molecule::draw::ReactionDrawOptions,
+    ) -> String {
+        crate::molecule::draw::reaction::rule_to_svg(self, options)
+    }
+
+    /// Renders this rule as a unified Imaginary Transition State (ITS) graph
+    /// SVG with default ITS options.
+    pub fn to_its_svg(&self) -> String {
+        self.to_its_svg_with_options(&crate::molecule::draw::ReactionDrawOptions::its())
+    }
+
+    /// Renders this rule as an ITS graph SVG with custom options.
+    pub fn to_its_svg_with_options(
+        &self,
+        options: &crate::molecule::draw::ReactionDrawOptions,
+    ) -> String {
+        let mut opts = options.clone();
+        opts.mode = crate::molecule::draw::ReactionDrawMode::Its;
+        crate::molecule::draw::reaction::rule_to_svg(self, &opts)
+    }
+
+    /// Applies this rule to concrete `reactants` and builds one [`ItsGraph`](crate::molecule::draw::ItsGraph)
+    /// per reaction outcome.
+    pub fn apply_to_its(
+        &self,
+        reactants: &[&MolecularGraph],
+    ) -> Vec<crate::molecule::draw::ItsGraph> {
+        crate::molecule::draw::ItsGraph::from_applied(self, reactants)
+    }
+
+    /// Applies this rule to concrete `reactants` and renders all outcomes in
+    /// either [`ReactionDrawMode::Scheme`](crate::molecule::draw::ReactionDrawMode::Scheme) or [`ReactionDrawMode::Its`](crate::molecule::draw::ReactionDrawMode::Its) mode.
+    pub fn apply_to_svg(
+        &self,
+        reactants: &[&MolecularGraph],
+        options: &crate::molecule::draw::ReactionDrawOptions,
+    ) -> String {
+        crate::molecule::draw::reaction::applied_to_svg(self, reactants, options)
+    }
+
     /// Whether the rule carries application conditions.
     pub(crate) fn has_conditions(&self) -> bool {
         !self.conditions.is_empty()

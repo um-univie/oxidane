@@ -1,4 +1,4 @@
-from typing import Sequence, Union
+from typing import Literal, Optional, Sequence, Union
 from ._oxidane import PyMolecule, PyMolecule3D
 
 class Reaction:
@@ -29,15 +29,41 @@ class Reaction:
         >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
         True
         """
-    def to_svg(self, *, width: int = 800, height: int = 260) -> str:
-        r"""The scheme as SVG text, without displaying it or importing IPython.
+    def to_svg(
+        self,
+        *,
+        style: Literal["scheme", "its"] = "scheme",
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        atom_maps: Optional[bool] = None,
+        highlight: bool = True,
+        bond_labels: bool = False,
+        legend: Optional[bool] = None,
+        cleanup: bool = False,
+    ) -> str:
+        r"""The reaction as SVG text, without displaying it or importing IPython.
+
+        ``style`` is ``"scheme"`` (side-by-side ``L → R``, default) or ``"its"``
+        (unified Imaginary Transition State graph, using stored atom map
+        numbers when present).
 
         >>> import oxidane as ox
         >>> ox.Reaction(["CCO"], ["CC=O"]).to_svg().startswith("<svg")
         True
         """
-    def plot(self, *, width: int = 800, height: int = 260) -> None:
-        r"""Show the scheme in a Jupyter notebook right away. Returns ``None``.
+    def plot(
+        self,
+        *,
+        style: Literal["scheme", "its"] = "scheme",
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        atom_maps: Optional[bool] = None,
+        highlight: bool = True,
+        bond_labels: bool = False,
+        legend: Optional[bool] = None,
+        cleanup: bool = False,
+    ) -> None:
+        r"""Show the reaction in a Jupyter notebook right away. Returns ``None``.
 
         >>> import oxidane as ox
         >>> ox.Reaction(["CCO"], ["CC=O"]).plot()  # doctest: +SKIP

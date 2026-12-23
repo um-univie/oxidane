@@ -1650,19 +1650,52 @@ class ReactionSmarts:
         >>> [p.to_canonical_smiles() for p in coupling.apply_to([ox.Molecule("c1ccccc1C(=O)O"), ox.Molecule("CN")])]
         ['O.O=C(NC)c1ccccc1']
         """
-    def to_svg(self, *, reactants: Optional[Sequence[PyMolecule]] = None,
-               width: int = 800, height: int = 260) -> str:
-        r"""The template as SVG text, or every concrete outcome when ``reactants`` are
-        given.
+    def to_svg(
+        self,
+        *,
+        reactants: Optional[Sequence[PyMolecule]] = None,
+        style: Literal["scheme", "its", "smarts"] = "scheme",
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        atom_maps: Optional[bool] = None,
+        highlight: bool = True,
+        bond_labels: bool = False,
+        legend: Optional[bool] = None,
+        cleanup: bool = False,
+        title: Optional[str] = None,
+    ) -> str:
+        r"""The reaction template (or every concrete outcome when ``reactants`` are
+        given) as SVG text.
+
+        ``style`` selects the depiction:
+        - ``"scheme"`` (default): structural ``L → R`` reaction scheme with
+          reaction-center highlights;
+        - ``"its"``: unified Imaginary Transition State (condensed reaction)
+          graph showing formed, broken, and order-changed bonds;
+        - ``"smarts"``: raw reactant/product SMARTS text.
 
         >>> import oxidane as ox
         >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").to_svg().startswith("<svg")
         True
+        >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").to_svg(style="its").startswith("<svg")
+        True
         """
-    def plot(self, *, reactants: Optional[Sequence[PyMolecule]] = None,
-             width: int = 800, height: int = 260) -> None:
-        r"""Show the template in a Jupyter notebook, or the outcomes when
-        ``reactants`` are given. Returns ``None``.
+    def plot(
+        self,
+        *,
+        reactants: Optional[Sequence[PyMolecule]] = None,
+        style: Literal["scheme", "its", "smarts"] = "scheme",
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        atom_maps: Optional[bool] = None,
+        highlight: bool = True,
+        bond_labels: bool = False,
+        legend: Optional[bool] = None,
+        cleanup: bool = False,
+        title: Optional[str] = None,
+    ) -> None:
+        r"""Show the template (or concrete outcomes when ``reactants`` are given) in
+        a Jupyter notebook. Returns ``None``.
 
         >>> import oxidane as ox
         >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").plot()  # doctest: +SKIP

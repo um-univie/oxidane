@@ -1,5 +1,7 @@
+use oxidane::molecule::bond::BondOrder;
 use oxidane::molecule::draw::{
-    ItsAtomRole, ItsBondChange, ItsGraph, ReactionDrawMode, ReactionDrawOptions, reaction_to_svg,
+    ItsAtomRole, ItsBondChange, ItsBondOrder, ItsGraph, ReactionDrawMode, ReactionDrawOptions,
+    reaction_to_svg,
 };
 use oxidane::molecule::reaction::ReactionSmarts;
 use oxidane::prelude::*;
@@ -108,8 +110,8 @@ fn concrete_applied_its_and_scheme() {
     assert!(graphs[0].bonds().iter().any(|b| matches!(
         b.change,
         ItsBondChange::Changed {
-            from: oxidane::molecule::bond::BondOrder::Double,
-            to: oxidane::molecule::bond::BondOrder::Single
+            from: ItsBondOrder::Known(BondOrder::Double),
+            to: ItsBondOrder::Known(BondOrder::Single)
         }
     )));
 
@@ -314,4 +316,262 @@ fn atoms_with_more_bonds_than_a_molecule_allows_are_drawn() {
     let rule = ReactionSmarts::parse(&format!("{crowded}>>{crowded}")).unwrap();
     assert!(rule.to_its_svg().starts_with("<svg"));
     assert!(rule.to_svg().contains("more than 10 neighbours"));
+}
+
+fn rule(smarts: &str) -> ReactionSmarts {
+    ReactionSmarts::parse(smarts).unwrap()
+}
+
+/// What a product template leaves unstated is what the reactant had, as when
+/// the rule is applied.
+#[test]
+fn rule_products_show_what_applying_the_rule_leaves() {
+    let after = |smarts| {
+        let its = rule(smarts).to_its_graph();
+        let atom = &its.atoms()[0];
+        let state = atom.after.clone().unwrap();
+        (state.atomic_number, state.charge, state.isotope, atom.role)
+    };
+    use ItsAtomRole::{Context, Modified};
+    assert_eq!(after("[N+:1]>>[N:1]"), (7, 1, None, Context));
+    assert_eq!(after("[N+:1]>>[N+0:1]"), (7, 0, None, Modified));
+    assert_eq!(after("[13C:1]>>[C:1]"), (6, 0, Some(13), Context));
+    assert_eq!(after("[C:1]>>[*:1]"), (6, 0, None, Context));
+    assert_eq!(after("[O-:1]>>[S:1]"), (16, 0, None, Modified));
+
+    let methoxide = mol("C[O-]");
+    let kept = rule("[C:1][O:2]>>[C:1][O:2]").apply(&methoxide);
+    assert_eq!(kept[0].charges(), methoxide.charges());
+    let scheme = rule("[N+:1]>>[N:1]").to_svg();
+    assert_eq!(scheme.matches(">+</tspan>").count(), 2, "{scheme}");
+}
+
+#[test]
+fn open_bond_orders_are_not_drawn_as_single_bonds() {
+    const DOTS: &str = "stroke-dasharray=\"0.1 4\"";
+    let change = |smarts| rule(smarts).to_its_graph().bonds()[0].change;
+    let single = ItsBondOrder::Known(BondOrder::Single);
+    let any = ItsBondOrder::Any;
+    let sets_it = "[C:1]~[C:2]>>[C:1]-[C:2]";
+    assert_eq!(
+        change(sets_it),
+        ItsBondChange::Changed {
+            from: any,
+            to: single
+        }
+    );
+    assert_eq!(
+        change("[C:1]~[C:2]>>[C:1]~[C:2]"),
+        ItsBondChange::Unchanged(any)
+    );
+    assert_eq!(
+        change("[C:1]-,=[C:2]>>[C:1].[C:2]"),
+        ItsBondChange::Broken(any)
+    );
+    assert_eq!(
+        change("[C:1][C:2]>>[C:1][C:2]"),
+        ItsBondChange::Unchanged(single)
+    );
+    // An unwritten new bond is single, also between aromatic atoms.
+    assert_eq!(
+        change("[c:1].[c:2]>>[c:1][c:2]"),
+        ItsBondChange::Formed(single)
+    );
+    let mut options = ReactionDrawOptions::scheme();
+    assert_eq!(rule(sets_it).to_svg().matches(DOTS).count(), 1);
+    options.show_legend = Some(true);
+    let with_legend = rule(sets_it).to_svg_with_options(&options);
+    assert_eq!(with_legend.matches(DOTS).count(), 2);
+    assert!(with_legend.contains("any order"));
+    let mut its = ReactionDrawOptions::its();
+    its.show_bond_labels = true;
+    let its = rule(sets_it).to_its_svg_with_options(&its);
+    assert!(its.contains("~→1") && its.contains("order set"), "{its}");
+}
+
+/// Texts drawn beside atoms as atom maps.
+fn notes(svg: &str) -> Vec<&str> {
+    svg.split("data-atom-note=\"")
+        .skip(1)
+        .map(|part| part.split(['>', '<']).nth(1).unwrap())
+        .collect()
+}
+
+#[test]
+fn schemes_of_applied_rules_show_the_maps_of_the_molecule() {
+    let mut ethanol = mol("CCO");
+    let mut classes = vec![0; ethanol.len()];
+    classes[1] = 70;
+    classes[2] = 80;
+    ethanol.atom_classes = Some(classes);
+    let oxidation = rule("[C:1][O:2]>>[C:1]=[O:2]");
+    let mut options = ReactionDrawOptions::scheme();
+    options.show_atom_maps = Some(true);
+    let svg = oxidation.apply_to_svg(&[&ethanol], &options);
+    let mut shown = notes(&svg);
+    shown.sort_unstable();
+    assert_eq!(shown, ["70", "70", "80", "80"]);
+    assert!(svg.contains("data-highlight-bond"));
+
+    ethanol.atom_classes = None;
+    let svg = oxidation.apply_to_svg(&[&ethanol], &options);
+    assert!(notes(&svg).is_empty());
+}
+
+/// All x coordinates a drawing uses, from `x`, `cx`, `x1`, `x2` and paths.
+fn x_coordinates(svg: &str) -> Vec<f64> {
+    let attribute = |name: &str| -> Vec<f64> {
+        svg.split(&format!(" {name}=\""))
+            .skip(1)
+            .map(|part| part.split('"').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    let mut xs: Vec<f64> = ["x", "cx", "x1", "x2"]
+        .into_iter()
+        .flat_map(attribute)
+        .collect();
+    for path in svg.split(" d=\"").skip(1) {
+        let path = path.split('"').next().unwrap();
+        let numbers: Vec<f64> = path
+            .split_whitespace()
+            .filter_map(|token| token.parse().ok())
+            .collect();
+        xs.extend(numbers.iter().step_by(2));
+    }
+    xs
+}
+
+#[test]
+fn schemes_stay_on_narrow_canvases() {
+    let amide = rule("[C:1](=[O:2])[OH:3].[N:4]>>[C:1](=[O:2])[N:4].[O:3]");
+    for width in [1, 40, 100, 160, 800] {
+        for height in [1, 20, 260] {
+            let mut options = ReactionDrawOptions::scheme();
+            options.draw.width = width;
+            options.draw.height = height;
+            options.show_legend = Some(true);
+            let svg = amide.to_svg_with_options(&options);
+            let title_free = x_coordinates(&svg);
+            assert!(title_free.len() > 10);
+            assert!(
+                title_free
+                    .iter()
+                    .all(|&x| (0.0..=f64::from(width)).contains(&x)),
+                "{width}x{height}: {title_free:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn outcomes_are_stacked_without_overflow() {
+    let mut options = ReactionDrawOptions::scheme();
+    options.draw.height = u32::MAX;
+    let svg = rule("[C:1][O:2]>>[C:1]=[O:2]").apply_to_svg(&[&mol("OCCCO")], &options);
+    assert!(svg.contains(&format!("translate(0,{})", u32::MAX)));
+    assert!(svg.contains(&format!("height=\"{}\"", 2 * u64::from(u32::MAX))));
+}
+
+fn mapped(smiles: &str) -> MolecularGraph {
+    let mut molecule = mol(smiles);
+    let heavy = molecule
+        .atomic_numbers()
+        .iter()
+        .filter(|&&z| z != 1)
+        .count();
+    let hydrogens = molecule.len() - heavy;
+    molecule.atom_classes = Some((1..=heavy).chain(vec![0; hydrogens]).collect());
+    molecule
+}
+
+fn changed_centres(before: &str, after: &str) -> Vec<Option<usize>> {
+    let its = ItsGraph::from_mapped_molecules(&[&mapped(before)], &[&mapped(after)]);
+    its.atoms()
+        .iter()
+        .filter(|atom| atom.configuration_changed)
+        .map(|atom| {
+            assert_eq!(atom.role, ItsAtomRole::Modified);
+            atom.map_index
+        })
+        .collect()
+}
+
+#[test]
+fn its_graphs_flag_changed_configurations() {
+    let ends = [Some(2), Some(3)];
+    assert_eq!(changed_centres("C/C=C/C", "C/C=C\\C"), ends);
+    assert_eq!(changed_centres("C/C=C/C", "C/C=C/C"), []);
+    assert_eq!(changed_centres("C/C=C/C", "CC=CC"), []);
+    assert_eq!(
+        changed_centres("F/C(Cl)=C/C", "F\\C(Cl)=C/C"),
+        [Some(2), Some(4)]
+    );
+    assert_eq!(changed_centres("C[C@H](O)F", "C[C@@H](O)F"), [Some(2)]);
+    assert_eq!(changed_centres("C[C@H](O)F", "C[C@H](O)F"), []);
+    assert_eq!(changed_centres("C[C@H](O)F", "C[CH](O)F"), []);
+}
+
+#[test]
+fn exchanged_neighbours_count_as_standing_in_the_same_place() {
+    // Atoms 1 to 4 are C, C, O and the leaving Cl, atom 5 is the new Br.
+    let product = |tag: &str| {
+        let mut molecule = mol(&format!("C[C{tag}H](O)Br"));
+        let mut classes = vec![0; molecule.len()];
+        classes[..4].copy_from_slice(&[1, 2, 3, 5]);
+        molecule.atom_classes = Some(classes);
+        molecule
+    };
+    let reactant = mapped("C[C@H](O)Cl");
+    for (tag, changed) in [("@", 0), ("@@", 1)] {
+        let its = ItsGraph::from_mapped_molecules(&[&reactant], &[&product(tag)]);
+        let count = its
+            .atoms()
+            .iter()
+            .filter(|atom| atom.configuration_changed)
+            .count();
+        assert_eq!(count, changed, "{tag}");
+    }
+}
+
+/// A long label ends at the bond, with the element symbol next to it.
+#[test]
+fn symbols_stay_next_to_their_bond() {
+    let its = rule("[O:1]=[C:2]=[O:3]>>[O-:1]-[C+:2]=[O:3]").to_its_svg();
+    let label = its
+        .split("<text data-atom=\"0\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</text>").next())
+        .unwrap();
+    assert!(
+        label.ends_with("</tspan>O") || label.contains(">O<tspan"),
+        "{label}"
+    );
+    let x = |atom: usize| -> f64 {
+        let rest = its
+            .split(&format!("<text data-atom=\"{atom}\""))
+            .nth(1)
+            .unwrap();
+        rest.split(" x=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    // The label lies on the far side of its atom, seen from the carbon.
+    assert_eq!(label.ends_with(">O"), x(0) < x(1), "{label}");
+}
+
+#[test]
+fn schemes_fold_hydrogens_of_stereocentres_on_request() {
+    let alanine = mol("C[C@H](N)C(=O)O");
+    let hydrogens = |fold| {
+        let mut options = ReactionDrawOptions::scheme();
+        options.draw.fold_stereo_hydrogens = fold;
+        let svg = reaction_to_svg(&[&alanine], &[&alanine], &options);
+        svg.matches(">H</text>").count()
+    };
+    assert_eq!([false, true].map(hydrogens), [2, 0]);
 }

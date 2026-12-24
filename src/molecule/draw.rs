@@ -18,8 +18,8 @@ pub(crate) mod reaction;
 mod stereo;
 
 pub use reaction::{
-    ItsAtom, ItsAtomRole, ItsAtomState, ItsBond, ItsBondChange, ItsGraph, ReactionDrawMode,
-    ReactionDrawOptions, reaction_to_svg,
+    ItsAtom, ItsAtomRole, ItsAtomState, ItsBond, ItsBondChange, ItsBondOrder, ItsGraph,
+    ReactionDrawMode, ReactionDrawOptions, reaction_to_svg,
 };
 
 /// SVG layout and presentation settings. Invalid numeric values fall back to defaults.
@@ -379,6 +379,48 @@ pub(super) fn positive(value: f64, default: f64) -> f64 {
         default
     }
 }
+/// Hides the hydrogens [`DrawOptions::fold_stereo_hydrogens`] describes and
+/// marks them in `folded`.
+fn fold_stereo_hydrogens<M: Molecule>(
+    m: &M,
+    rings: &[Vec<usize>],
+    visible: &mut [bool],
+    folded: &mut [bool],
+) {
+    let in_ring = |a: usize, b: usize| {
+        rings.iter().any(|r| {
+            (0..r.len()).any(|k| {
+                let (x, y) = (r[k], r[(k + 1) % r.len()]);
+                (x, y) == (a, b) || (x, y) == (b, a)
+            })
+        })
+    };
+    for i in 0..m.len() {
+        if !visible[i] || m.atomic_numbers()[i] != 1 || m.atom_bonds()[i].len() != 1 {
+            continue;
+        }
+        let c = m.atom_bonds()[i][0].target();
+        if !m
+            .chiral_classes()
+            .is_some_and(|k| stereo::tetrahedral(k[c]))
+        {
+            continue;
+        }
+        let heavy: Vec<_> = m.atom_bonds()[c]
+            .iter()
+            .filter(|b| m.atomic_numbers()[b.target()] != 1)
+            .collect();
+        if heavy.len() == 3
+            && m.atom_bonds()[c].len() == 4
+            && heavy
+                .iter()
+                .any(|b| b.bond_order() == BondOrder::Single && !in_ring(c, b.target()))
+        {
+            visible[i] = false;
+            folded[i] = true;
+        }
+    }
+}
 pub(super) fn color(z: u8) -> &'static str {
     match z {
         7 => "#2563eb",
@@ -416,39 +458,7 @@ fn render_highlighted<M: Molecule>(
     let mut visible = visibility(m);
     let mut folded = vec![false; m.len()];
     if o.fold_stereo_hydrogens {
-        let in_ring = |a: usize, b: usize| {
-            rings.iter().any(|r| {
-                (0..r.len()).any(|k| {
-                    let (x, y) = (r[k], r[(k + 1) % r.len()]);
-                    (x, y) == (a, b) || (x, y) == (b, a)
-                })
-            })
-        };
-        for i in 0..m.len() {
-            if !visible[i] || m.atomic_numbers()[i] != 1 || m.atom_bonds()[i].len() != 1 {
-                continue;
-            }
-            let c = m.atom_bonds()[i][0].target();
-            if !m
-                .chiral_classes()
-                .is_some_and(|k| stereo::tetrahedral(k[c]))
-            {
-                continue;
-            }
-            let heavy: Vec<_> = m.atom_bonds()[c]
-                .iter()
-                .filter(|b| m.atomic_numbers()[b.target()] != 1)
-                .collect();
-            if heavy.len() == 3
-                && m.atom_bonds()[c].len() == 4
-                && heavy
-                    .iter()
-                    .any(|b| b.bond_order() == BondOrder::Single && !in_ring(c, b.target()))
-            {
-                visible[i] = false;
-                folded[i] = true;
-            }
-        }
+        fold_stereo_hydrogens(m, &rings, &mut visible, &mut folded);
     }
     let mut labels = vec![String::new(); m.len()];
     let mut label_widths = vec![0.0; m.len()];

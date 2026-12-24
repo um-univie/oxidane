@@ -12,21 +12,33 @@ use chemistry_consts::ElementProperties;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    DrawOptions, Highlights, Rgb, color, escape, highlight_layer, label_markup, layout, line,
-    note_layer, positive, stereo, visibility,
+    DrawOptions, Highlights, Rgb, color, escape, fold_stereo_hydrogens, highlight_layer,
+    label_markup, layout, line, note_layer, positive, stereo, visibility,
 };
 use crate::atom::{Atom, BOND_CAPACITY};
 use crate::io::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::molecule::base::{Molecule, MoleculeCore};
 use crate::molecule::bond::BondOrder;
+use crate::molecule::chirality::{
+    ChiralClass, cis_trans_partner, cis_trans_substituents, tetrahedral_tag_for_order,
+};
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::reaction::{
     ReactionSmarts, Semantics, charge_of, element_of, isotope_of, product_order, simple_order,
 };
 use crate::portable_math::PortableMath;
 
+/// Stroke of a bond whose order a rule leaves open: round dots.
+const ANY_ORDER_STROKE: &str = r#" stroke-dasharray="0.1 4""#;
+/// Height kept free for the title and for the legend, in pixels.
+const TITLE_HEIGHT: f64 = 26.0;
+const LEGEND_HEIGHT: f64 = 24.0;
+/// Horizontal room a label character takes, as a fraction of the font size.
+const CHARACTER_WIDTH: f64 = 0.62;
+
 /// How a reaction is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ReactionDrawMode {
     /// Side-by-side reactant and product structures separated by an arrow
     /// (`R₁ + R₂ → P₁ + P₂`) with a shared bond-length scale.
@@ -42,7 +54,9 @@ pub enum ReactionDrawMode {
 #[derive(Debug, Clone)]
 pub struct ReactionDrawOptions {
     /// Base molecule drawing parameters (canvas size, bond length, typography,
-    /// element coloring, optional 2D cleanup).
+    /// element coloring, optional 2D cleanup). `coordinates` and
+    /// `avoid_wedge_targets` name the atoms of one molecule and are not used
+    /// here; `fold_stereo_hydrogens` applies to the molecules of a scheme.
     pub draw: DrawOptions,
     /// Reaction scheme (`L → R`) or unified ITS graph.
     pub mode: ReactionDrawMode,
@@ -109,11 +123,17 @@ impl ReactionDrawOptions {
 }
 
 /// How a single atom changes across the reaction.
+///
+/// Compared are the element, charge, isotope, radical state and, between
+/// molecules, the configuration. A changed hydrogen count alone is not a
+/// change: it follows from the bonds and the charge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ItsAtomRole {
-    /// Present on both sides with the same element, charge, and isotope.
+    /// Present on both sides and the same on both.
     Context,
-    /// Present on both sides with a changed element, charge, or isotope.
+    /// Present on both sides with a changed element, charge, isotope, radical
+    /// state or configuration.
     Modified,
     /// Present only on the product side.
     Created,
@@ -121,13 +141,57 @@ pub enum ItsAtomRole {
     Destroyed,
 }
 
+/// What an ITS graph knows of a bond on one side of the reaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItsBondOrder {
+    /// The bond has this order. A rule's unwritten bond counts as aromatic
+    /// between two aromatic atoms and as single elsewhere.
+    Known(BondOrder),
+    /// A query bond of a rule that matches several orders, such as `~`.
+    Any,
+}
+
+impl From<BondOrder> for ItsBondOrder {
+    fn from(order: BondOrder) -> Self {
+        Self::Known(order)
+    }
+}
+
+impl ItsBondOrder {
+    /// The order to lay the bond out with.
+    fn layout_order(self) -> BondOrder {
+        match self {
+            Self::Known(order) => order,
+            Self::Any => BondOrder::Single,
+        }
+    }
+
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Known(BondOrder::Single | BondOrder::Up | BondOrder::Down) => "1",
+            Self::Known(BondOrder::Double) => "2",
+            Self::Known(BondOrder::Triple) => "3",
+            Self::Known(BondOrder::Quadruple) => "4",
+            Self::Known(BondOrder::Aromatic) => "ar",
+            Self::Known(BondOrder::Coordinate | BondOrder::CoordinateIn) => "→",
+            Self::Any => "~",
+        }
+    }
+}
+
 /// How a bond changes across the reaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ItsBondChange {
-    Unchanged(BondOrder),
-    Formed(BondOrder),
-    Broken(BondOrder),
-    Changed { from: BondOrder, to: BondOrder },
+    Unchanged(ItsBondOrder),
+    Formed(ItsBondOrder),
+    Broken(ItsBondOrder),
+    /// The rule sets the order. From [`ItsBondOrder::Any`] this is no change
+    /// for a molecule whose bond already has it.
+    Changed {
+        from: ItsBondOrder,
+        to: ItsBondOrder,
+    },
 }
 
 impl ItsBondChange {
@@ -137,8 +201,9 @@ impl ItsBondChange {
 
     fn layout_order(self) -> BondOrder {
         match self {
-            Self::Unchanged(o) | Self::Formed(o) | Self::Broken(o) => o,
+            Self::Unchanged(o) | Self::Formed(o) | Self::Broken(o) => o.layout_order(),
             Self::Changed { from, to } => {
+                let (from, to) = (from.layout_order(), to.layout_order());
                 if half_order(to) >= half_order(from) {
                     to
                 } else {
@@ -158,25 +223,22 @@ impl ItsBondChange {
     }
 
     fn badge_text(self) -> Option<String> {
-        let sym = |o: BondOrder| match o {
-            BondOrder::Single | BondOrder::Up | BondOrder::Down => "1",
-            BondOrder::Double => "2",
-            BondOrder::Triple => "3",
-            BondOrder::Quadruple => "4",
-            BondOrder::Aromatic => "ar",
-            BondOrder::Coordinate | BondOrder::CoordinateIn => "→",
-        };
         match self {
             Self::Unchanged(_) => None,
-            Self::Formed(o) => Some(format!("0→{}", sym(o))),
-            Self::Broken(o) => Some(format!("{}→0", sym(o))),
-            Self::Changed { from, to } => Some(format!("{}→{}", sym(from), sym(to))),
+            Self::Formed(o) => Some(format!("0→{}", o.symbol())),
+            Self::Broken(o) => Some(format!("{}→0", o.symbol())),
+            Self::Changed { from, to } => Some(format!("{}→{}", from.symbol(), to.symbol())),
         }
     }
 }
 
 /// Atom state on one side (reactant or product) of an ITS vertex.
+///
+/// The product side of a rule shows what applying the rule leaves: a charge,
+/// isotope or element the product template does not state is the reactant's.
+/// Only the charge of an atom whose element an RDKit rule changes is not kept.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ItsAtomState {
     /// Atomic number, or `0` for a wildcard / unspecified query atom.
     pub atomic_number: u8,
@@ -192,11 +254,17 @@ pub struct ItsAtomState {
 
 /// One vertex of an [`ItsGraph`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ItsAtom {
     pub map_index: Option<usize>,
     pub before: Option<ItsAtomState>,
     pub after: Option<ItsAtomState>,
     pub role: ItsAtomRole,
+    /// The atom is a stereocentre or an end of a stereogenic double bond
+    /// whose configuration is stated on both sides and differs. An atom with
+    /// one exchanged neighbour is compared as if the new neighbour stood in
+    /// the old one's place. Always false for rules.
+    pub configuration_changed: bool,
     /// Keep even a hydrogen atom explicitly drawn (true for rule templates and
     /// for hydrogens participating in bond changes).
     pub keep_visible: bool,
@@ -211,13 +279,14 @@ impl ItsAtom {
     }
 }
 
-/// One edge of an [`ItsGraph`].
+/// One edge of an [`ItsGraph`]. A coordinate bond points from `u` to `v`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ItsBond {
     pub u: usize,
     pub v: usize,
-    pub before: Option<BondOrder>,
-    pub after: Option<BondOrder>,
+    pub before: Option<ItsBondOrder>,
+    pub after: Option<ItsBondOrder>,
     pub change: ItsBondChange,
 }
 
@@ -286,19 +355,21 @@ impl ItsGraph {
                 .map(|&i| atom_state_from_expr(&r_pat.atoms[i]));
             let after = p_by_map
                 .get(&m)
-                .map(|&i| atom_state_from_expr(&p_pat.atoms[i]));
+                .map(|&i| product_state(before.as_ref(), &p_pat.atoms[i], rxn.semantics()));
             let role = classify_atom_role(before.as_ref(), after.as_ref());
             atoms.push(ItsAtom {
                 map_index: Some(m),
                 before,
                 after,
                 role,
+                configuration_changed: false,
                 keep_visible: true,
             });
         }
 
         // Collect bonds keyed by (u.min(v), u.max(v)) in vertex indices.
-        let mut r_bonds: BTreeMap<(usize, usize), (&BondExpression, BondOrder)> = BTreeMap::new();
+        let mut r_bonds: BTreeMap<(usize, usize), (&BondExpression, ItsBondOrder)> =
+            BTreeMap::new();
         for (a, b, expr) in &r_pat.bonds {
             let ua = map_to_vertex[&r_maps[*a]];
             let ub = map_to_vertex[&r_maps[*b]];
@@ -307,7 +378,8 @@ impl ItsGraph {
             r_bonds.insert((u, v), (expr, ord));
         }
 
-        let mut p_bonds: BTreeMap<(usize, usize), (&BondExpression, BondOrder)> = BTreeMap::new();
+        let mut p_bonds: BTreeMap<(usize, usize), (&BondExpression, ItsBondOrder)> =
+            BTreeMap::new();
         for (a, b, expr) in &p_pat.bonds {
             let ua = map_to_vertex[&p_maps[*a]];
             let ub = map_to_vertex[&p_maps[*b]];
@@ -326,23 +398,8 @@ impl ItsGraph {
             let rb = r_bonds.get(&(u, v)).copied();
             let pb = p_bonds.get(&(u, v)).copied();
             let (before, after, change) = match (rb, pb) {
-                (Some((re, ro)), Some((pe, po))) => {
-                    // Use oxidane's own product_order semantics so `[C:1]=[C:2]>>[C:1][C:2]`
-                    // shows `Double -> Single` while `[c:1][c:2]>>[c:1][c:2]` stays unchanged.
-                    let resolved_after = if rxn.semantics() == Semantics::Rdkit {
-                        match product_order(re, pe) {
-                            Some(ord) => ord,
-                            None => {
-                                if simple_order(pe).is_some() {
-                                    po
-                                } else {
-                                    ro
-                                }
-                            }
-                        }
-                    } else {
-                        po
-                    };
+                (Some((re, ro)), Some((pe, _))) => {
+                    let resolved_after = product_order(re, pe).map_or(ro, ItsBondOrder::Known);
                     let change = if ro == resolved_after {
                         ItsBondChange::Unchanged(ro)
                     } else {
@@ -354,7 +411,14 @@ impl ItsGraph {
                     (Some(ro), Some(resolved_after), change)
                 }
                 (Some((_, ro)), None) => (Some(ro), None, ItsBondChange::Broken(ro)),
-                (None, Some((_, po))) => (None, Some(po), ItsBondChange::Formed(po)),
+                (None, Some((pe, po))) => {
+                    // A new bond is single unless the template names an order.
+                    let order = match simple_order(pe) {
+                        Some(_) => po,
+                        None => ItsBondOrder::Known(BondOrder::Single),
+                    };
+                    (None, Some(order), ItsBondChange::Formed(order))
+                }
                 (None, None) => continue,
             };
             bonds.push(ItsBond {
@@ -389,18 +453,7 @@ impl ItsGraph {
         if reactants.is_empty() {
             return Vec::new();
         }
-        // Tag every reactant atom with a unique nonzero class 1..=N so surviving
-        // atoms in each product retain their exact origin.
-        let mut tagged: Vec<MolecularGraph> = Vec::with_capacity(reactants.len());
-        let mut next_class = 1usize;
-        for r in reactants {
-            let mut m = (*r).clone();
-            let n = m.atomic_numbers().len();
-            let classes: Vec<usize> = (next_class..next_class + n).collect();
-            next_class += n;
-            m.atom_classes = Some(classes);
-            tagged.push(m);
-        }
+        let (tagged, user_maps) = tag_atoms(reactants);
         let refs: Vec<&MolecularGraph> = tagged.iter().collect();
         let outcomes = rxn.apply_to(&refs);
         let collapse_implicit_h = rxn.semantics() == Semantics::Rdkit;
@@ -409,41 +462,28 @@ impl ItsGraph {
             .map(|product| {
                 let mut its =
                     Self::from_mapped_molecules_inner(&refs, &[&product], collapse_implicit_h);
-                // Clear internal synthetic map numbers from concrete display unless the
-                // original reactants carried user-supplied atom classes.
-                let had_user_maps = reactants.iter().any(|r| {
-                    r.atom_classes()
-                        .as_ref()
-                        .is_some_and(|c| c.iter().any(|&v| v > 0))
-                });
-                if !had_user_maps {
-                    for atom in &mut its.atoms {
-                        atom.map_index = None;
-                    }
-                } else {
-                    // Restore user's original map indices where present.
-                    let mut orig_by_synth: HashMap<usize, usize> = HashMap::new();
-                    let mut synth = 1usize;
-                    for r in reactants {
-                        let n = r.atomic_numbers().len();
-                        for i in 0..n {
-                            if let Some(c) =
-                                r.atom_classes().as_ref().and_then(|v| v.get(i).copied())
-                                && c > 0
-                            {
-                                orig_by_synth.insert(synth, c);
-                            }
-                            synth += 1;
-                        }
-                    }
-                    for atom in &mut its.atoms {
-                        atom.map_index =
-                            atom.map_index.and_then(|s| orig_by_synth.get(&s).copied());
-                    }
+                for atom in &mut its.atoms {
+                    atom.map_index = atom.map_index.and_then(|tag| user_maps.get(&tag).copied());
                 }
                 its
             })
             .collect()
+    }
+
+    /// The order of the bond from vertex `u` to vertex `v` on one side, and
+    /// how it changes.
+    fn bond_between(
+        &self,
+        u: usize,
+        v: usize,
+        is_reactant: bool,
+    ) -> Option<(ItsBondOrder, ItsBondChange)> {
+        let bond = self
+            .bonds
+            .iter()
+            .find(|b| (b.u, b.v) == (u.min(v), u.max(v)))?;
+        let order = if is_reactant { bond.before } else { bond.after }?;
+        Some((if u > v { reversed(order) } else { order }, bond.change))
     }
 
     fn from_mapped_molecules_inner<M: Molecule>(
@@ -475,6 +515,7 @@ impl ItsGraph {
                             before: Some(state),
                             after: None,
                             role: ItsAtomRole::Destroyed,
+                            configuration_changed: false,
                             keep_visible: false,
                         });
                         idx
@@ -486,6 +527,7 @@ impl ItsGraph {
                         before: Some(state),
                         after: None,
                         role: ItsAtomRole::Destroyed,
+                        configuration_changed: false,
                         keep_visible: false,
                     });
                     idx
@@ -539,6 +581,7 @@ impl ItsGraph {
                             before: None,
                             after: Some(state),
                             role: ItsAtomRole::Created,
+                            configuration_changed: false,
                             keep_visible: false,
                         });
                         idx
@@ -550,6 +593,7 @@ impl ItsGraph {
                         before: None,
                         after: Some(state),
                         role: ItsAtomRole::Created,
+                        configuration_changed: false,
                         keep_visible: false,
                     });
                     idx
@@ -558,8 +602,12 @@ impl ItsGraph {
             }
             p_vertex.push(verts);
         }
+        for vertex in changed_configurations(reactants, &r_vertex, products, &p_vertex) {
+            atoms[vertex].configuration_changed = true;
+            atoms[vertex].role = ItsAtomRole::Modified;
+        }
 
-        let mut r_bonds: BTreeMap<(usize, usize), BondOrder> = BTreeMap::new();
+        let mut r_bonds: BTreeMap<(usize, usize), ItsBondOrder> = BTreeMap::new();
         for (mi, r) in reactants.iter().enumerate() {
             for i in 0..r.len() {
                 for b in &r.atom_bonds()[i] {
@@ -567,13 +615,14 @@ impl ItsGraph {
                     if j <= i {
                         continue;
                     }
-                    let (u, v, ord) = orient_edge(r_vertex[mi][i], r_vertex[mi][j], b.bond_order());
+                    let (u, v, ord) =
+                        orient_edge(r_vertex[mi][i], r_vertex[mi][j], b.bond_order().into());
                     r_bonds.insert((u, v), ord);
                 }
             }
         }
 
-        let mut p_bonds: BTreeMap<(usize, usize), BondOrder> = BTreeMap::new();
+        let mut p_bonds: BTreeMap<(usize, usize), ItsBondOrder> = BTreeMap::new();
         for (mi, p) in products.iter().enumerate() {
             for i in 0..p.len() {
                 for b in &p.atom_bonds()[i] {
@@ -581,7 +630,8 @@ impl ItsGraph {
                     if j <= i {
                         continue;
                     }
-                    let (u, v, ord) = orient_edge(p_vertex[mi][i], p_vertex[mi][j], b.bond_order());
+                    let (u, v, ord) =
+                        orient_edge(p_vertex[mi][i], p_vertex[mi][j], b.bond_order().into());
                     p_bonds.insert((u, v), ord);
                 }
             }
@@ -714,7 +764,7 @@ pub fn reaction_to_svg<M: Molecule>(
             let its = ItsGraph::from_mapped_molecules(reactants, products);
             render_its(&its, options)
         }
-        ReactionDrawMode::Scheme => render_concrete_scheme(reactants, products, options),
+        ReactionDrawMode::Scheme => render_concrete_scheme(reactants, products, options, None),
     }
 }
 
@@ -743,96 +793,91 @@ pub(crate) fn applied_to_svg(
     match options.mode {
         ReactionDrawMode::Its => {
             let graphs = ItsGraph::from_applied(rxn, reactants);
-            if graphs.is_empty() {
-                return empty_outcomes_svg(w, h, options.title.as_deref(), "its");
-            }
-            if graphs.len() == 1 {
-                return render_its(&graphs[0], options);
-            }
-            let total_h = h.saturating_mul(graphs.len() as u32);
-            let title = options.title.as_deref().unwrap_or("Reaction ITS outcomes");
-            let mut svg = String::with_capacity(graphs.len() * 2048);
-            write!(
-                svg,
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{total_h}" viewBox="0 0 {w} {total_h}" role="img" aria-label="{}" data-reaction-mode="its"><title>{}</title>"#,
-                escape(title),
-                escape(title)
-            )
-            .unwrap();
-            for (idx, its) in graphs.iter().enumerate() {
-                let mut row_opts = options.clone();
-                row_opts.title = Some(match &options.title {
-                    Some(t) => format!("{t} (outcome {})", idx + 1),
-                    None => format!("Outcome {}", idx + 1),
-                });
-                let inner = render_its(its, &row_opts);
-                let y = idx as u32 * h;
-                write!(svg, r#"<g transform="translate(0,{y})">"#).unwrap();
-                svg.push_str(strip_svg_wrapper(&inner));
-                svg.push_str("</g>");
-            }
-            svg.push_str("</svg>");
-            svg
+            stack_outcomes(graphs.len(), options, "its", |outcome, options| {
+                render_its(&graphs[outcome], options)
+            })
         }
         ReactionDrawMode::Scheme => {
-            // Tag reactants so reaction-center highlighting works across each outcome.
-            let mut tagged: Vec<MolecularGraph> = Vec::with_capacity(reactants.len());
-            let mut next_class = 1usize;
-            for r in reactants {
-                let mut m = (*r).clone();
-                let n = m.atomic_numbers().len();
-                m.atom_classes = Some((next_class..next_class + n).collect());
-                next_class += n;
-                tagged.push(m);
-            }
+            // The tags pair the atoms of both sides for the highlighting.
+            let (tagged, user_maps) = tag_atoms(reactants);
             let refs: Vec<&MolecularGraph> = tagged.iter().collect();
             let outcomes = rxn.apply_to(&refs);
-            if outcomes.is_empty() {
-                return empty_outcomes_svg(w, h, options.title.as_deref(), "scheme");
-            }
-            if outcomes.len() == 1 {
-                let prods = components(&outcomes[0]);
-                let p_refs: Vec<&MolecularGraph> = prods.iter().collect();
-                let mut opts = options.clone();
-                if opts.show_atom_maps.is_none() {
-                    opts.show_atom_maps = Some(false);
-                }
-                return render_concrete_scheme(&refs, &p_refs, &opts);
-            }
-            let total_h = h.saturating_mul(outcomes.len() as u32);
-            let title = options
-                .title
-                .as_deref()
-                .unwrap_or("Reaction scheme outcomes");
-            let mut svg = String::with_capacity(outcomes.len() * 2048);
-            write!(
-                svg,
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{total_h}" viewBox="0 0 {w} {total_h}" role="img" aria-label="{}" data-reaction-mode="scheme"><title>{}</title>"#,
-                escape(title),
-                escape(title)
-            )
-            .unwrap();
-            for (idx, product) in outcomes.iter().enumerate() {
-                let prods = components(product);
-                let p_refs: Vec<&MolecularGraph> = prods.iter().collect();
-                let mut row_opts = options.clone();
-                if row_opts.show_atom_maps.is_none() {
-                    row_opts.show_atom_maps = Some(false);
-                }
-                row_opts.title = Some(match &options.title {
-                    Some(t) => format!("{t} (outcome {})", idx + 1),
-                    None => format!("Outcome {}", idx + 1),
-                });
-                let inner = render_concrete_scheme(&refs, &p_refs, &row_opts);
-                let y = idx as u32 * h;
-                write!(svg, r#"<g transform="translate(0,{y})">"#).unwrap();
-                svg.push_str(strip_svg_wrapper(&inner));
-                svg.push_str("</g>");
-            }
-            svg.push_str("</svg>");
-            svg
+            stack_outcomes(outcomes.len(), options, "scheme", |outcome, options| {
+                let products = components(&outcomes[outcome]);
+                let products: Vec<&MolecularGraph> = products.iter().collect();
+                render_concrete_scheme(&refs, &products, options, Some(&user_maps))
+            })
         }
     }
+    .unwrap_or_else(|| {
+        let mode = match options.mode {
+            ReactionDrawMode::Its => "its",
+            ReactionDrawMode::Scheme => "scheme",
+        };
+        empty_outcomes_svg(w, h, options.title.as_deref(), mode)
+    })
+}
+
+/// Copies of `molecules` whose atoms all have their own atom class, and the
+/// atom maps the caller gave them, by that class.
+fn tag_atoms(molecules: &[&MolecularGraph]) -> (Vec<MolecularGraph>, HashMap<usize, usize>) {
+    let mut user_maps = HashMap::new();
+    let mut next = 1;
+    let tagged = molecules
+        .iter()
+        .map(|&molecule| {
+            let mut tagged = molecule.clone();
+            let tags: Vec<usize> = (next..next + molecule.len()).collect();
+            next += molecule.len();
+            if let Some(classes) = molecule.atom_classes() {
+                user_maps.extend(
+                    tags.iter()
+                        .copied()
+                        .zip(classes.iter().copied())
+                        .filter(|&(_, class)| class > 0),
+                );
+            }
+            tagged.atom_classes = Some(tags);
+            tagged
+        })
+        .collect();
+    (tagged, user_maps)
+}
+
+/// One drawing by `draw`, or several below each other with their number in
+/// the title. `None` if there is nothing to draw.
+fn stack_outcomes(
+    count: usize,
+    options: &ReactionDrawOptions,
+    mode: &str,
+    draw: impl Fn(usize, &ReactionDrawOptions) -> String,
+) -> Option<String> {
+    if count <= 1 {
+        return (count == 1).then(|| draw(0, options));
+    }
+    let w = options.draw.width.max(1);
+    let h = u64::from(options.draw.height.max(1));
+    let total_h = h * count as u64;
+    let title = escape(options.title.as_deref().unwrap_or("Reaction outcomes"));
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{total_h}" viewBox="0 0 {w} {total_h}" role="img" aria-label="{title}" data-reaction-mode="{mode}"><title>{title}</title>"#
+    );
+    for outcome in 0..count {
+        let mut row = options.clone();
+        row.title = Some(match &options.title {
+            Some(title) => format!("{title} (outcome {})", outcome + 1),
+            None => format!("Outcome {}", outcome + 1),
+        });
+        write!(
+            svg,
+            r#"<g transform="translate(0,{})">{}</g>"#,
+            h * outcome as u64,
+            strip_svg_wrapper(&draw(outcome, &row))
+        )
+        .unwrap();
+    }
+    svg.push_str("</svg>");
+    Some(svg)
 }
 
 fn empty_outcomes_svg(w: u32, h: u32, title: Option<&str>, mode: &str) -> String {
@@ -892,16 +937,20 @@ fn half_order(order: BondOrder) -> i8 {
     }
 }
 
-fn orient_edge(u: usize, v: usize, order: BondOrder) -> (usize, usize, BondOrder) {
+/// `order` read from the other end of the bond.
+fn reversed(order: ItsBondOrder) -> ItsBondOrder {
+    match order {
+        ItsBondOrder::Known(BondOrder::Coordinate) => BondOrder::CoordinateIn.into(),
+        ItsBondOrder::Known(BondOrder::CoordinateIn) => BondOrder::Coordinate.into(),
+        other => other,
+    }
+}
+
+fn orient_edge(u: usize, v: usize, order: ItsBondOrder) -> (usize, usize, ItsBondOrder) {
     if u <= v {
         (u, v, order)
     } else {
-        let flipped = match order {
-            BondOrder::Coordinate => BondOrder::CoordinateIn,
-            BondOrder::CoordinateIn => BondOrder::Coordinate,
-            other => other,
-        };
-        (v, u, flipped)
+        (v, u, reversed(order))
     }
 }
 
@@ -985,6 +1034,173 @@ fn atom_state_from_expr(expr: &AtomExpression) -> ItsAtomState {
     }
 }
 
+/// The state a rule leaves an atom in: what the product template states, and
+/// for the rest what the atom had, as `ReactionSmarts` applies it.
+fn product_state(
+    before: Option<&ItsAtomState>,
+    after: &AtomExpression,
+    semantics: Semantics,
+) -> ItsAtomState {
+    let mut state = atom_state_from_expr(after);
+    let Some(before) = before else {
+        return state;
+    };
+    if element_of(after).is_none() {
+        state.atomic_number = before.atomic_number;
+        state.query_label.clone_from(&before.query_label);
+    }
+    let same_element = state.atomic_number == before.atomic_number;
+    if charge_of(after).is_none() && (same_element || semantics == Semantics::Dpo) {
+        state.charge = before.charge;
+    }
+    state.isotope = state.isotope.or(before.isotope);
+    state
+}
+
+/// The tetrahedral tag of `atom` as `1` (`@`) or `2` (`@@`).
+fn tetrahedral_tag<M: Molecule>(m: &M, atom: usize) -> Option<u8> {
+    match m.chiral_classes()?[atom] {
+        ChiralClass::TH(tag @ 1..=2) => Some(tag),
+        _ => None,
+    }
+}
+
+/// Whether two tetrahedral configurations differ, each given as a tag and the
+/// neighbours it is relative to. One neighbour may have been exchanged, and
+/// the new one then counts as standing where the old one stood.
+fn tetrahedral_differs(before: (u8, &[usize]), after: (u8, &[usize])) -> bool {
+    let missing_in = |other: &[usize], these: &[usize]| -> Vec<usize> {
+        these
+            .iter()
+            .copied()
+            .filter(|vertex| !other.contains(vertex))
+            .collect()
+    };
+    let gone = missing_in(after.1, before.1);
+    let new = missing_in(before.1, after.1);
+    if before.1.len() != after.1.len() || gone.len() > 1 {
+        return false;
+    }
+    let order: Vec<usize> = after
+        .1
+        .iter()
+        .map(|vertex| {
+            if new.contains(vertex) {
+                gone[0]
+            } else {
+                *vertex
+            }
+        })
+        .collect();
+    tetrahedral_tag_for_order(before.0, before.1, &order) != after.0
+}
+
+/// The configuration of a stereogenic double bond, seen from one end.
+struct DoubleBondEnd {
+    partner: usize,
+    /// The substituents of this end and of the partner, the one the
+    /// configuration refers to first.
+    substituents: [Vec<usize>; 2],
+    /// Whether the two reference substituents are on the same side.
+    cis: bool,
+}
+
+fn double_bond_end<M: Molecule>(m: &M, atom: usize, vertex: &[usize]) -> Option<DoubleBondEnd> {
+    let classes = m.chiral_classes()?;
+    let is_end = |class| {
+        matches!(
+            class,
+            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+        )
+    };
+    if !is_end(classes[atom]) {
+        return None;
+    }
+    let partner = cis_trans_partner(m, atom)?;
+    let substituents = |end: usize, other: usize| -> Vec<usize> {
+        cis_trans_substituents(&m.atom_bonds()[end], other)
+            .map(|neighbour| vertex[neighbour])
+            .collect()
+    };
+    Some(DoubleBondEnd {
+        partner: vertex[partner],
+        substituents: [substituents(atom, partner), substituents(partner, atom)],
+        cis: classes[atom] == classes[partner],
+    })
+}
+
+/// Whether a double bond has the other configuration. False if an end shares
+/// no substituent with its earlier self, as there is nothing to compare then.
+fn double_bond_differs(before: &DoubleBondEnd, after: &DoubleBondEnd) -> bool {
+    if before.partner != after.partner {
+        return false;
+    }
+    let mut differs = before.cis != after.cis;
+    for (old, new) in before.substituents.iter().zip(&after.substituents) {
+        // The two substituents of an end stand on opposite sides.
+        let opposite = (0..old.len())
+            .flat_map(|i| (0..new.len()).map(move |j| (i, j)))
+            .find(|&(i, j)| old[i] == new[j])
+            .map(|(i, j)| i != j);
+        match opposite {
+            Some(opposite) => differs ^= opposite,
+            None => return false,
+        }
+    }
+    differs
+}
+
+/// The vertices whose configuration both sides state, differently.
+/// `r_vertex` and `p_vertex` give the vertex of each atom.
+fn changed_configurations<M: Molecule>(
+    reactants: &[&M],
+    r_vertex: &[Vec<usize>],
+    products: &[&M],
+    p_vertex: &[Vec<usize>],
+) -> Vec<usize> {
+    let mut before: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (molecule, vertices) in r_vertex.iter().enumerate() {
+        for (atom, &vertex) in vertices.iter().enumerate() {
+            before.insert(vertex, (molecule, atom));
+        }
+    }
+    let neighbours = |m: &M, atom: usize, vertex: &[usize]| -> Vec<usize> {
+        m.atom_bonds()[atom]
+            .iter()
+            .map(|bond| vertex[bond.target()])
+            .collect()
+    };
+    let mut changed = Vec::new();
+    for (&product, new_vertex) in products.iter().zip(p_vertex) {
+        for (atom, &vertex) in new_vertex.iter().enumerate() {
+            let Some(&(molecule, old_atom)) = before.get(&vertex) else {
+                continue;
+            };
+            let (reactant, old_vertex) = (reactants[molecule], &r_vertex[molecule]);
+            let differs = if let (Some(old), Some(new)) = (
+                tetrahedral_tag(reactant, old_atom),
+                tetrahedral_tag(product, atom),
+            ) {
+                tetrahedral_differs(
+                    (old, &neighbours(reactant, old_atom, old_vertex)),
+                    (new, &neighbours(product, atom, new_vertex)),
+                )
+            } else if let (Some(old), Some(new)) = (
+                double_bond_end(reactant, old_atom, old_vertex),
+                double_bond_end(product, atom, new_vertex),
+            ) {
+                double_bond_differs(&old, &new)
+            } else {
+                false
+            };
+            if differs {
+                changed.push(vertex);
+            }
+        }
+    }
+    changed
+}
+
 fn atom_state_from_mol<M: Molecule>(m: &M, i: usize) -> ItsAtomState {
     ItsAtomState {
         atomic_number: m.atomic_numbers()[i],
@@ -1007,28 +1223,25 @@ fn parent_of_unmapped_hydrogen<M: Molecule>(m: &M, i: usize) -> Option<usize> {
     (m.atomic_numbers()[i] == 1 && classes.get(i) == Some(&0) && parent > 0).then_some(parent)
 }
 
-fn display_bond_order(expr: &BondExpression, both_aromatic: bool) -> BondOrder {
-    if let Some(o) = simple_order(expr) {
-        return o;
+/// The order a rule's bond is known to have. Orders joined by `,` or excluded
+/// by `!` leave several, as does a bond that only tests something else.
+fn display_bond_order(expr: &BondExpression, both_aromatic: bool) -> ItsBondOrder {
+    if let Some(order) = simple_order(expr) {
+        return order.into();
     }
     match expr {
-        BondExpression::Quadruple => BondOrder::Quadruple,
-        BondExpression::SingleOrAromatic | BondExpression::Any if both_aromatic => {
-            BondOrder::Aromatic
-        }
+        BondExpression::Quadruple => BondOrder::Quadruple.into(),
+        BondExpression::SingleOrAromatic if both_aromatic => BondOrder::Aromatic.into(),
+        BondExpression::SingleOrAromatic => BondOrder::Single.into(),
         BondExpression::Logical {
             operator: LogicalOperator::HighAnd | LogicalOperator::LowAnd,
             operands,
-        } => {
-            for op in operands {
-                let o = display_bond_order(op, both_aromatic);
-                if o != BondOrder::Single {
-                    return o;
-                }
-            }
-            BondOrder::Single
-        }
-        _ => BondOrder::Single,
+        } => operands
+            .iter()
+            .map(|operand| display_bond_order(operand, both_aromatic))
+            .find(|&order| order != ItsBondOrder::Any)
+            .unwrap_or(ItsBondOrder::Any),
+        _ => ItsBondOrder::Any,
     }
 }
 
@@ -1087,8 +1300,12 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
     };
     let show_legend = options.show_legend.unwrap_or(true);
     let show_maps = options.show_atom_maps.unwrap_or(false);
-    let header_h = if options.title.is_some() { 26.0 } else { 0.0 };
-    let legend_h = if show_legend { 24.0 } else { 0.0 };
+    let header_h = if options.title.is_some() {
+        TITLE_HEIGHT
+    } else {
+        0.0
+    };
+    let legend_h = if show_legend { LEGEND_HEIGHT } else { 0.0 };
     let plot_y0 = header_h;
     let plot_h = (height - header_h - legend_h).max(20.0);
 
@@ -1159,6 +1376,15 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         positioned[leaf] = true;
     }
 
+    // The visible neighbour of an atom that has just one.
+    let only_neighbour = |i: usize| {
+        let mut others = neighbours[i].iter().copied().filter(|&j| visible[j]);
+        others.next().filter(|_| others.next().is_none())
+    };
+    /// From this many bond lengths sideways, a bond counts as going left or
+    /// right rather than up or down.
+    const SIDEWAYS: f64 = 0.3;
+
     // Build labels for visible atoms.
     let mut labels = vec![String::new(); n];
     let mut label_widths = vec![0.0f64; n];
@@ -1210,79 +1436,73 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
             continue;
         }
 
-        let mut plain_chars = 0.0f64;
-        let lbl = &mut labels[i];
+        // Parts with their widths, in reading order from the symbol on.
+        let mut symbol = (String::new(), 0.0);
+        let mut trailing: Vec<(String, f64)> = Vec::new();
+        let superscript = |text: &str, fill: &str| {
+            (
+                format!(
+                    r#"<tspan baseline-shift="super" font-size="70%"{fill}>{}</tspan>"#,
+                    escape(text)
+                ),
+                text.chars().count() as f64 * 0.43,
+            )
+        };
         if let Some(mass) = st.isotope
             && !iso_changed
         {
-            write!(
-                lbl,
-                r#"<tspan baseline-shift="super" font-size="70%">{mass}</tspan>"#
-            )
-            .unwrap();
-            plain_chars += mass.to_string().len() as f64 * 0.43;
+            symbol = superscript(&mass.to_string(), "");
         }
-
-        if elem_changed {
-            let bs = sym_of(before.unwrap());
-            let as_ = sym_of(after.unwrap());
-            write!(lbl, "{}→{}", escape(&bs), escape(&as_)).unwrap();
-            plain_chars += (bs.chars().count() + as_.chars().count() + 1) as f64 * 0.62;
+        let text = if elem_changed {
             label_colors[i] = Some(options.modified_color.hex());
+            format!("{}→{}", sym_of(before.unwrap()), sym_of(after.unwrap()))
         } else {
-            let s = sym_of(st);
-            lbl.push_str(&escape(&s));
-            plain_chars += s.chars().count() as f64 * 0.62;
-        }
+            sym_of(st)
+        };
+        symbol.0.push_str(&escape(&text));
+        symbol.1 += text.chars().count() as f64 * CHARACTER_WIDTH;
 
         if explicit_h > 0 && st.atomic_number != 1 {
-            lbl.push('H');
-            plain_chars += 0.62;
-            if explicit_h > 1 {
-                write!(
-                    lbl,
-                    r#"<tspan baseline-shift="sub" font-size="70%">{explicit_h}</tspan>"#
+            trailing.push(if explicit_h > 1 {
+                (
+                    format!(r#"H<tspan baseline-shift="sub" font-size="70%">{explicit_h}</tspan>"#),
+                    CHARACTER_WIDTH + 0.43,
                 )
-                .unwrap();
-                plain_chars += 0.43;
-            }
+            } else {
+                ("H".to_string(), CHARACTER_WIDTH)
+            });
         }
-
         if charge_changed {
-            let bq = format_charge(before.unwrap().charge);
-            let aq = format_charge(after.unwrap().charge);
-            let text = format!("{bq}→{aq}");
-            write!(
-                lbl,
-                r#"<tspan baseline-shift="super" font-size="70%" fill="{}">{}</tspan>"#,
-                options.modified_color.hex(),
-                escape(&text)
-            )
-            .unwrap();
-            plain_chars += text.chars().count() as f64 * 0.43;
+            let text = format!(
+                "{}→{}",
+                format_charge(before.unwrap().charge),
+                format_charge(after.unwrap().charge)
+            );
+            let fill = format!(r#" fill="{}""#, options.modified_color.hex());
+            trailing.push(superscript(&text, &fill));
         } else if st.charge != 0 {
-            let q = format_charge(st.charge);
-            write!(
-                lbl,
-                r#"<tspan baseline-shift="super" font-size="70%">{}</tspan>"#,
-                escape(&q)
-            )
-            .unwrap();
-            plain_chars += q.chars().count() as f64 * 0.43;
+            trailing.push(superscript(&format_charge(st.charge), ""));
         }
-
         if st.radical > 0 {
-            lbl.push_str(r#"<tspan baseline-shift="super" font-size="70%">•</tspan>"#);
-            plain_chars += 0.43;
+            trailing.push(superscript("•", ""));
         }
+        label_widths[i] = symbol.1 + trailing.iter().map(|part| part.1).sum::<f64>();
+        // The symbol stays next to the bond, so a label whose bond goes to the
+        // right is written the other way round, as in `HO–`.
+        let bond_goes_right = matches!(only_neighbour(i), Some(j) if p[j].0 - p[i].0 >= SIDEWAYS);
+        if bond_goes_right {
+            trailing.reverse();
+            trailing.push(symbol);
+        } else {
+            trailing.insert(0, symbol);
+        }
+        labels[i] = trailing.into_iter().map(|part| part.0).collect();
 
         if atom.role == ItsAtomRole::Created {
             label_colors[i] = Some(options.formed_color.hex());
         } else if atom.role == ItsAtomRole::Destroyed {
             label_colors[i] = Some(options.broken_color.hex());
         }
-
-        label_widths[i] = plain_chars;
     }
 
     // Shift long terminal labels (e.g. `O0→−`, `C→N`) away from their single
@@ -1290,24 +1510,18 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
     let mut shift = vec![0.0f64; n];
     let mut clip_widths = label_widths.clone();
     for i in 0..n {
-        if !visible[i] || label_widths[i] <= 2.0 * 0.62 + 1e-9 {
+        if !visible[i] || label_widths[i] <= 2.0 * CHARACTER_WIDTH + 1e-9 {
             continue;
         }
-        let ns: Vec<usize> = neighbours[i]
-            .iter()
-            .copied()
-            .filter(|&j| visible[j])
-            .collect();
-        if ns.len() != 1 {
+        let Some(neighbour) = only_neighbour(i) else {
+            continue;
+        };
+        let dx = p[neighbour].0 - p[i].0;
+        if dx.abs() < SIDEWAYS {
             continue;
         }
-        let dx = p[ns[0]].0 - p[i].0;
-        if dx.abs() < 0.3 {
-            continue;
-        }
-        let first = 0.62;
-        shift[i] = -dx.signum() * (label_widths[i] - first) * 0.5;
-        clip_widths[i] = first;
+        shift[i] = -dx.signum() * (label_widths[i] - CHARACTER_WIDTH) * 0.5;
+        clip_widths[i] = CHARACTER_WIDTH;
     }
 
     // Bounding box & viewport transform into (0..width, plot_y0..plot_y0+plot_h).
@@ -1422,7 +1636,12 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
     let unchanged_aromatic: FxHashSet<(usize, usize)> = its
         .bonds
         .iter()
-        .filter(|b| matches!(b.change, ItsBondChange::Unchanged(BondOrder::Aromatic)))
+        .filter(|b| {
+            matches!(
+                b.change,
+                ItsBondChange::Unchanged(ItsBondOrder::Known(BondOrder::Aromatic))
+            )
+        })
         .map(|b| (b.u.min(b.v), b.u.max(b.v)))
         .collect();
     let aromatic_rings: Vec<_> = rings
@@ -1511,7 +1730,14 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         .unwrap();
 
         match b.change {
-            ItsBondChange::Unchanged(order) => {
+            ItsBondChange::Unchanged(ItsBondOrder::Any) => line(&mut svg, a, c, ANY_ORDER_STROKE),
+            ItsBondChange::Broken(ItsBondOrder::Any) => line(
+                &mut svg,
+                a,
+                c,
+                &format!(r#" stroke="{broken_hex}"{ANY_ORDER_STROKE}"#),
+            ),
+            ItsBondChange::Unchanged(ItsBondOrder::Known(order)) => {
                 let draw_order = if order == BondOrder::Aromatic && aromatic_edges.contains(&(i, j))
                 {
                     BondOrder::Single
@@ -1532,6 +1758,7 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
                 );
             }
             ItsBondChange::Formed(order) => {
+                let order = order.layout_order();
                 draw_plain_bond(
                     &mut svg,
                     a,
@@ -1546,6 +1773,7 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
                 );
             }
             ItsBondChange::Broken(order) => {
+                let order = order.layout_order();
                 draw_plain_bond(
                     &mut svg,
                     a,
@@ -1559,7 +1787,25 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
                     &broken_extra,
                 );
             }
+            // Whether the order rises or falls is open, so the colour says
+            // only that the rule sets it.
+            ItsBondChange::Changed { from, to } if [from, to].contains(&ItsBondOrder::Any) => {
+                let extra = format!(r#" stroke="{}""#, options.modified_color.hex());
+                draw_plain_bond(
+                    &mut svg,
+                    a,
+                    c,
+                    ux,
+                    uy,
+                    gap,
+                    ring.is_some(),
+                    side,
+                    to.layout_order(),
+                    &extra,
+                );
+            }
             ItsBondChange::Changed { from, to } => {
+                let (from, to) = (from.layout_order(), to.layout_order());
                 let bh = half_order(from);
                 let ah = half_order(to);
                 let increasing = ah > bh;
@@ -1630,8 +1876,11 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
             let badge_color = match b.change {
                 ItsBondChange::Formed(_) => formed_hex.clone(),
                 ItsBondChange::Broken(_) => broken_hex.clone(),
+                ItsBondChange::Changed { from, to } if [from, to].contains(&ItsBondOrder::Any) => {
+                    options.modified_color.hex()
+                }
                 ItsBondChange::Changed { from, to } => {
-                    if half_order(to) > half_order(from) {
+                    if half_order(to.layout_order()) > half_order(from.layout_order()) {
                         formed_hex.clone()
                     } else {
                         broken_hex.clone()
@@ -1776,41 +2025,73 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
 
     // 6. Optional compact legend
     if show_legend {
-        let ly = height - 11.0;
-        let items = [
-            ("unchanged", "#243247", ""),
-            ("formed / +order", formed_hex.as_str(), "5 3"),
-            ("broken / −order", broken_hex.as_str(), "2.5 2.5"),
+        let any = |order: Option<ItsBondOrder>| order == Some(ItsBondOrder::Any);
+        let open = its.bonds.iter().any(|b| any(b.before) || any(b.after));
+        let set = its.bonds.iter().any(|b| any(b.before) && !any(b.after));
+        let modified_hex = options.modified_color.hex();
+        let mut entries = vec![
+            ("unchanged", "#243247", 2.0, ""),
+            ("formed / +order", formed_hex.as_str(), 2.0, "5 3"),
+            ("broken / −order", broken_hex.as_str(), 2.0, "2.5 2.5"),
         ];
-        let item_widths: Vec<f64> = items
-            .iter()
-            .map(|(text, _, _)| 23.0 + text.chars().count() as f64 * 6.0)
-            .collect();
-        let gap = 16.0f64;
-        let total_w: f64 = item_widths.iter().sum::<f64>() + gap * (items.len() - 1) as f64;
-        let mut lx = ((width - total_w) * 0.5).max(10.0);
-        svg.push_str(r##"<g data-its-legend="true" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#5b6474">"##);
-        for ((text, stroke_col, dash), item_w) in items.iter().zip(&item_widths) {
-            let dash_attr = if dash.is_empty() {
-                String::new()
-            } else {
-                format!(r#" stroke-dasharray="{dash}""#)
-            };
-            write!(
-                svg,
-                r#"<path d="M {lx:.1} {ly:.1} L {:.1} {ly:.1}" stroke="{stroke_col}" stroke-width="2" stroke-linecap="round"{dash_attr}/><text x="{:.1}" y="{:.1}">{text}</text>"#,
-                lx + 18.0,
-                lx + 23.0,
-                ly + 3.5
-            )
-            .unwrap();
-            lx += item_w + gap;
+        if open {
+            entries.push(("any order", "#243247", 2.0, "0.1 4"));
         }
-        svg.push_str("</g>");
+        if set {
+            entries.push(("order set", modified_hex.as_str(), 2.0, ""));
+        }
+        legend(&mut svg, &entries, (width, height), "data-its-legend");
     }
 
     svg.push_str("</svg>");
     svg
+}
+
+/// A centred row of line samples with their meaning at the bottom of the
+/// canvas, made smaller if it is wider than that. An entry is its text and the
+/// colour, width and dash pattern of its line.
+fn legend(
+    svg: &mut String,
+    entries: &[(&str, &str, f64, &str)],
+    (width, height): (f64, f64),
+    attribute: &str,
+) {
+    const FONT_SIZE: f64 = 11.0;
+    const SAMPLE: f64 = 18.0;
+    const TEXT_START: f64 = 26.0;
+    const GAP: f64 = 16.0;
+    const MARGIN: f64 = 10.0;
+    let widths: Vec<f64> = entries
+        .iter()
+        .map(|(text, ..)| TEXT_START + text.chars().count() as f64 * 6.0)
+        .collect();
+    let total = widths.iter().sum::<f64>() + GAP * entries.len().saturating_sub(1) as f64;
+    let shrink = ((width - 2.0 * MARGIN).max(1.0) / total).min(1.0);
+    write!(
+        svg,
+        r##"<g {attribute}="true" font-family="Arial, Helvetica, sans-serif" font-size="{:.2}" fill="#5b6474">"##,
+        FONT_SIZE * shrink
+    )
+    .unwrap();
+    let y = height - 11.0;
+    let mut x = (width - total * shrink) * 0.5;
+    for ((text, colour, stroke_width, dash), entry_width) in entries.iter().zip(&widths) {
+        let dash = if dash.is_empty() {
+            String::new()
+        } else {
+            format!(r#" stroke-dasharray="{dash}""#)
+        };
+        write!(
+            svg,
+            r#"<path d="M {x:.1} {y:.1} L {:.1} {y:.1}" stroke="{colour}" stroke-width="{stroke_width}" stroke-linecap="round"{dash}/><text x="{:.1}" y="{:.1}">{text}</text>"#,
+            x + SAMPLE * shrink,
+            x + TEXT_START * shrink,
+            y + 3.5 * shrink
+        )
+        .unwrap();
+        x += (entry_width + GAP) * shrink;
+    }
+    svg.push_str("</g>");
 }
 
 /// The point one bond length from `centre` in the middle of the widest gap
@@ -1897,6 +2178,8 @@ fn draw_plain_bond(
 struct SchemeItem {
     mol: MolecularGraph,
     highlights: Highlights,
+    /// Bonds of a rule whose order is open, lower atom first.
+    open_bonds: FxHashSet<(usize, usize)>,
     /// When true, show terminal carbons explicitly (for small SMARTS rule sides).
     is_rule_side: bool,
 }
@@ -1917,28 +2200,13 @@ fn render_rule_scheme(rxn: &ReactionSmarts, options: &ReactionDrawOptions) -> St
     let its = ItsGraph::from_reaction_smarts(rxn);
     let show_maps = options.show_atom_maps.unwrap_or(true);
 
-    // Map each map_index to its ITS atom role, and each bond pair (m1, m2) to its ITS change.
-    let mut atom_role: HashMap<usize, ItsAtomRole> = HashMap::new();
-    for a in &its.atoms {
-        if let Some(m) = a.map_index {
-            atom_role.insert(m, a.role);
-        }
-    }
-    let mut bond_change: HashMap<(usize, usize), ItsBondChange> = HashMap::new();
-    for b in &its.bonds {
-        if let (Some(m1), Some(m2)) = (its.atoms[b.u].map_index, its.atoms[b.v].map_index) {
-            bond_change.insert((m1.min(m2), m1.max(m2)), b.change);
-        }
-    }
-
     let r_items = pattern_to_scheme_items(
         rxn.reactant_pattern(),
         rxn.reactant_map_indices(),
         true,
         show_maps,
         options,
-        &atom_role,
-        &bond_change,
+        &its,
     );
     let p_items = pattern_to_scheme_items(
         rxn.product_pattern(),
@@ -1946,17 +2214,19 @@ fn render_rule_scheme(rxn: &ReactionSmarts, options: &ReactionDrawOptions) -> St
         false,
         show_maps,
         options,
-        &atom_role,
-        &bond_change,
+        &its,
     );
 
     render_scheme_items(&r_items, &p_items, options)
 }
 
+/// Draws molecules paired by their atom classes. `shown_maps` gives the map to
+/// show for each class if that is not the class itself.
 fn render_concrete_scheme<M: Molecule>(
     reactants: &[&M],
     products: &[&M],
     options: &ReactionDrawOptions,
+    shown_maps: Option<&HashMap<usize, usize>>,
 ) -> String {
     let show_maps = options.show_atom_maps.unwrap_or(false);
     let has_maps = reactants.iter().any(|m| {
@@ -1989,16 +2259,29 @@ fn render_concrete_scheme<M: Molecule>(
         mols.iter()
             .map(|m| {
                 let g = clone_to_molecular_graph(*m);
-                let h = concrete_highlights(
-                    &g,
-                    is_reactant,
-                    show_maps,
-                    has_maps && options.highlight_reaction_center,
-                    options,
-                    &atom_role,
-                    &bond_change,
-                );
+                let mut h = if has_maps && options.highlight_reaction_center {
+                    concrete_highlights(&g, is_reactant, options, &atom_role, &bond_change)
+                } else {
+                    Highlights {
+                        bonds: Some(Vec::new()),
+                        ..Default::default()
+                    }
+                };
+                if show_maps && let Some(classes) = g.atom_classes() {
+                    h.atom_notes = classes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(atom, class)| {
+                            let map = match shown_maps {
+                                Some(maps) => maps.get(class)?,
+                                None => class,
+                            };
+                            (*map > 0).then(|| (atom, map.to_string()))
+                        })
+                        .collect();
+                }
                 SchemeItem {
+                    open_bonds: FxHashSet::default(),
                     mol: g,
                     highlights: h,
                     is_rule_side: false,
@@ -2037,8 +2320,6 @@ fn components(m: &MolecularGraph) -> Vec<MolecularGraph> {
 fn concrete_highlights(
     mol: &MolecularGraph,
     is_reactant: bool,
-    show_maps: bool,
-    highlight_center: bool,
     options: &ReactionDrawOptions,
     atom_role: &HashMap<usize, ItsAtomRole>,
     bond_change: &HashMap<(usize, usize), ItsBondChange>,
@@ -2048,16 +2329,6 @@ fn concrete_highlights(
         ..Default::default()
     };
     let classes = mol.atom_classes().as_deref();
-    if show_maps && let Some(classes) = classes {
-        for (i, &c) in classes.iter().enumerate() {
-            if c > 0 {
-                h.atom_notes.push((i, c.to_string()));
-            }
-        }
-    }
-    if !highlight_center {
-        return h;
-    }
     let Some(classes) = classes else {
         return h;
     };
@@ -2103,21 +2374,25 @@ fn concrete_highlights(
     h
 }
 
-#[allow(clippy::too_many_arguments)]
 fn pattern_to_scheme_items(
     pattern: &CxSMARTSPattern,
     map_indices: &[usize],
     is_reactant: bool,
     show_maps: bool,
     options: &ReactionDrawOptions,
-    atom_role: &HashMap<usize, ItsAtomRole>,
-    bond_change: &HashMap<(usize, usize), ItsBondChange>,
+    its: &ItsGraph,
 ) -> Vec<SchemeItem> {
     let n = pattern.atoms.len();
     if n == 0 {
         return Vec::new();
     }
-    let aromatic: Vec<bool> = pattern.atoms.iter().map(is_aromatic_expr).collect();
+    let vertex_of_map: HashMap<usize, usize> = its
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(vertex, atom)| Some((atom.map_index?, vertex)))
+        .collect();
+    let vertex: Vec<usize> = map_indices.iter().map(|map| vertex_of_map[map]).collect();
 
     // Split connected components in pattern order.
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -2160,10 +2435,17 @@ fn pattern_to_scheme_items(
             ..Default::default()
         };
         let mut bonds_hl = Vec::new();
+        let mut open_bonds = FxHashSet::default();
 
         for (local_i, &pat_i) in comp.iter().enumerate() {
             remap[pat_i] = local_i;
-            let st = atom_state_from_expr(&pattern.atoms[pat_i]);
+            let atom = &its.atoms[vertex[pat_i]];
+            let side = if is_reactant {
+                &atom.before
+            } else {
+                &atom.after
+            };
+            let st = side.as_ref().expect("the graph has every template atom");
             let mut a = Atom::new(st.atomic_number);
             a.charge = st.charge;
             a.isotope = st.isotope;
@@ -2213,10 +2495,8 @@ fn pattern_to_scheme_items(
             if show_maps {
                 h.atom_notes.push((local_i, m.to_string()));
             }
-            if options.highlight_reaction_center
-                && let Some(&role) = atom_role.get(&m)
-            {
-                match role {
+            if options.highlight_reaction_center {
+                match atom.role {
                     ItsAtomRole::Modified => h.atoms.push((local_i, mod_tint)),
                     ItsAtomRole::Destroyed if is_reactant => h.atoms.push((local_i, broken_tint)),
                     ItsAtomRole::Created if !is_reactant => h.atoms.push((local_i, formed_tint)),
@@ -2225,27 +2505,26 @@ fn pattern_to_scheme_items(
             }
         }
 
-        for (a, b, expr) in &pattern.bonds {
+        for (a, b, _) in &pattern.bonds {
             let (la, lb) = (remap[*a], remap[*b]);
             if la == usize::MAX || lb == usize::MAX {
                 continue;
             }
-            let order = display_bond_order(expr, aromatic[*a] && aromatic[*b]);
-            mol.add_bond(la, lb, order);
-
+            let Some((order, change)) = its.bond_between(vertex[*a], vertex[*b], is_reactant)
+            else {
+                continue;
+            };
+            mol.add_bond(la, lb, order.layout_order());
+            let key = (la.min(lb), la.max(lb));
+            if order == ItsBondOrder::Any {
+                open_bonds.insert(key);
+            }
             if options.highlight_reaction_center {
-                let (m1, m2) = (map_indices[*a], map_indices[*b]);
-                if let Some(&chg) = bond_change.get(&(m1.min(m2), m1.max(m2))) {
-                    match chg {
-                        ItsBondChange::Broken(_) if is_reactant => {
-                            bonds_hl.push(((la, lb), broken_tint))
-                        }
-                        ItsBondChange::Formed(_) if !is_reactant => {
-                            bonds_hl.push(((la, lb), formed_tint))
-                        }
-                        ItsBondChange::Changed { .. } => bonds_hl.push(((la, lb), mod_tint)),
-                        _ => {}
-                    }
+                match change {
+                    ItsBondChange::Broken(_) if is_reactant => bonds_hl.push((key, broken_tint)),
+                    ItsBondChange::Formed(_) if !is_reactant => bonds_hl.push((key, formed_tint)),
+                    ItsBondChange::Changed { .. } => bonds_hl.push((key, mod_tint)),
+                    _ => {}
                 }
             }
         }
@@ -2254,6 +2533,7 @@ fn pattern_to_scheme_items(
         items.push(SchemeItem {
             mol,
             highlights: h,
+            open_bonds,
             is_rule_side: true,
         });
     }
@@ -2267,8 +2547,6 @@ struct PreparedComponent {
     folded: Vec<bool>,
     labels: Vec<String>,
     label_widths: Vec<f64>,
-    shift: Vec<f64>,
-    clip_widths: Vec<f64>,
     min: (f64, f64),
     max: (f64, f64),
     /// Natural width/height in bond units (including minimal label clearance).
@@ -2285,7 +2563,10 @@ fn prepare_component(item: &SchemeItem, o: &DrawOptions) -> PreparedComponent {
         visible.fill(true);
     }
     let (p, rings) = layout::depiction_with_visibility(m, o.cleanup, &visible);
-    let folded = vec![false; m.len()];
+    let mut folded = vec![false; m.len()];
+    if o.fold_stereo_hydrogens && !item.is_rule_side {
+        fold_stereo_hydrogens(m, &rings, &mut visible, &mut folded);
+    }
 
     let mut labels = vec![String::new(); m.len()];
     let mut label_widths = vec![0.0; m.len()];
@@ -2368,26 +2649,26 @@ fn prepare_component(item: &SchemeItem, o: &DrawOptions) -> PreparedComponent {
         }
     }
 
-    let shift = vec![0.0f64; m.len()];
-    let clip_widths = label_widths.clone();
-
+    // Room around each atom for its label and notes, in bond lengths.
+    const MARGIN: f64 = 0.6;
+    let font_in_bonds = positive(o.font_size, 16.0) / positive(o.bond_length, 36.0);
     let mut min = (f64::INFINITY, f64::INFINITY);
     let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (i, &(x, y)) in p.iter().enumerate() {
         if visible[i] {
-            min.0 = min.0.min(x);
-            min.1 = min.1.min(y);
-            max.0 = max.0.max(x);
-            max.1 = max.1.max(y);
+            let half_label = MARGIN.max(label_widths[i] * font_in_bonds * 0.5);
+            min.0 = min.0.min(x - half_label);
+            min.1 = min.1.min(y - MARGIN);
+            max.0 = max.0.max(x + half_label);
+            max.1 = max.1.max(y + MARGIN);
         }
     }
     if !min.0.is_finite() {
-        min = (0.0, 0.0);
-        max = (0.0, 0.0);
+        min = (-MARGIN, -MARGIN);
+        max = (MARGIN, MARGIN);
     }
-    // Add 1.2 bond units of margin around each component for atom labels & notes.
-    let span_w = (max.0 - min.0) + 1.2;
-    let span_h = (max.1 - min.1) + 1.2;
+    let span_w = max.0 - min.0;
+    let span_h = max.1 - min.1;
 
     PreparedComponent {
         points: p,
@@ -2396,8 +2677,6 @@ fn prepare_component(item: &SchemeItem, o: &DrawOptions) -> PreparedComponent {
         folded,
         labels,
         label_widths,
-        shift,
-        clip_widths,
         min,
         max,
         span_w,
@@ -2421,10 +2700,19 @@ fn render_scheme_items(
     } else {
         24.0
     };
-    let header_h = if options.title.is_some() { 26.0 } else { 0.0 };
-    let body_y0 = header_h;
-    let body_h = (height - header_h).max(20.0);
-    let cy = body_y0 + body_h / 2.0;
+    let header_h = if options.title.is_some() {
+        TITLE_HEIGHT.min(height * 0.5)
+    } else {
+        0.0
+    };
+    let show_legend = options.show_legend.unwrap_or(false);
+    let legend_h = if show_legend {
+        LEGEND_HEIGHT.min((height - header_h) * 0.5)
+    } else {
+        0.0
+    };
+    let body_h = height - header_h - legend_h;
+    let cy = header_h + body_h / 2.0;
 
     let r_prep: Vec<PreparedComponent> = reactants
         .iter()
@@ -2433,9 +2721,12 @@ fn render_scheme_items(
     let p_prep: Vec<PreparedComponent> =
         products.iter().map(|it| prepare_component(it, o)).collect();
 
-    // Fixed pixel budgets for `+` separators and the reaction arrow.
-    let plus_gap_px = 34.0f64;
-    let arrow_gap_px = 84.0f64;
+    // Pixels between molecules; `fit` below shrinks them on narrow canvases.
+    const PLUS_GAP: f64 = 34.0;
+    const ARROW_GAP: f64 = 84.0;
+    const ARROW_MARGIN: f64 = 14.0;
+    // The most of the width the gaps may take.
+    const MAX_GAP_SHARE: f64 = 0.5;
     let empty_slot_units = 1.4f64;
 
     let r_units: f64 = if r_prep.is_empty() {
@@ -2456,9 +2747,13 @@ fn render_scheme_items(
         .fold(1.0f64, f64::max);
 
     let plus_count = reactants.len().saturating_sub(1) + products.len().saturating_sub(1);
-    let fixed_px = arrow_gap_px + plus_count as f64 * plus_gap_px + 2.0 * padding;
-    let avail_w = (width - fixed_px).max(40.0);
-    let avail_h = (body_h - 2.0 * padding.min(body_h * 0.25)).max(24.0);
+    let gaps = ARROW_GAP + plus_count as f64 * PLUS_GAP + 2.0 * padding;
+    let fit = (MAX_GAP_SHARE * width / gaps).min(1.0);
+    let plus_gap_px = PLUS_GAP * fit;
+    let arrow_gap_px = ARROW_GAP * fit;
+    let arrow_margin = ARROW_MARGIN * fit;
+    let avail_w = width - gaps * fit;
+    let avail_h = body_h - 2.0 * padding.min(body_h * 0.25);
 
     let scale = bond_len
         .min(avail_w / total_units_w)
@@ -2468,7 +2763,7 @@ fn render_scheme_items(
     let sw = stroke * text_scale;
 
     let content_w = total_units_w * scale + arrow_gap_px + plus_count as f64 * plus_gap_px;
-    let mut cursor_x = ((width - content_w) * 0.5).max(padding * 0.5);
+    let mut cursor_x = (width - content_w) * 0.5;
 
     let title_attr = options.title.as_deref().unwrap_or("Reaction scheme");
     let mut svg = String::with_capacity((reactants.len() + products.len()) * 1024 + 512);
@@ -2496,7 +2791,7 @@ fn render_scheme_items(
         write!(
             svg,
             r##"<text x="{cx:.2}" y="{cy:.2}" font-family="Arial, Helvetica, sans-serif" font-size="{:.2}" fill="#5b6474" text-anchor="middle" dominant-baseline="central">∅</text>"##,
-            (fs * 1.3).max(14.0)
+            (fs * 1.3).max(14.0 * fit)
         )
         .unwrap();
         cursor_x += empty_slot_units * scale;
@@ -2507,7 +2802,7 @@ fn render_scheme_items(
                 write!(
                     svg,
                     r##"<text x="{px:.2}" y="{cy:.2}" font-family="Arial, Helvetica, sans-serif" font-size="{:.2}" fill="#243247" text-anchor="middle" dominant-baseline="central">+</text>"##,
-                    (fs * 1.15).max(13.0)
+                    (fs * 1.15).max(13.0 * fit)
                 )
                 .unwrap();
                 cursor_x += plus_gap_px;
@@ -2530,8 +2825,8 @@ fn render_scheme_items(
     svg.push_str("</g>");
 
     // Arrow
-    let ax1 = cursor_x + 14.0;
-    let ax2 = cursor_x + arrow_gap_px - 14.0;
+    let ax1 = cursor_x + arrow_margin;
+    let ax2 = cursor_x + arrow_gap_px - arrow_margin;
     let head = 7.0f64.min((ax2 - ax1) * 0.25);
     write!(
         svg,
@@ -2552,7 +2847,7 @@ fn render_scheme_items(
         write!(
             svg,
             r##"<text x="{cx:.2}" y="{cy:.2}" font-family="Arial, Helvetica, sans-serif" font-size="{:.2}" fill="#5b6474" text-anchor="middle" dominant-baseline="central">∅</text>"##,
-            (fs * 1.3).max(14.0)
+            (fs * 1.3).max(14.0 * fit)
         )
         .unwrap();
     } else {
@@ -2562,7 +2857,7 @@ fn render_scheme_items(
                 write!(
                     svg,
                     r##"<text x="{px:.2}" y="{cy:.2}" font-family="Arial, Helvetica, sans-serif" font-size="{:.2}" fill="#243247" text-anchor="middle" dominant-baseline="central">+</text>"##,
-                    (fs * 1.15).max(13.0)
+                    (fs * 1.15).max(13.0 * fit)
                 )
                 .unwrap();
                 cursor_x += plus_gap_px;
@@ -2582,7 +2877,32 @@ fn render_scheme_items(
             cursor_x += slot_w;
         }
     }
-    svg.push_str("</g></svg>");
+    svg.push_str("</g>");
+    if show_legend {
+        let [formed, broken, modified] = [
+            options.formed_color,
+            options.broken_color,
+            options.modified_color,
+        ]
+        .map(|colour| soft_tint(colour).hex());
+        let mut entries = Vec::new();
+        if options.highlight_reaction_center {
+            entries.extend([
+                ("broken", broken.as_str(), 8.0, ""),
+                ("formed", formed.as_str(), 8.0, ""),
+                ("changed", modified.as_str(), 8.0, ""),
+            ]);
+        }
+        if reactants
+            .iter()
+            .chain(products)
+            .any(|item| !item.open_bonds.is_empty())
+        {
+            entries.push(("any order", "#243247", 2.0, "0.1 4"));
+        }
+        legend(&mut svg, &entries, (width, height), "data-reaction-legend");
+    }
+    svg.push_str("</svg>");
     svg
 }
 
@@ -2661,7 +2981,7 @@ fn draw_prepared_component(
                 if prep.labels[k].is_empty() {
                     0.0
                 } else {
-                    ((fs * prep.clip_widths[k] * 0.5 + fs * 0.18) / ux.abs().max(1e-9))
+                    ((fs * prep.label_widths[k] * 0.5 + fs * 0.18) / ux.abs().max(1e-9))
                         .min(fs * 0.68 / uy.abs().max(1e-9))
                         .min(length * 0.42)
                 }
@@ -2721,6 +3041,12 @@ fn draw_prepared_component(
                         );
                     }
                 }
+                svg.push_str("</g>");
+                continue;
+            }
+
+            if item.open_bonds.contains(&(i, j)) {
+                line(svg, a, c, ANY_ORDER_STROKE);
                 svg.push_str("</g>");
                 continue;
             }
@@ -2797,7 +3123,6 @@ fn draw_prepared_component(
             continue;
         }
         let (x, y) = points[i];
-        let x = x + prep.shift[i] * fs;
         let fill = if o.atom_colors {
             color(m.atomic_numbers()[i])
         } else {

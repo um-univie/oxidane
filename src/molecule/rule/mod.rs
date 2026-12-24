@@ -17,23 +17,6 @@ use std::sync::Arc;
 use predicate::StagedPredicate;
 pub use predicate::{MoleculeTest, PredicateError, Quantifier, ReactionPredicate};
 
-/// Mass check of a parsed rule. oxidane reads a reactant atom given only by
-/// recursive SMARTS, such as `[$(C=CO)!$(C(C)=CO):1]`, as having no element,
-/// and then reports the product's carbon as a transmutation. When every
-/// positive `$()` clause of such an atom starts with the same element, the
-/// check runs on a copy that names it: `[#6;$(C=CO)!$(C(C)=CO):1]`.
-fn mass_check(smarts: &str, reaction: &ReactionSmarts) -> Result<(), ReactionError> {
-    let explicit = with_recursive_elements(smarts);
-    if explicit == smarts {
-        return reaction
-            .check_mass_conservation()
-            .map_err(ReactionError::MassNotConserved);
-    }
-    ReactionSmarts::parse_with_auto_mapping(&explicit)?
-        .check_mass_conservation()
-        .map_err(ReactionError::MassNotConserved)
-}
-
 /// Element symbol for an atomic number: `*` for a wildcard atom, `Z<n>` if
 /// there is none, as formulas and mass-balance messages write it.
 pub fn element_symbol(z: u8) -> String {
@@ -44,113 +27,9 @@ pub fn element_symbol(z: u8) -> String {
     }
 }
 
-/// Atomic number of the first atom of a SMARTS fragment (`C=O`, `[CH2]O`, `cc`).
-fn leading_element(fragment: &str) -> Option<u8> {
-    let body = fragment.strip_prefix('[').unwrap_or(fragment);
-    let body = body.trim_start_matches(|c: char| c.is_ascii_digit());
-    if let Some(z) = body.strip_prefix('#') {
-        let digits: String = z.chars().take_while(char::is_ascii_digit).collect();
-        return digits.parse().ok();
-    }
-    let two = body.get(..2);
-    for (sym, z) in [("Cl", 17), ("Br", 35)] {
-        if two == Some(sym) {
-            return Some(z);
-        }
-    }
-    match body.chars().next()? {
-        'B' | 'b' => Some(5),
-        'C' | 'c' => Some(6),
-        'N' | 'n' => Some(7),
-        'O' | 'o' => Some(8),
-        'F' => Some(9),
-        'P' | 'p' => Some(15),
-        'S' | 's' => Some(16),
-        'I' => Some(53),
-        _ => None,
-    }
-}
-
-/// The element shared by the positive recursive clauses of a bracket atom
-/// body that starts with `$(`, if there is exactly one.
-fn recursive_element(body: &str) -> Option<u8> {
-    if !body.starts_with("$(") {
-        return None;
-    }
-    let bytes = body.as_bytes();
-    let mut found = None;
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'$' && bytes[i + 1] == b'(' {
-            let negated = i > 0 && bytes[i - 1] == b'!';
-            let start = i + 2;
-            let mut depth = 1;
-            let mut j = start;
-            while j < bytes.len() && depth > 0 {
-                match bytes[j] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
-                j += 1;
-            }
-            if !negated {
-                let z = leading_element(&body[start..j.saturating_sub(1)])?;
-                if found.is_some_and(|f| f != z) {
-                    return None;
-                }
-                found = Some(z);
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    found
-}
-
-/// The reactant side of `smarts` with every recursive-only atom given its element.
-fn with_recursive_elements(smarts: &str) -> String {
-    let Some(split) = smarts.find(">>") else {
-        return smarts.to_string();
-    };
-    let (reactants, rest) = smarts.split_at(split);
-    let mut out = String::with_capacity(smarts.len() + 8);
-    let chars: Vec<char> = reactants.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '[' {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        // Find the closing bracket of this atom, skipping nested ones in $( ).
-        let (mut depth, mut j) = (0i32, i + 1);
-        while j < chars.len() && !(chars[j] == ']' && depth == 0) {
-            match chars[j] {
-                '[' | '(' => depth += 1,
-                ']' | ')' => depth -= 1,
-                _ => {}
-            }
-            j += 1;
-        }
-        let body: String = chars[i + 1..j.min(chars.len())].iter().collect();
-        out.push('[');
-        if let Some(z) = recursive_element(&body) {
-            out.push_str(&format!("#{z};"));
-        }
-        out.push_str(&body);
-        if j < chars.len() {
-            out.push(']');
-        }
-        i = j + 1;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// The expected number of reactants for a reaction rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RuleArity {
     Unimolecular,
     Bimolecular,
@@ -192,6 +71,7 @@ fn labelled_smiles(product: &MolecularGraph) -> Vec<String> {
 /// A deduplicated outcome of a reaction execution, tracking the canonical product
 /// molecules, multiplicity, and the exact atom mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReactionOutcome {
     /// The produced molecules, canonically sorted.
     pub products: Vec<CanonicalMolecule>,
@@ -285,7 +165,9 @@ impl ReactionRule {
         let smarts = smarts.into();
         let reaction = Arc::new(ReactionSmarts::parse_with_auto_mapping(&smarts)?);
         if check_mass_conservation {
-            mass_check(&smarts, &reaction)?;
+            reaction
+                .check_mass_conservation()
+                .map_err(ReactionError::MassNotConserved)?;
         }
         Ok(Self {
             name,
@@ -372,7 +254,9 @@ impl ReactionRule {
         };
         let reaction = Arc::new(ReactionSmarts::parse_dpo(&smarts)?);
         if check_mass_conservation {
-            mass_check(&smarts, &reaction)?;
+            reaction
+                .check_mass_conservation()
+                .map_err(ReactionError::MassNotConserved)?;
         }
         Ok(Self {
             name,
@@ -397,7 +281,9 @@ impl ReactionRule {
 
     /// Validates mass conservation, returning an error if mass is not conserved.
     pub fn check_mass_conservation(&self) -> Result<(), ReactionError> {
-        mass_check(&self.smarts, &self.reaction)
+        self.reaction
+            .check_mass_conservation()
+            .map_err(ReactionError::MassNotConserved)
     }
 
     /// Validates mass conservation in a builder pipeline.
@@ -753,21 +639,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recursive_atoms_get_their_element_for_the_mass_check() {
-        let smarts =
-            "[$(C=C(O))!$(C(CO)=C(O)):1]=[C:2][O:3].[CH2:4]=[O:5]>>[O:3]=[C:2][C:1][C:4][O:5]";
-        assert_eq!(
-            with_recursive_elements(smarts),
-            "[#6;$(C=C(O))!$(C(CO)=C(O)):1]=[C:2][O:3].[CH2:4]=[O:5]>>[O:3]=[C:2][C:1][C:4][O:5]"
-        );
-        assert!(ReactionRule::new_with_options("aldol", smarts, RuleArity::Any, true).is_ok());
-        // Mixed elements stay unknown, so a real transmutation is still caught.
-        assert_eq!(recursive_element("$(C=O),$(N=O)"), None);
-        assert_eq!(recursive_element("$([CH2]=O)"), Some(6));
-        assert!(
-            ReactionRule::new_with_options("bad", "[$(C=O):1]>>[N:1]", RuleArity::Any, true)
-                .is_err()
-        );
+    fn the_mass_check_knows_the_element_of_recursive_atoms() {
+        let check = |smarts| ReactionRule::new_with_options("x", smarts, RuleArity::Any, true);
+        for conserving in [
+            "[$(C=C(O))!$(C(CO)=C(O)):1]=[C:2][O:3].[CH2:4]=[O:5]>>[O:3]=[C:2][C:1][C:4][O:5]",
+            "[$([CH2]=O),$(CN):1]>>[C:1]",
+            "[$([Si]):1]>>[Si:1]",
+            "[$(C=O),N;#6:1]>>[C:1]",
+        ] {
+            assert!(check(conserving).is_ok(), "{conserving}");
+        }
+        for changing in [
+            "[$(C=O):1]>>[N:1]",
+            "[$(C=O),N:1]>>[C:1]",
+            "[$(C=O),$(N=O):1]>>[C:1]",
+            "[$([Si]):1]>>[S:1]",
+            "[!$(C=O):1]>>[C:1]",
+        ] {
+            assert!(check(changing).is_err(), "{changing}");
+        }
     }
 
     #[test]

@@ -5,8 +5,11 @@
 mod common;
 
 use common::{formaldehyde, formose_rules, glycolaldehyde};
+use oxidane::network::NetworkError;
 use oxidane::network::expansion::{ExpansionLimits, expand};
-use oxidane::network::hyperflow::{FlowNetwork, FlowQuery, Hyperflow, hyperflows, realize};
+use oxidane::network::hyperflow::{
+    FlowNetwork, FlowQuery, Hyperflow, MAX_COUNT, hyperflows, realize,
+};
 use std::collections::HashMap;
 
 fn formose(max_carbons: usize) -> FlowNetwork {
@@ -319,4 +322,64 @@ fn scheduled_flows_fire_on_random_networks() {
         }
     }
     assert!(catalysed > 0);
+}
+
+/// `max_count` up to its limit finds every route; above, where the solver
+/// can no longer tell a reaction in use from one that is not, is an error.
+#[test]
+fn large_counts_are_exact_or_refused() {
+    let net = network(&[
+        (&["A"], &["B"]),
+        (&["B"], &["D"]),
+        (&["A"], &["C"]),
+        (&["C"], &["D"]),
+    ]);
+    let [a, d] = ["A", "D"].map(|s| net.species_index(s).unwrap());
+    let query = |max_count| FlowQuery {
+        max_count,
+        ..FlowQuery::new(vec![a], d)
+    };
+    for max_count in [1, 10, MAX_COUNT] {
+        let flows = hyperflows(&net, &query(max_count), 5).unwrap();
+        assert_eq!(flows.len(), 2, "max_count {max_count}");
+        assert_ne!(flows[0].reactions, flows[1].reactions);
+    }
+    assert!(matches!(
+        hyperflows(&net, &query(MAX_COUNT + 1), 5),
+        Err(NetworkError::Invalid(_))
+    ));
+}
+
+#[test]
+fn chains_longer_than_the_rounds_are_not_found() {
+    let net = network(&[(&["A"], &["B"]), (&["B"], &["C"]), (&["C"], &["D"])]);
+    let [a, d] = ["A", "D"].map(|s| net.species_index(s).unwrap());
+    let found = |rounds| {
+        let query = FlowQuery {
+            rounds: Some(rounds),
+            ..FlowQuery::new(vec![a], d)
+        };
+        hyperflows(&net, &query, 5).unwrap().len()
+    };
+    assert_eq!([1, 2, 3, 9].map(found), [0, 0, 1, 1]);
+}
+
+/// Fewer rounds need more of a catalyst, as fewer of its turns fit in.
+#[test]
+fn catalysts_are_the_least_the_rounds_allow() {
+    let net = network(&[(&["A", "E"], &["X"]), (&["X"], &["T", "E"])]);
+    let [a, e, t] = ["A", "E", "T"].map(|s| net.species_index(s).unwrap());
+    let catalyst = |rounds| {
+        let query = FlowQuery {
+            outputs: vec![e],
+            amount: 4,
+            rounds: Some(rounds),
+            ..FlowQuery::new(vec![a, e], t)
+        };
+        let flows = hyperflows(&net, &query, 1).unwrap();
+        check_balance(&net, &flows[0]);
+        let input = flows[0].inputs.iter().find(|&&(s, _)| s == e);
+        input.unwrap().1
+    };
+    assert_eq!([2, 4, 8].map(catalyst), [4, 2, 1]);
 }

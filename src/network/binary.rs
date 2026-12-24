@@ -40,7 +40,9 @@
 //! instructions on aarch64) and falls back to a table-driven one with
 //! identical results.
 
-use super::{CanonicalVersions, NetworkError, NetworkFormat, NetworkReaction, ReactionNetwork};
+use super::{
+    CanonicalVersions, NetworkError, NetworkFormat, NetworkReaction, Provenance, ReactionNetwork,
+};
 use std::collections::HashMap;
 
 const MAGIC_LEN: usize = 8;
@@ -51,6 +53,9 @@ const UNNAMED_PROGRAMS: u32 = 1;
 const COUNTS: usize = 12;
 const HEADER: usize = MAGIC_LEN + 4 + 4 + 4 * COUNTS;
 const NO_RULE: u32 = u32::MAX;
+/// The most text the reactions of a loaded network may repeat as species
+/// names: 8 GiB, or some hundred million references to typical SMILES.
+const MAX_NAME_BYTES: u64 = 1 << 33;
 const TRUNCATED: u32 = 1;
 
 /// Whether `bytes` start like a binary network in `format`.
@@ -401,12 +406,37 @@ pub(super) fn decode(
     let product_ids = r.u32s(n_product_ids)?;
     let rule_of = r.u32s(n)?;
     let present = r.take(n.div_ceil(8))?;
+    let is_present = |i: usize| present[i / 8] >> (i % 8) & 1 == 1;
     let rates = r.f64s(n)?;
     let multiplicities = r.f64s(n)?;
     let provenance = r.take(provenance_bytes)?;
     if !r.bytes.is_empty() {
         return Err(NetworkError::Format(
             "binary network has trailing bytes".into(),
+        ));
+    }
+
+    // Reactions hold their species by name, so a few references to long names
+    // grow a small file into a large network.
+    let names: u64 = reactant_ids
+        .iter()
+        .chain(&product_ids)
+        .filter_map(|&i| species.get(i as usize).map(|s| s.len() as u64))
+        .fold(0, u64::saturating_add);
+    if names > MAX_NAME_BYTES {
+        return Err(NetworkError::Limit(format!(
+            "the reactions would hold {names} bytes of species names, over the limit of \
+             {MAX_NAME_BYTES}"
+        )));
+    }
+    if rates
+        .iter()
+        .zip(0..)
+        .any(|(k, i)| is_present(i) && !k.is_finite())
+        || multiplicities.iter().any(|m| !m.is_finite())
+    {
+        return Err(NetworkError::Format(
+            "a rate or multiplicity is not finite".into(),
         ));
     }
 
@@ -432,13 +462,13 @@ pub(super) fn decode(
                 reactants,
                 products,
                 rule,
-                rate: (present[i / 8] >> (i % 8) & 1 == 1).then_some(rates[i]),
+                rate: is_present(i).then_some(rates[i]),
                 multiplicity: multiplicities[i],
             })
         })
         .collect::<Result<Vec<_>, NetworkError>>()?;
     let provenance = if provenance.is_empty() {
-        serde_json::Value::Null
+        Provenance::default()
     } else {
         serde_json::from_slice(provenance)?
     };

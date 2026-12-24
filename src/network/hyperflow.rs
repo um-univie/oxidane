@@ -19,8 +19,11 @@
 //! pure Rust and exact but suited to networks of hundreds of reactions, not
 //! tens of thousands: cap the expansion (`max_carbons`) accordingly.
 
+use crate::network::NetworkError;
 use crate::network::expansion::Expansion;
-use good_lp::{Expression, Solution, SolverModel, constraint, variable, variables};
+use good_lp::{
+    Expression, ResolutionError, Solution, SolverModel, constraint, variable, variables,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One reaction of a flow network: species indices, with repeats for
@@ -97,7 +100,25 @@ impl FlowNetwork {
     }
 }
 
-/// What a flow must do.
+/// The largest [`FlowQuery::max_count`].
+///
+/// A 0/1 variable `y` marks each reaction in use, by `firings ≤ max_count · y`.
+/// The solver takes a value within 1e-6 of a whole number as that number, so
+/// a `y` read as 0 may allow up to `1e-6 · max_count` firings. Below one
+/// firing that rounds to none; this limit keeps it at a tenth.
+pub const MAX_COUNT: u32 = 100_000;
+
+/// What a flow must do. [`FlowQuery::new`] fills in the usual values:
+///
+/// ```
+/// use oxidane::network::hyperflow::FlowQuery;
+///
+/// let query = FlowQuery {
+///     rounds: Some(6),
+///     ..FlowQuery::new(vec![0, 1], 4)
+/// };
+/// assert_eq!(query.amount, 1);
+/// ```
 #[derive(Clone, Debug)]
 pub struct FlowQuery {
     /// Species it may consume.
@@ -110,7 +131,7 @@ pub struct FlowQuery {
     /// Whether the target must be autocatalytic: at least one in, all of
     /// it used by reactions, and `amount` more out than in.
     pub autocatalytic: bool,
-    /// The most times any one reaction fires.
+    /// The most times any one reaction fires, at most [`MAX_COUNT`].
     pub max_count: u32,
     /// The most reaction firings in all. Bounding it is what keeps proving
     /// that no further flow exists affordable.
@@ -122,6 +143,26 @@ pub struct FlowQuery {
     /// many rounds; see [`hyperflows`]. A balanced flow need not: it may
     /// need a molecule it makes only later.
     pub rounds: Option<usize>,
+}
+
+impl FlowQuery {
+    /// Asks for flows from `inputs` to one `target`: minimal ones, balanced
+    /// but not necessarily able to fire, each reaction at most ten times,
+    /// with no other outputs.
+    pub fn new(inputs: Vec<usize>, target: usize) -> Self {
+        const MAX_COUNT_BY_DEFAULT: u32 = 10;
+        Self {
+            inputs,
+            outputs: Vec::new(),
+            target,
+            amount: 1,
+            autocatalytic: false,
+            max_count: MAX_COUNT_BY_DEFAULT,
+            max_firings: None,
+            minimal: true,
+            rounds: None,
+        }
+    }
 }
 
 /// An integer hyperflow: how often each reaction fires, and how much of
@@ -193,12 +234,25 @@ fn drain(net: &FlowNetwork, mut usable: Vec<usize>, outputs: &[usize]) -> Vec<us
 /// is exact, since rounds can be fired one reaction at a time and any order
 /// of firings grouped into rounds. A flow whose causal chains are longer
 /// than `rounds` is not found. A catalyst, consumed and made again, is listed
-/// among the inputs and the outputs in the amount the flow needs to fire.
+/// among the inputs and the outputs, in the least amount with which the
+/// flow fires in that many rounds.
+///
+/// # Errors
+/// If the query names a species the network lacks, takes the target as an
+/// input of a flow that is not autocatalytic, or has a `max_count` above
+/// [`MAX_COUNT`]; and if the solver fails, which is not the same as finding
+/// that there is no flow.
 pub fn hyperflows(
     net: &FlowNetwork,
     query: &FlowQuery,
     limit: usize,
-) -> Result<Vec<Hyperflow>, String> {
+) -> Result<Vec<Hyperflow>, NetworkError> {
+    if query.max_count > MAX_COUNT {
+        return Err(NetworkError::Invalid(format!(
+            "max_count is {}, but the solver is exact only up to {MAX_COUNT}",
+            query.max_count
+        )));
+    }
     let n_species = net.species.len();
     for &s in query
         .inputs
@@ -207,7 +261,7 @@ pub fn hyperflows(
         .chain([&query.target])
     {
         if s >= n_species {
-            return Err(format!("no species {s}"));
+            return Err(NetworkError::SpeciesIndex(s));
         }
     }
     let mut inputs: Vec<usize> = query.inputs.clone();
@@ -215,7 +269,9 @@ pub fn hyperflows(
     if query.autocatalytic {
         inputs.push(query.target);
     } else if inputs.contains(&query.target) {
-        return Err("the target is an input; ask for an autocatalytic flow instead".into());
+        return Err(NetworkError::Invalid(
+            "the target is an input; ask for an autocatalytic flow instead".into(),
+        ));
     }
     outputs.push(query.target);
     inputs.sort_unstable();
@@ -247,16 +303,16 @@ pub fn hyperflows(
     while found.len() < limit {
         // The cheapest balanced flow, if it can fire, is the cheapest that
         // can; only otherwise is it worth scheduling.
-        let Some((mut flow, _)) = problem.solve(&supports, None) else {
+        let Some(mut flow) = problem.solve(&supports, None)? else {
             break;
         };
-        if let Some(rounds) = query.rounds
-            && !fires(net, &flow)
+        if let Some(rounds) = query.rounds.map(|rounds| rounds.max(1))
+            && !fires_greedily(net, &flow, rounds)
         {
-            match problem.solve(&supports, Some(rounds)) {
-                Some((scheduled, passing)) => flow = with_catalysts(net, scheduled, &passing),
-                None => break,
-            }
+            let Some(scheduled) = problem.solve(&supports, Some(rounds))? else {
+                break;
+            };
+            flow = problem.with_least_inputs(scheduled, rounds)?;
         }
         if flow.is_empty() {
             break;
@@ -267,52 +323,66 @@ pub fn hyperflows(
     Ok(found)
 }
 
-/// The states [`realize`] may visit while [`hyperflows`] checks a flow.
-const REALIZE_BUDGET: usize = 1_000_000;
-
-/// Whether `flow` is known to fire from its inputs.
-fn fires(net: &FlowNetwork, flow: &Hyperflow) -> bool {
-    matches!(realize(net, flow, &[], REALIZE_BUDGET), Ok(Some(_)))
+/// Whether `flow` fires from its inputs in at most `rounds` rounds when each
+/// round fires every reaction, in the order listed, as often as it can.
+/// `true` is a proof; `false` is not, as reactions may compete for a species.
+fn fires_greedily(net: &FlowNetwork, flow: &Hyperflow, rounds: usize) -> bool {
+    let needs: Vec<BTreeMap<usize, u64>> = flow
+        .reactions
+        .iter()
+        .map(|&(r, _)| tally(&net.reactions[r].reactants))
+        .collect();
+    let mut present: HashMap<usize, u64> = flow
+        .inputs
+        .iter()
+        .map(|&(s, n)| (s, u64::from(n)))
+        .collect();
+    let mut remaining: Vec<u64> = flow.reactions.iter().map(|&(_, n)| n.into()).collect();
+    for _ in 0..rounds {
+        let mut made: Vec<(usize, u64)> = Vec::new();
+        let mut fired = false;
+        for (i, &(r, _)) in flow.reactions.iter().enumerate() {
+            let times = needs[i]
+                .iter()
+                .map(|(s, n)| present.get(s).copied().unwrap_or(0) / n)
+                .fold(remaining[i], u64::min);
+            if times == 0 {
+                continue;
+            }
+            fired = true;
+            remaining[i] -= times;
+            for (s, n) in &needs[i] {
+                *present.get_mut(s).expect("enough of it is present") -= n * times;
+            }
+            made.extend(net.reactions[r].products.iter().map(|&s| (s, times)));
+        }
+        if !fired {
+            break;
+        }
+        for (s, n) in made {
+            *present.entry(s).or_insert(0) += n;
+        }
+    }
+    remaining.iter().all(|&n| n == 0)
 }
 
-/// `flow` with the catalysts it needs to fire: species that go in and come
-/// out again in equal amounts, taken from `passing`, which lists how much of
-/// each the schedule had. Each is lowered in turn to the least amount that
-/// still fires.
-fn with_catalysts(net: &FlowNetwork, flow: Hyperflow, passing: &[(usize, u32)]) -> Hyperflow {
-    if passing.is_empty() || fires(net, &flow) {
-        return flow;
+/// How often each species occurs.
+fn tally(species: &[usize]) -> BTreeMap<usize, u64> {
+    let mut counts = BTreeMap::new();
+    for &s in species {
+        *counts.entry(s).or_insert(0) += 1;
     }
-    let with = |amounts: &[(usize, u32)]| {
-        let add = |side: &[(usize, u32)]| {
-            let mut sum: BTreeMap<usize, u32> = side.iter().copied().collect();
-            for &(s, n) in amounts.iter().filter(|&&(_, n)| n > 0) {
-                *sum.entry(s).or_insert(0) += n;
-            }
-            sum.into_iter().collect()
-        };
-        Hyperflow {
-            reactions: flow.reactions.clone(),
-            inputs: add(&flow.inputs),
-            outputs: add(&flow.outputs),
-        }
-    };
-    let mut amounts = passing.to_vec();
-    for i in 0..amounts.len() {
-        // More of a species never stops a flow from firing, so the least
-        // amount can be bisected for.
-        let (mut low, mut high) = (0, amounts[i].1);
-        while low < high {
-            amounts[i].1 = low + (high - low) / 2;
-            if fires(net, &with(&amounts)) {
-                high = amounts[i].1;
-            } else {
-                low = amounts[i].1 + 1;
-            }
-        }
-        amounts[i].1 = high;
+    counts
+}
+
+/// What a solved model gives: `None` if it has no solution, an error if the
+/// solver could not tell.
+fn outcome<S>(solved: Result<S, ResolutionError>) -> Result<Option<S>, NetworkError> {
+    match solved {
+        Ok(solution) => Ok(Some(solution)),
+        Err(ResolutionError::Infeasible) => Ok(None),
+        Err(e) => Err(NetworkError::Solver(e.to_string())),
     }
-    with(&amounts)
 }
 
 /// What [`hyperflows`] solves for, fixed across its solutions.
@@ -327,13 +397,12 @@ struct Problem<'a> {
 
 impl Problem<'_> {
     /// The cheapest flow avoiding `supports`, scheduled in `rounds` rounds
-    /// if given, else only balanced; and how much of each species went in and
-    /// came out again, which the flow leaves out.
+    /// if given, else only balanced.
     fn solve(
         &self,
         supports: &[Vec<usize>],
         rounds: Option<usize>,
-    ) -> Option<(Hyperflow, Vec<(usize, u32)>)> {
+    ) -> Result<Option<Hyperflow>, NetworkError> {
         let Self {
             net,
             query,
@@ -345,7 +414,9 @@ impl Problem<'_> {
         let n_species = net.species.len();
         let scheduled = rounds.is_some();
         let rounds = rounds.unwrap_or(1).max(1);
-        let big = f64::from(query.max_count.max(1));
+        // No reaction fires more often than all of them together may.
+        let most_firings = query.max_firings.unwrap_or(u32::MAX);
+        let big = f64::from(query.max_count.min(most_firings).max(1));
         let mut vars = variables!();
         // fire[t][i]: firings of usable reaction i in round t.
         let fire: Vec<Vec<_>> = (0..rounds)
@@ -468,8 +539,8 @@ impl Problem<'_> {
             }
         }
 
-        let Ok(solution) = model.solve() else {
-            return None;
+        let Some(solution) = outcome(model.solve())? else {
+            return Ok(None);
         };
         let count = |v| solution.value(v).round() as u32;
         let reactions: Vec<(usize, u32)> = usable
@@ -489,9 +560,7 @@ impl Problem<'_> {
         };
         let (mut ins, mut outs) = (collect(&input), collect(&output));
         // What goes in and comes out again cancels; the autocatalytic target
-        // is meant to do both. A scheduled flow may need such a species as a
-        // catalyst, which only the caller can tell.
-        let mut passing = Vec::new();
+        // is meant to do both.
         for (s, i) in &mut ins {
             if query.autocatalytic && *s == query.target {
                 continue;
@@ -500,7 +569,6 @@ impl Problem<'_> {
                 let through = (*i).min(*o);
                 *i -= through;
                 *o -= through;
-                passing.push((*s, through));
             }
         }
         ins.retain(|&(_, n)| n > 0);
@@ -510,19 +578,162 @@ impl Problem<'_> {
             outputs: outs,
             reactions,
         };
-        Some((flow, passing))
+        self.check(&flow)?;
+        Ok(Some(flow))
+    }
+
+    /// Checks in integers that a flow read off the solver's floating-point
+    /// solution balances and keeps the limits.
+    fn check(&self, flow: &Hyperflow) -> Result<(), NetworkError> {
+        let change = self.net_change(&flow.reactions);
+        let mut left: BTreeMap<usize, i64> = change;
+        for &(s, n) in &flow.inputs {
+            *left.entry(s).or_insert(0) += i64::from(n);
+        }
+        for &(s, n) in &flow.outputs {
+            *left.entry(s).or_insert(0) -= i64::from(n);
+        }
+        let firings: u64 = flow.reactions.iter().map(|&(_, n)| u64::from(n)).sum();
+        let within = flow
+            .reactions
+            .iter()
+            .all(|&(_, n)| n <= self.query.max_count.max(1))
+            && self
+                .query
+                .max_firings
+                .is_none_or(|most| firings <= most.into());
+        if within && left.values().all(|&n| n == 0) {
+            Ok(())
+        } else {
+            Err(NetworkError::Solver(
+                "the solution does not balance in whole numbers".into(),
+            ))
+        }
+    }
+
+    /// The net change of each species when `reactions` fire.
+    fn net_change(&self, reactions: &[(usize, u32)]) -> BTreeMap<usize, i64> {
+        let mut change = BTreeMap::new();
+        for &(r, n) in reactions {
+            for (s, c) in self.net.stoichiometry(r) {
+                *change.entry(s).or_insert(0) += c * i64::from(n);
+            }
+        }
+        change
+    }
+
+    /// `flow`, which some schedule of `rounds` rounds can fire, with the
+    /// smallest total of inputs with which one can. Its reactions and their
+    /// counts stay, so this is a second, much smaller integer program over
+    /// how the firings are spread over the rounds.
+    fn with_least_inputs(&self, flow: Hyperflow, rounds: usize) -> Result<Hyperflow, NetworkError> {
+        let net = self.net;
+        // One firing a round is the longest schedule there is any use for.
+        let firings: u64 = flow.reactions.iter().map(|&(_, n)| u64::from(n)).sum();
+        let rounds = usize::try_from(firings).map_or(rounds, |firings| rounds.min(firings));
+        let mut vars = variables!();
+        let input: BTreeMap<usize, _> = self
+            .inputs
+            .iter()
+            .map(|&s| (s, vars.add(variable().integer().min(0))))
+            .collect();
+        let fire: Vec<Vec<_>> = (0..rounds)
+            .map(|_| {
+                flow.reactions
+                    .iter()
+                    .map(|&(_, n)| vars.add(variable().integer().min(0).max(n)))
+                    .collect()
+            })
+            .collect();
+        let total: Expression = input.values().copied().sum();
+        let mut model = vars.minimise(total).using(good_lp::microlp);
+        for (i, &(_, n)) in flow.reactions.iter().enumerate() {
+            let fired: Expression = fire.iter().map(|round| round[i]).sum();
+            model = model.with(constraint!(fired == f64::from(n)));
+        }
+        let mut present: BTreeMap<usize, Expression> = input
+            .iter()
+            .map(|(&s, &v)| (s, Expression::from(v)))
+            .collect();
+        for round in &fire {
+            let mut takes: BTreeMap<usize, Expression> = BTreeMap::new();
+            for (&(r, _), &times) in flow.reactions.iter().zip(round) {
+                for &s in &net.reactions[r].reactants {
+                    *takes.entry(s).or_default() += times;
+                }
+            }
+            for (s, take) in takes {
+                let there = present.entry(s).or_default().clone();
+                model = model.with(constraint!(take - there <= 0));
+            }
+            for (&(r, _), &times) in flow.reactions.iter().zip(round) {
+                for (s, c) in net.stoichiometry(r) {
+                    *present.entry(s).or_default() += c as f64 * times;
+                }
+            }
+        }
+        // What is left at the end must be an output.
+        let change = self.net_change(&flow.reactions);
+        for (s, &c) in &change {
+            if let Some(&v) = input.get(s) {
+                if self.outputs.contains(s) {
+                    model = model.with(constraint!(v >= -c as f64));
+                } else {
+                    model = model.with(constraint!(v == -c as f64));
+                }
+            }
+        }
+        if self.query.autocatalytic {
+            let target = self.query.target;
+            let consumed: u64 = flow
+                .reactions
+                .iter()
+                .map(|&(r, n)| {
+                    let reactants = &net.reactions[r].reactants;
+                    reactants.iter().filter(|&&s| s == target).count() as u64 * u64::from(n)
+                })
+                .sum();
+            let v = input[&target];
+            model = model.with(constraint!(v >= 1));
+            model = model.with(constraint!(v <= consumed as f64));
+        }
+        let solution = outcome(model.solve())?
+            .ok_or_else(|| NetworkError::Solver("a scheduled flow has no schedule".into()))?;
+        let inputs: Vec<(usize, u32)> = input
+            .iter()
+            .map(|(&s, &v)| (s, solution.value(v).round() as u32))
+            .filter(|&(_, n)| n > 0)
+            .collect();
+        let mut left = change;
+        for &(s, n) in &inputs {
+            *left.entry(s).or_insert(0) += i64::from(n);
+        }
+        let outputs = left
+            .into_iter()
+            .filter(|&(_, n)| n > 0)
+            .map(|(s, n)| (s, n as u32))
+            .collect();
+        let flow = Hyperflow {
+            reactions: flow.reactions,
+            inputs,
+            outputs,
+        };
+        self.check(&flow)?;
+        Ok(flow)
     }
 }
 
 /// An order in which `flow` can fire, starting from its inputs and the
 /// `borrow`ed molecules, as reaction indices; `None` if there is none.
-/// Gives up with an error after visiting `budget` states.
+///
+/// # Errors
+/// [`NetworkError::Limit`] after visiting `budget` states without an answer.
 pub fn realize(
     net: &FlowNetwork,
     flow: &Hyperflow,
     borrow: &[(usize, u32)],
     budget: usize,
-) -> Result<Option<Vec<usize>>, String> {
+) -> Result<Option<Vec<usize>>, NetworkError> {
     let mut tokens: HashMap<usize, i64> = HashMap::new();
     for &(s, n) in flow.inputs.iter().chain(borrow) {
         *tokens.entry(s).or_insert(0) += i64::from(n);
@@ -559,7 +770,9 @@ pub fn realize(
             if !known_dead {
                 visited += 1;
                 if visited > budget {
-                    return Err(format!("undecided after {budget} states"));
+                    return Err(NetworkError::Limit(format!(
+                        "undecided after {budget} states"
+                    )));
                 }
             }
         }

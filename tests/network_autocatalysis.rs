@@ -194,3 +194,30 @@ fn a_size_bound_gives_exactly_the_small_cores() {
         }
     }
 }
+
+/// Layers in which every species makes every species of the next, and the
+/// last the first again: WIDTH^LAYERS circuits from few reactions.
+#[test]
+fn the_fluffle_limit_covers_the_circuits() {
+    const LAYERS: usize = 5;
+    const WIDTH: usize = 4;
+    let reactions = (0..LAYERS).flat_map(|layer| {
+        (0..WIDTH * WIDTH).map(move |i| {
+            let name = |l: usize, w: usize| format!("{}-{w}", l % LAYERS);
+            (
+                vec![name(layer, i / WIDTH)],
+                vec![name(layer + 1, i % WIDTH)],
+                String::new(),
+            )
+        })
+    });
+    let net = FlowNetwork::new(Vec::new(), reactions);
+    let options = CoreOptions {
+        max_fluffles: Some(10),
+        ..Default::default()
+    };
+    assert!(matches!(
+        autocatalytic_cores(&net, &options),
+        Err(oxidane::network::NetworkError::Limit(_))
+    ));
+}

@@ -19,14 +19,19 @@ use rayon::prelude::*;
 use crate::molecule::canonical::CanonicalMolecule;
 use crate::molecule::rule::{ReactionPredicate, ReactionRule, split_components};
 
+/// Rule applications held in memory at once. Their products are merged into
+/// the network before the next lot is tried.
+const APPLICATIONS_AT_ONCE: usize = 1 << 14;
+
 /// When an expansion stops short of closing the network.
 #[derive(Debug, Clone)]
 pub struct ExpansionLimits {
     /// Products with more carbons are dropped, with the reaction that made
     /// them.
     pub max_carbons: Option<usize>,
-    /// No species is added beyond this many; the round in progress is
-    /// finished, and the expansion stops after it.
+    /// No species is added beyond this many: a reaction whose products would
+    /// go over the limit is left out, and none of them is added for it. The
+    /// round in progress is finished, and the expansion stops after it.
     pub max_species: usize,
     /// At most this many rounds.
     pub generations: Option<usize>,
@@ -50,6 +55,7 @@ impl Default for ExpansionLimits {
 /// sorted, the name of the rule that made it, and the number of rule
 /// applications that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExpandedReaction {
     pub reactants: Vec<String>,
     pub products: Vec<String>,
@@ -61,10 +67,13 @@ pub struct ExpandedReaction {
 /// species first, and reactions in the order first made. A reaction with a
 /// species dropped at `max_species` is left out.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Expansion {
     pub species: Vec<CanonicalMolecule>,
     pub reactions: Vec<ExpandedReaction>,
-    /// Whether `max_species` stopped the expansion.
+    /// Whether the expansion stopped before the network closed, because of
+    /// `max_species` or because the last of the `generations` still found
+    /// species, to which no rule has been applied.
     pub truncated: bool,
 }
 
@@ -192,98 +201,99 @@ pub fn expand<R: AsRef<ReactionRule>>(
                 }) && admitted(&[a, b])
             };
 
-            let mut candidates = Vec::new();
-            if rule.arity().allows_unimolecular() {
-                candidates.extend(new.clone().filter(|&a| admitted(&[a])).map(Candidate::One));
-            }
-            if rule.arity().allows_bimolecular() {
-                for a in old.clone() {
-                    for b in new.clone() {
-                        if viable(a, b) {
-                            candidates.push(Candidate::Two(a, b));
-                        }
-                    }
-                }
-                for a in new.clone() {
-                    for b in a..new.end {
-                        if viable(a, b) {
-                            candidates.push(Candidate::Two(a, b));
-                        }
-                    }
-                }
-            }
+            let (old, new) = (&old, &new);
+            let alone = new
+                .clone()
+                .filter(|_| rule.arity().allows_unimolecular())
+                .filter(|&a| admitted(&[a]))
+                .map(Candidate::One);
+            let with_older = old.clone().flat_map(|a| new.clone().map(move |b| (a, b)));
+            let among_new = new.clone().flat_map(|a| (a..new.end).map(move |b| (a, b)));
+            let paired = with_older
+                .chain(among_new)
+                .take_while(|_| rule.arity().allows_bimolecular())
+                .filter(|&(a, b)| viable(a, b))
+                .map(|(a, b)| Candidate::Two(a, b));
+            let mut candidates = alone.chain(paired);
+            // Species this rule adds; `species` itself stays as it is until
+            // the rule has been applied everywhere.
+            let mut added: Vec<CanonicalMolecule> = Vec::new();
 
-            let outcomes: Vec<(Candidate, Vec<Vec<CanonicalMolecule>>)> = candidates
-                .par_iter()
-                .map(|&candidate| {
-                    let products = match candidate {
-                        Candidate::One(a) => rule.execute_admitted(&[&species[a]]),
-                        Candidate::Two(a, b) => rule.execute_admitted(&[&species[a], &species[b]]),
+            loop {
+                let lot: Vec<Candidate> = candidates.by_ref().take(APPLICATIONS_AT_ONCE).collect();
+                if lot.is_empty() {
+                    break;
+                }
+                let outcomes: Vec<(Candidate, Vec<Vec<CanonicalMolecule>>)> = lot
+                    .par_iter()
+                    .map(|&candidate| {
+                        let products = match candidate {
+                            Candidate::One(a) => rule.execute_admitted(&[&species[a]]),
+                            Candidate::Two(a, b) => {
+                                rule.execute_admitted(&[&species[a], &species[b]])
+                            }
+                        };
+                        (candidate, products)
+                    })
+                    .collect();
+
+                for (candidate, outcome) in outcomes {
+                    let mut reactants: Vec<String> = match candidate {
+                        Candidate::One(a) => vec![species[a].smiles().to_string()],
+                        Candidate::Two(a, b) => {
+                            vec![
+                                species[a].smiles().to_string(),
+                                species[b].smiles().to_string(),
+                            ]
+                        }
                     };
-                    (candidate, products)
-                })
-                .collect();
-
-            for (candidate, outcome) in outcomes {
-                let mut reactants: Vec<String> = match candidate {
-                    Candidate::One(a) => vec![species[a].smiles().to_string()],
-                    Candidate::Two(a, b) => {
-                        vec![
-                            species[a].smiles().to_string(),
-                            species[b].smiles().to_string(),
-                        ]
-                    }
-                };
-                reactants.sort();
-                for mut products in outcome {
-                    products.sort_by(|a, b| a.smiles().cmp(b.smiles()));
-                    let product_smiles: Vec<String> =
-                        products.iter().map(|p| p.smiles().to_string()).collect();
-                    if product_smiles == reactants {
-                        continue;
-                    }
-                    let key = (reactants.clone(), product_smiles, rule.name().to_string());
-                    match index.get(&key) {
-                        Some(&at) => found[at].multiplicity += 1,
-                        None => {
-                            index.insert(key.clone(), found.len());
-                            found.push(ExpandedReaction {
-                                reactants: key.0,
-                                products: key.1,
-                                rule: key.2,
-                                multiplicity: 1,
-                            });
-                        }
-                    }
-                    for product in products {
-                        if known.contains(product.smiles()) {
+                    reactants.sort();
+                    for mut products in outcome {
+                        products.sort_by(|a, b| a.smiles().cmp(b.smiles()));
+                        let product_smiles: Vec<String> =
+                            products.iter().map(|p| p.smiles().to_string()).collect();
+                        if product_smiles == reactants {
                             continue;
                         }
-                        if species.len() >= limits.max_species {
+                        let unknown: HashSet<&str> = product_smiles
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|&s| !known.contains(s))
+                            .collect();
+                        if unknown.len() > limits.max_species.saturating_sub(known.len()) {
                             truncated = true;
                             continue;
                         }
-                        known.insert(product.smiles().to_string());
-                        species.push(product);
+                        let key = (reactants.clone(), product_smiles, rule.name().to_string());
+                        match index.get(&key) {
+                            Some(&at) => found[at].multiplicity += 1,
+                            None => {
+                                index.insert(key.clone(), found.len());
+                                found.push(ExpandedReaction {
+                                    reactants: key.0,
+                                    products: key.1,
+                                    rule: key.2,
+                                    multiplicity: 1,
+                                });
+                            }
+                        }
+                        for product in products {
+                            if known.insert(product.smiles().to_string()) {
+                                added.push(product);
+                            }
+                        }
                     }
                 }
             }
+            drop(candidates);
+            species.extend(added);
         }
     }
 
-    let reactions = found
-        .into_iter()
-        .filter(|r| {
-            r.reactants
-                .iter()
-                .chain(&r.products)
-                .all(|s| known.contains(s))
-        })
-        .collect();
     Expansion {
+        truncated: truncated || expanded < species.len(),
         species,
-        reactions,
-        truncated,
+        reactions: found,
     }
 }
 
@@ -324,6 +334,48 @@ mod tests {
         assert!(net.species.iter().all(|m| m.carbon_count() <= 3));
         assert!(net.reactions.iter().all(|r| r.multiplicity >= 1));
         assert!(net.species.len() > 2);
+    }
+
+    #[test]
+    fn an_open_network_says_so() {
+        use crate::molecule::rule::RuleArity;
+        let growth = ReactionRule::new_with_options(
+            "grow",
+            "[CH3:1]>>[C:1]C",
+            RuleArity::Unimolecular,
+            false,
+        )
+        .unwrap();
+        let limits = |generations| ExpansionLimits {
+            generations: Some(generations),
+            max_carbons: Some(4),
+            ..Default::default()
+        };
+        let open = expand(std::slice::from_ref(&growth), &[mol("CC")], limits(1));
+        assert!(open.truncated);
+        // Ethane, propane, butane, and a round that finds nothing.
+        let closed = expand(&[growth], &[mol("CC")], limits(3));
+        assert!(!closed.truncated);
+    }
+
+    #[test]
+    fn a_reaction_over_the_species_limit_adds_nothing() {
+        use crate::molecule::rule::RuleArity;
+        let cleavage = ReactionRule::new_with_options(
+            "cleave",
+            "[C:1][O:2][C:3]>>[C:1][O:2].[C:3]O",
+            RuleArity::Unimolecular,
+            false,
+        )
+        .unwrap();
+        let limits = ExpansionLimits {
+            max_species: 2,
+            ..Default::default()
+        };
+        let net = expand(&[cleavage], &[mol("CC(=O)OCC")], limits);
+        assert!(net.truncated);
+        assert_eq!(net.species.len(), 1);
+        assert!(net.reactions.is_empty());
     }
 
     #[test]

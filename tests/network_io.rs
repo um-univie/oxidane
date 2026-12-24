@@ -9,7 +9,7 @@ use oxidane::network::autocatalysis::{CoreOptions, autocatalytic_cores};
 use oxidane::network::binary::BINARY_FORMAT_VERSION;
 use oxidane::network::expansion::{ExpansionLimits, expand};
 use oxidane::network::{
-    Canonicalize, NETWORK_FORMAT_VERSION, NetworkError, NetworkFormat, NetworkReaction,
+    Canonicalize, NETWORK_FORMAT_VERSION, NetworkError, NetworkFormat, NetworkReaction, Provenance,
     ReactionNetwork,
 };
 
@@ -23,6 +23,7 @@ fn formose() -> ReactionNetwork {
     };
     let expansion = expand(&formose_rules(Some(MAX_CARBONS)), &start, limits);
     let provenance = serde_json::json!({"method": "expand", "max_carbons": MAX_CARBONS});
+    let provenance = Provenance::new(&provenance).unwrap();
     ReactionNetwork::from_expansion(&expansion, &start, provenance)
 }
 
@@ -96,7 +97,7 @@ fn rates_and_odd_numbers_round_trip_exactly() {
             multiplicity: 3.0,
         }],
         truncated: true,
-        provenance: serde_json::Value::Null,
+        provenance: Provenance::default(),
     };
     let back =
         ReactionNetwork::from_json(&net.to_json(false).unwrap(), Canonicalize::Never).unwrap();
@@ -298,6 +299,92 @@ fn sbml_model_ids_are_checked() {
     );
     assert!(net.to_sbml_with_model_id("1bad").is_err());
     assert!(net.to_sbml_with_model_id("a\"b").is_err());
+    // Ids of the compartment, a species and a reaction of this model.
+    for taken in ["c", "M_s0_c", "R_r0"] {
+        assert!(net.to_sbml_with_model_id(taken).is_err(), "{taken}");
+    }
+    assert!(net.to_sbml_with_model_id("M_s999999_c").is_ok());
+}
+
+#[test]
+fn sbml_has_no_empty_lists_and_no_characters_xml_cannot_hold() {
+    let empty = ReactionNetwork::default().to_sbml().unwrap();
+    assert!(!empty.contains("listOfSpecies") && !empty.contains("listOfReactions"));
+    let mut net = ReactionNetwork {
+        species: vec!["CO".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["CO".into()],
+            rule: Some("bell\u{7} and \u{1}".into()),
+            rate: Some(f64::MAX),
+            multiplicity: 1.0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let sbml = net.to_sbml().unwrap();
+    assert!(!sbml.chars().any(|c| c.is_control() && c != '\n'));
+    net.reactions[0].multiplicity = 2.0;
+    assert!(net.to_sbml().is_err(), "the rate constant overflows");
+}
+
+/// Replaces the bytes at `at` and fixes the checksum.
+fn patched(bytes: &[u8], at: usize, new: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    bytes[at..at + new.len()].copy_from_slice(new);
+    let body = bytes.len() - 4;
+    let crc = crc32(&bytes[..body]);
+    bytes[body..].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn binary_files_hold_only_what_can_be_saved_again() {
+    const RATE: f64 = 0.123;
+    let net = ReactionNetwork {
+        species: vec!["CO".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["CO".into()],
+            rate: Some(RATE),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = net.to_bytes().unwrap();
+    let at = bytes
+        .windows(8)
+        .position(|w| w == RATE.to_le_bytes())
+        .unwrap();
+    let broken = patched(&bytes, at, &f64::NAN.to_le_bytes());
+    match ReactionNetwork::from_bytes(&broken, Canonicalize::Never) {
+        Err(NetworkError::Format(m)) => assert!(m.contains("not finite"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A species list with one very long name, referred to over and over: a
+/// megabyte that would become gigabytes in memory.
+#[test]
+fn small_files_do_not_grow_without_limit() {
+    const NAME: usize = 1 << 20;
+    const REFERENCES: usize = (1 << 13) + 1;
+    let net = ReactionNetwork {
+        species: vec!["C".repeat(NAME), "O".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["O".into(); REFERENCES],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = net.to_bytes().unwrap();
+    let ones: Vec<u8> = std::iter::repeat_n(1u32.to_le_bytes(), REFERENCES)
+        .flatten()
+        .collect();
+    let at = bytes.windows(ones.len()).position(|w| w == ones).unwrap();
+    let hostile = patched(&bytes, at, &vec![0; ones.len()]);
+    match ReactionNetwork::from_bytes(&hostile, Canonicalize::Never) {
+        Err(NetworkError::Limit(_)) => {}
+        other => panic!("{:?}", other.map(|_| "loaded")),
+    }
 }
 
 /// A binary file names the programs whose versions it holds, so a format that

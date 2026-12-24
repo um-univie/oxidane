@@ -13,12 +13,15 @@
 
 use crate::molecule::canonical::CanonicalMolecule;
 use crate::molecule::draw::DrawOptions;
+use crate::network::NetworkError;
+use crate::xml::escape;
 use serde::Deserialize;
 use std::fmt::Write;
 
 /// Light or dark surface.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Theme {
     #[default]
     Light,
@@ -58,7 +61,8 @@ pub struct SpeciesNode {
     /// Side species (formaldehyde, water, ...): no card and no edges; each
     /// reaction names them at its dot instead.
     pub side: bool,
-    /// Optional amount, drawn as a bar under the card.
+    /// Optional amount, finite and not negative, drawn as a bar under the
+    /// card.
     pub abundance: Option<f64>,
 }
 
@@ -71,7 +75,8 @@ pub struct ReactionNode {
     pub label: Option<String>,
     /// Colour group (rule or reaction class), in legend order.
     pub group: Option<usize>,
-    /// Optional edge weight (flux); widths scale with it.
+    /// Optional edge weight (flux), finite and not negative; widths scale
+    /// with it.
     pub weight: Option<f64>,
 }
 
@@ -118,13 +123,6 @@ fn palette(theme: Theme) -> Palette {
             series: SERIES_DARK,
         },
     }
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Generation of every species: start species are 0, and a product is one
@@ -196,13 +194,27 @@ struct Node {
 }
 
 /// Renders the network to a standalone SVG string.
-pub fn render_network(spec: &NetworkSpec) -> Result<String, String> {
+///
+/// # Errors
+/// If a reaction names a species index out of range, an amount or weight is
+/// negative or not finite, or `structures` is set and a SMILES does not parse.
+pub fn render_network(spec: &NetworkSpec) -> Result<String, NetworkError> {
     let ns = spec.species.len();
+    let amounts = spec.species.iter().filter_map(|s| s.abundance);
+    let weights = spec.reactions.iter().filter_map(|r| r.weight);
+    if let Some(bad) = amounts
+        .chain(weights)
+        .find(|v| !v.is_finite() || v.is_sign_negative() && *v != 0.0)
+    {
+        return Err(NetworkError::Invalid(format!(
+            "an amount or weight is {bad}, not a finite number from 0 up"
+        )));
+    }
     for (k, r) in spec.reactions.iter().enumerate() {
         if r.reactants.iter().chain(&r.products).any(|&i| i >= ns) {
-            return Err(format!(
+            return Err(NetworkError::Invalid(format!(
                 "reaction {k} refers to a species index out of range"
-            ));
+            )));
         }
     }
     let pal = palette(spec.theme);
@@ -419,6 +431,11 @@ pub fn render_network(spec: &NetworkSpec) -> Result<String, String> {
                 }
         })
         .fold(f64::NEG_INFINITY, f64::max);
+    let (top, bottom) = if visible.is_empty() {
+        (0.0, 0.0)
+    } else {
+        (top, bottom)
+    };
 
     // Header and legend.
     let groups: Vec<(usize, &String)> = spec.groups.iter().enumerate().collect();
@@ -720,7 +737,7 @@ pub fn render_network(spec: &NetworkSpec) -> Result<String, String> {
         .unwrap();
         if spec.structures {
             let mol = CanonicalMolecule::from_smiles(&s.smiles)
-                .map_err(|e| format!("invalid SMILES {}: {e:?}", s.smiles))?;
+                .map_err(|e| NetworkError::Smiles(format!("{}: {e}", s.smiles)))?;
             let inner = mol.to_svg_with_options(&draw);
             // Nest the depiction, scaled into the upper part of the card.
             let inner = inner.replacen(
@@ -807,8 +824,12 @@ fn strip_size(svg: &str) -> String {
 }
 
 impl NetworkSpec {
-    pub fn from_json(spec: &str) -> Result<Self, String> {
-        serde_json::from_str(spec).map_err(|e| format!("invalid network spec: {e}"))
+    /// Reads a spec from JSON; every field may be left out.
+    ///
+    /// # Errors
+    /// If the text is not JSON or a field has the wrong type.
+    pub fn from_json(spec: &str) -> Result<Self, NetworkError> {
+        Ok(serde_json::from_str(spec)?)
     }
 }
 
@@ -884,6 +905,29 @@ mod tests {
         let svg = render_network(&s).unwrap();
         assert!(svg.contains("+ HCHO"));
         assert_eq!(species_ranks(&s), vec![0, 0, 1, 2]);
+    }
+
+    #[test]
+    fn nothing_to_draw_is_an_empty_page() {
+        let mut hidden = spec(false);
+        hidden.reactions.clear();
+        hidden.species.iter_mut().for_each(|s| s.side = true);
+        for spec in [NetworkSpec::default(), hidden] {
+            let svg = render_network(&spec).unwrap();
+            assert!(!svg.contains("inf") && !svg.contains("NaN"), "{svg}");
+        }
+    }
+
+    #[test]
+    fn negative_and_unbounded_numbers_are_errors() {
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut s = spec(false);
+            s.reactions[0].weight = Some(bad);
+            assert!(render_network(&s).is_err());
+            let mut s = spec(false);
+            s.species[0].abundance = Some(bad);
+            assert!(render_network(&s).is_err());
+        }
     }
 
     #[test]

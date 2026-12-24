@@ -29,6 +29,7 @@ pub mod hyperflow;
 pub mod plot;
 
 use crate::molecule::canonical::CanonicalMolecule;
+use crate::xml::escape;
 use expansion::Expansion;
 use hyperflow::FlowNetwork;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -43,6 +44,7 @@ use std::path::Path;
 /// query, so a network saved by another version may no longer match. Saved
 /// files record the versions ([`NetworkFormat::versions`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Canonicalize {
     /// Keep the SMILES as saved.
     Never,
@@ -179,6 +181,60 @@ fn one() -> f64 {
     1.0
 }
 
+/// No reactants, products, rule or rate, and multiplicity 1.
+impl Default for NetworkReaction {
+    fn default() -> Self {
+        Self {
+            reactants: Vec::new(),
+            products: Vec::new(),
+            rule: None,
+            rate: None,
+            multiplicity: one(),
+        }
+    }
+}
+
+/// How a network was made, as a JSON value of any shape. It is kept for the
+/// record and never interpreted.
+///
+/// ```
+/// use oxidane::network::Provenance;
+///
+/// let provenance = Provenance::from_json(r#"{"method": "expand", "max_carbons": 5}"#).unwrap();
+/// assert_eq!(provenance.to_json(), r#"{"max_carbons":5,"method":"expand"}"#);
+/// assert_eq!(Provenance::default().to_json(), "null");
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Provenance(serde_json::Value);
+
+impl Provenance {
+    /// The record `value` serializes to.
+    ///
+    /// # Errors
+    /// If `value` cannot be written as JSON.
+    pub fn new(value: &impl Serialize) -> Result<Self, NetworkError> {
+        Ok(Self(serde_json::to_value(value)?))
+    }
+
+    /// The record written in `text`.
+    ///
+    /// # Errors
+    /// If `text` is not JSON.
+    pub fn from_json(text: &str) -> Result<Self, NetworkError> {
+        Ok(Self(serde_json::from_str(text)?))
+    }
+
+    /// The record as compact JSON; `null` if there is none.
+    pub fn to_json(&self) -> String {
+        self.0.to_string()
+    }
+
+    fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+}
+
 /// A reaction network: species, the start species it was grown from, and
 /// reactions.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -188,10 +244,11 @@ pub struct ReactionNetwork {
     /// The species an expansion started from.
     pub start: Vec<String>,
     pub reactions: Vec<NetworkReaction>,
-    /// Whether an expansion stopped at its species limit before closing.
+    /// Whether an expansion stopped before the network closed; see
+    /// [`Expansion::truncated`].
     pub truncated: bool,
     /// How the network was made, for the record.
-    pub provenance: serde_json::Value,
+    pub provenance: Provenance,
 }
 
 /// The file layout, with the format tag first.
@@ -206,17 +263,19 @@ struct File {
     truncated: bool,
     reactions: Vec<NetworkReaction>,
     #[serde(default)]
-    provenance: serde_json::Value,
+    provenance: Provenance,
     /// The versions that canonicalised the SMILES; absent in older files.
     #[serde(default)]
     canonicalized_by: Option<CanonicalVersions>,
 }
 
-/// Why a network could not be read or written.
+/// Why a network could not be read, written, drawn or analysed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum NetworkError {
     Io(std::io::Error),
-    Json(serde_json::Error),
+    /// Text that is not the JSON expected.
+    Json(String),
     /// Not a saved network, or a version newer than this one reads.
     Format(String),
     /// A SMILES that does not parse.
@@ -226,24 +285,43 @@ pub enum NetworkError {
         reaction: usize,
         smiles: String,
     },
+    /// A species index the network does not have.
+    SpeciesIndex(usize),
+    /// A query, option or drawing that makes no sense as given.
+    Invalid(String),
+    /// A search given up at a limit, without an answer.
+    Limit(String),
+    /// The integer-programming solver failed, which says nothing about
+    /// whether a solution exists.
+    Solver(String),
 }
 
 impl std::fmt::Display for NetworkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NetworkError::Io(e) => write!(f, "{e}"),
-            NetworkError::Json(e) => write!(f, "invalid network JSON: {e}"),
+            NetworkError::Json(m) => write!(f, "invalid network JSON: {m}"),
             NetworkError::Format(m) => f.write_str(m),
             NetworkError::Smiles(m) => f.write_str(m),
             NetworkError::UnknownSpecies { reaction, smiles } => write!(
                 f,
                 "reaction {reaction} names {smiles}, which is not among the species"
             ),
+            NetworkError::SpeciesIndex(s) => write!(f, "the network has no species {s}"),
+            NetworkError::Invalid(m) | NetworkError::Limit(m) => f.write_str(m),
+            NetworkError::Solver(m) => write!(f, "the solver failed: {m}"),
         }
     }
 }
 
-impl std::error::Error for NetworkError {}
+impl std::error::Error for NetworkError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            NetworkError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for NetworkError {
     fn from(e: std::io::Error) -> Self {
@@ -253,7 +331,7 @@ impl From<std::io::Error> for NetworkError {
 
 impl From<serde_json::Error> for NetworkError {
     fn from(e: serde_json::Error) -> Self {
-        NetworkError::Json(e)
+        NetworkError::Json(e.to_string())
     }
 }
 
@@ -263,7 +341,7 @@ impl ReactionNetwork {
     pub fn from_expansion(
         expansion: &Expansion,
         start: &[CanonicalMolecule],
-        provenance: serde_json::Value,
+        provenance: Provenance,
     ) -> Self {
         ReactionNetwork {
             species: expansion
@@ -634,8 +712,12 @@ impl ReactionNetwork {
     /// `model_id`, an SBML `SId` (a letter or underscore, then letters,
     /// digits and underscores).
     ///
+    /// Control characters in names, which XML cannot hold, are replaced.
+    ///
     /// # Errors
-    /// As for [`ReactionNetwork::to_json`], or if `model_id` is not an `SId`.
+    /// As for [`ReactionNetwork::to_json`], or if `model_id` is not an `SId`
+    /// or is one the model uses itself, or if a rate times its multiplicity
+    /// is not finite.
     pub fn to_sbml_with_model_id(&self, model_id: &str) -> Result<String, NetworkError> {
         let valid = model_id
             .chars()
@@ -649,6 +731,22 @@ impl ReactionNetwork {
                 "{model_id:?} is not an SBML SId"
             )));
         }
+        // One id space covers the model, its compartment, species and reactions.
+        let numbered = |prefix: &str, suffix: &str, count: usize| {
+            model_id
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .and_then(|n| n.parse::<usize>().ok().filter(|m| m.to_string() == n))
+                .is_some_and(|n| n < count)
+        };
+        if model_id == "c"
+            || numbered("M_s", "_c", self.species.len())
+            || numbered("R_r", "", self.reactions.len())
+        {
+            return Err(NetworkError::Format(format!(
+                "{model_id:?} is already the id of a part of the model"
+            )));
+        }
         let id = self.index()?;
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -660,7 +758,11 @@ impl ReactionNetwork {
         out.push_str(
             "      <compartment id=\"c\" spatialDimensions=\"3\" size=\"1\" constant=\"true\"/>\n",
         );
-        out.push_str("    </listOfCompartments>\n    <listOfSpecies>\n");
+        out.push_str("    </listOfCompartments>\n");
+        // SBML has no empty lists.
+        if !self.species.is_empty() {
+            out.push_str("    <listOfSpecies>\n");
+        }
         for (i, s) in self.species.iter().enumerate() {
             let _ = writeln!(
                 out,
@@ -669,7 +771,12 @@ impl ReactionNetwork {
                 escape(s)
             );
         }
-        out.push_str("    </listOfSpecies>\n    <listOfReactions>\n");
+        if !self.species.is_empty() {
+            out.push_str("    </listOfSpecies>\n");
+        }
+        if !self.reactions.is_empty() {
+            out.push_str("    <listOfReactions>\n");
+        }
         for (j, r) in self.reactions.iter().enumerate() {
             let name = r
                 .rule
@@ -701,6 +808,12 @@ impl ReactionNetwork {
                 let _ = writeln!(out, "        </{tag}>");
             }
             if let Some(rate) = r.rate {
+                let k = rate * r.multiplicity;
+                if !k.is_finite() {
+                    return Err(NetworkError::Format(format!(
+                        "the rate of reaction {j} times its multiplicity is not finite"
+                    )));
+                }
                 out.push_str("        <kineticLaw>\n");
                 out.push_str("          <math xmlns=\"http://www.w3.org/1998/Math/MathML\">\n");
                 out.push_str("            <apply><times/><ci>k</ci>");
@@ -711,29 +824,16 @@ impl ReactionNetwork {
                 let _ = writeln!(
                     out,
                     "          <listOfLocalParameters>\n            <localParameter id=\"k\" value=\"{:e}\"/>\n          </listOfLocalParameters>",
-                    rate * r.multiplicity
+                    k
                 );
                 out.push_str("        </kineticLaw>\n");
             }
             out.push_str("      </reaction>\n");
         }
-        out.push_str("    </listOfReactions>\n  </model>\n</sbml>\n");
+        if !self.reactions.is_empty() {
+            out.push_str("    </listOfReactions>\n");
+        }
+        out.push_str("  </model>\n</sbml>\n");
         Ok(out)
     }
-}
-
-/// Escapes text for an XML attribute.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c => out.push(c),
-        }
-    }
-    out
 }

@@ -29,7 +29,7 @@ use std::ops::{Bound, Not, RangeBounds};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::io::{CxSMARTSError, CxSMARTSPattern, parse_cxsmarts};
+use crate::io::{AtomExpression, CxSMARTSError, CxSMARTSPattern, parse_cxsmarts};
 use crate::molecule::canonical::CanonicalMolecule;
 use crate::molecule::molecular_graph::MolecularGraph;
 
@@ -39,6 +39,7 @@ const HYDROGEN: u8 = 1;
 
 /// Why a predicate could not be built.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PredicateError {
     /// The SMARTS did not parse.
     Smarts(CxSMARTSError),
@@ -99,12 +100,10 @@ impl Substructure {
         &self.smarts
     }
 
-    /// Whether the SMARTS names a mass number, as in `[13C]`.
+    /// Whether the SMARTS tests a mass number, as `[13C]` and `[!13C]` do,
+    /// also inside `$()`.
     fn names_isotope(&self) -> bool {
-        self.smarts
-            .as_bytes()
-            .windows(2)
-            .any(|w| w[0] == b'[' && w[1].is_ascii_digit())
+        self.pattern.atoms.iter().any(tests_isotope)
     }
 
     /// Whether the molecule contains the pattern.
@@ -130,6 +129,17 @@ impl Substructure {
 impl fmt::Debug for Substructure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Substructure({:?})", self.smarts)
+    }
+}
+
+fn tests_isotope(atom: &AtomExpression) -> bool {
+    match atom {
+        AtomExpression::Isotope(_) => true,
+        AtomExpression::Recursive(smarts) => {
+            parse_cxsmarts(smarts).is_ok_and(|p| p.atoms.iter().any(tests_isotope))
+        }
+        AtomExpression::Logical { operands, .. } => operands.iter().any(tests_isotope),
+        _ => false,
     }
 }
 
@@ -819,6 +829,17 @@ mod tests {
 
     fn mol(smiles: &str) -> CanonicalMolecule {
         CanonicalMolecule::from_smiles(smiles).unwrap()
+    }
+
+    #[test]
+    fn isotope_tests_are_recognised_however_they_are_written() {
+        let sees = |smarts| MoleculeTest::contains(smarts).unwrap().may_see_isotopes();
+        for smarts in ["[13C]", "[!13C]", "[#6&13C]", "[$(C[13C])]", "C[O,18O]"] {
+            assert!(sees(smarts), "{smarts}");
+        }
+        for smarts in ["[C]", "[CH3:13]", "C1CC1", "[#6;!$(C=O)]"] {
+            assert!(!sees(smarts), "{smarts}");
+        }
     }
 
     #[test]

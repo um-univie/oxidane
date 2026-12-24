@@ -10,6 +10,7 @@
 //! use a best-effort projection.
 use crate::molecule::{base::Molecule, bond::BondOrder};
 use crate::portable_math::PortableMath;
+pub(super) use crate::xml::escape;
 use std::fmt::Write;
 mod cleanup;
 mod layout;
@@ -920,19 +921,6 @@ pub(super) fn label_markup(text: &str) -> String {
         .replace("&lt;/sup&gt;", "</tspan>")
 }
 
-pub(super) fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn note_layer<M: Molecule>(
     svg: &mut String,

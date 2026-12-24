@@ -722,7 +722,7 @@ fn networks() {
     use oxidane::network::expansion::{ExpansionLimits, expand};
     use oxidane::network::hyperflow::{FlowQuery, hyperflows};
     use oxidane::network::plot::{NetworkSpec, ReactionNode, SpeciesNode, render_network};
-    use oxidane::network::{Canonicalize, ReactionNetwork};
+    use oxidane::network::{Canonicalize, Provenance, ReactionNetwork};
 
     // Formose chemistry: aldol addition, retro-aldol cleavage and keto-enol
     // isomerization, products capped at five carbons.
@@ -750,7 +750,7 @@ fn networks() {
     let start = ["C=O", "OCC=O"].map(|s| CanonicalMolecule::from_smiles(s).unwrap());
     let limits = ExpansionLimits { max_carbons: Some(MAX_CARBONS), ..Default::default() };
     let expansion = expand(&rules, &start, limits);
-    let net = ReactionNetwork::from_expansion(&expansion, &start, serde_json::Value::Null);
+    let net = ReactionNetwork::from_expansion(&expansion, &start, Provenance::default());
     assert!(net.species.len() > 10 && !net.truncated);
 
     // Save and load again; `load` tells binary from JSON by the first bytes.

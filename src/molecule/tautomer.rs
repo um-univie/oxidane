@@ -2227,7 +2227,39 @@ pub fn tautomer_key<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &Tautom
 /// centre in a ring, as in `[O-][s+]1cccc1`, has whole bonds only in a Kekulé
 /// structure. A molecule whose aromatic bonds have no Kekulé structure is
 /// returned as it is.
-pub(crate) fn semipolar_normal_form<M: Molecule + Clone>(molecule: &M) -> M {
+///
+/// The result is its own normal form. One application of the rule usually is,
+/// but where charges settle on several hypervalent atoms side by side it can
+/// make room for another. The rule is applied until the charges stay, or until
+/// they come back to an earlier state; then the member of that cycle with the
+/// smallest canonical SMILES is taken, which every member leads to. A molecule
+/// has finitely many charge states, so this ends.
+pub(crate) fn semipolar_normal_form<M: Molecule + Clone + ToSMILES>(molecule: &M) -> M {
+    let mut seen = vec![molecule.charges().to_vec()];
+    let mut current = semipolar_step(molecule);
+    loop {
+        let charges = current.charges();
+        if seen.last().is_some_and(|last| last == charges) {
+            return current;
+        }
+        if let Some(start) = seen.iter().position(|earlier| earlier == charges) {
+            let mut canonizer = Canonizer::new();
+            let mut named = |member: M| (canonizer.canonize(&member).to_smiles(), member);
+            let mut cycle = vec![named(current)];
+            for _ in start + 1..seen.len() {
+                let next = semipolar_step(&cycle[cycle.len() - 1].1);
+                cycle.push(named(next));
+            }
+            let first = (0..cycle.len()).min_by(|&a, &b| cycle[a].0.cmp(&cycle[b].0));
+            return cycle.swap_remove(first.unwrap_or(0)).1;
+        }
+        seen.push(charges.to_vec());
+        current = semipolar_step(&current);
+    }
+}
+
+/// One application of the rule of [`semipolar_normal_form`].
+fn semipolar_step<M: Molecule + Clone>(molecule: &M) -> M {
     use crate::molecule::aromaticity::default_aromaticity_model;
     use crate::molecule::base::CoreInternals;
     let mut normal = molecule.clone();
@@ -2607,11 +2639,17 @@ pub fn tautomer_key_from_smiles(
 /// The result is returned in canonical atom order, so `to_smiles()` on it is
 /// the canonical SMILES of the canonical tautomer.
 ///
+/// # Limitations
+///
+/// Which end of a semipolar bond carries the charge is decided by local rules,
+/// not by an exact search. For about one in 50,000 randomly generated cages of
+/// charged, hypervalent P, S, Se, Si and Sn atoms the result has another key
+/// than its input or depends on the atom order.
+///
 /// # Returns
 ///
 /// `None` when a group has no valid assignment at all -- a skeleton whose
-/// demands cannot be met, which a molecule that failed to Kekulise can produce,
-/// or when the bounded ambiguity walk does not reach a repeated state.
+/// demands cannot be met, which a molecule that failed to Kekulise can produce.
 /// Callers wanting a total function should fall back on
 /// [`canonize_mol`](crate::graph_algorithms::mol_canonization::canonize_mol).
 ///

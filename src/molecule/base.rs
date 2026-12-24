@@ -1253,6 +1253,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
             }
             self.set_atom_charge(centre, 1);
             self.set_atom_charge(partner, -1);
+            mark_nitroxide_radical(self, centre);
         }
     }
 
@@ -1322,6 +1323,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     set_order(self, centre, partner, lower);
                     self.set_atom_charge(centre, 1);
                     self.set_atom_charge(partner, -1);
+                    mark_nitroxide_radical(self, centre);
                 }
                 continue;
             }
@@ -1548,6 +1550,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
     /// assert_eq!(separated.to_canonical_smiles(), folded.to_canonical_smiles());
     /// ```
     fn fold_charge_separated_bonds(&mut self) {
+        /// Electrons in the filled valence shell of a main-group atom.
+        const OCTET: i8 = 8;
         // Pauling electronegativity order of the anionic ends: fold the least
         // electronegative first, so the charge left behind sits where it is
         // best held.
@@ -1577,8 +1581,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // A centre that may exceed the octet is at a valence it can have when
         // the electrons left after its bonds and charge fill whole lone pairs:
         // chlorine bonded seven times, sulfur four or six, phosphorus three or
-        // five, and P+ four. The valence table is no help here, because it
-        // holds only the lowest valence of a halogen.
+        // five, and P+ four. It also needs a full octet, which `[S+2]` with two
+        // bonds lacks: that atom reads back with two unpaired electrons. The
+        // valence table is no help here, because it holds only the lowest
+        // valence of a halogen.
         let closed_shell = |atomic_number: u8, charge: i8, bonded: i8| {
             let electrons: i8 = match atomic_number {
                 15 | 33 | 51 => 5,
@@ -1586,7 +1592,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 _ => 7,
             };
             let lone = electrons - charge - bonded;
-            lone >= 0 && lone % 2 == 0
+            lone >= 0 && lone % 2 == 0 && 2 * bonded + lone >= OCTET
         };
         let at_a_valence = |molecule: &Self, atom: usize, charge: i8, bonded: i8| {
             saturating_valency(molecule.get_atomic_number(atom), charge, bonded) == Some(bonded)
@@ -1674,6 +1680,8 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     .iter()
                     .all(|&end| molecule.atom_bonds()[end].len() == 1)
         };
+        let interchangeable_or_single =
+            |molecule: &Self, ends: &[usize]| ends.len() == 1 || interchangeable(molecule, ends);
         // An anionic S or Se inside a chain is a hypervalent centre itself, and in
         // a polysulfide `S[S-](=S)=S(=S)=S` the tautomer model moves its charge
         // along the chain. Only a terminal one is the end of a semipolar bond.
@@ -1767,7 +1775,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
         // First the bonds that must be charge separated are unfolded, until
         // none is left. Each step lowers the order of a bond and none raises
         // one, so this ends. An unfolding leaves one more positive centre and
-        // one more anion, which can only make further folds ambiguous.
+        // one more anion, which can only make further folds ambiguous. A swap
+        // keeps the charges and the bond orders of a centre, and is allowed
+        // once per centre, so it does not keep the loop going either.
+        let mut swapped = vec![false; self.len()];
         loop {
             let mut changed = false;
             // Atoms whose bonds alternate between Kekulé structures are left as
@@ -1825,6 +1836,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // centre of one fold and the end of another.
             let competitors = competing(self, &frozen);
             let mut unfolded: Vec<(usize, usize)> = Vec::new();
+            let mut swaps: Vec<(usize, usize, usize)> = Vec::new();
             for centre in 0..self.len() {
                 if !hypervalent(self.get_atomic_number(centre))
                     || !plain(self, centre)
@@ -1865,6 +1877,26 @@ pub(crate) trait CoreInternals: MoleculeCore {
                             && eligible_end(self, end, 0, self.actual_valency(end))
                     })
                     .collect();
+                // Where the other anion has the rank of the double bond's end,
+                // the two trade places in one step: `C[N-][S+]=N[P+]` is
+                // `CN=[S+][N-][P+]`, whose charge no other centre can take.
+                let free: Vec<usize> = anions
+                    .iter()
+                    .copied()
+                    .filter(|&end| !contested(self, end, centre, &competitors))
+                    .collect();
+                if let (false, false, &[end], Some(&anion)) =
+                    (holds_a_fold, swapped[centre], &folded[..], free.first())
+                    && contested(self, end, centre, &competitors)
+                    && free.iter().all(|&other| {
+                        fold_rank(self.get_atomic_number(other))
+                            == fold_rank(self.get_atomic_number(end))
+                    })
+                    && interchangeable_or_single(self, &free)
+                {
+                    swaps.push((centre, end, anion));
+                    continue;
+                }
                 unfolded.extend(
                     folded
                         .iter()
@@ -1891,7 +1923,7 @@ pub(crate) trait CoreInternals: MoleculeCore {
             // side: the more electronegative atom takes the negative charge,
             // and between equals the bond stays as written. So does a bond
             // whose end two centres would charge.
-            let undo: Vec<(usize, usize)> = unfolded
+            let mut undo: Vec<(usize, usize)> = unfolded
                 .iter()
                 .copied()
                 .filter(|&(centre, end)| {
@@ -1904,12 +1936,48 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     !from_both_sides && !charged_twice
                 })
                 .collect();
+            // All bonds of a centre are undone together or none is: a centre
+            // the whole step would leave without a closed shell keeps its
+            // bonds. Keeping them changes what is left at its ends, so the test
+            // is repeated until every remaining centre passes. A centre at its
+            // lowest valence is exempt: it makes way for an anion that is
+            // folded onto it below and closes its shell again.
+            loop {
+                let failing: Vec<usize> = undo
+                    .iter()
+                    .map(|&(centre, _)| centre)
+                    .filter(|&centre| above_lowest_valence(self, centre))
+                    .filter(|&centre| {
+                        let given = undo.iter().filter(|&&(from, _)| from == centre).count() as i8;
+                        let taken = undo.iter().filter(|&&(_, to)| to == centre).count() as i8;
+                        !closed_shell(
+                            self.get_atomic_number(centre),
+                            self.get_atom_charge(centre) + given - taken,
+                            self.actual_valency(centre) - given - taken,
+                        )
+                    })
+                    .collect();
+                if failing.is_empty() {
+                    break;
+                }
+                undo.retain(|(centre, _)| !failing.contains(centre));
+            }
             for (centre, end) in undo {
                 set_order(self, centre, end, BondOrder::Single);
                 let end_charge = self.get_atom_charge(end);
                 self.set_atom_charge(end, end_charge - 1);
                 let charge = self.get_atom_charge(centre);
                 self.set_atom_charge(centre, charge + 1);
+                changed = true;
+            }
+            for (centre, end, anion) in swaps {
+                set_order(self, centre, end, BondOrder::Single);
+                let end_charge = self.get_atom_charge(end);
+                self.set_atom_charge(end, end_charge - 1);
+                set_order(self, centre, anion, BondOrder::Double);
+                let anion_charge = self.get_atom_charge(anion);
+                self.set_atom_charge(anion, anion_charge + 1);
+                swapped[centre] = true;
                 changed = true;
             }
 
@@ -2076,7 +2144,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
 
             // Rule 1, drawn the other way round: an anionic centre multiply
             // bonded to a cationic nitrogen or oxygen, as in `[S-]#[O+]`, is
-            // the same molecule with one bond fewer and no charges.
+            // the same molecule with one bond fewer and no charges. A cation two
+            // different centres could each take the charge from, as in
+            // `[As-]=[N+]=[I-]`, is a choice the molecule does not make.
+            let mut cancelled: Vec<(usize, usize, BondOrder)> = Vec::new();
             for centre in 0..self.len() {
                 if self.get_atom_charge(centre) >= 0
                     || !hypervalent(self.get_atomic_number(centre))
@@ -2124,12 +2195,27 @@ pub(crate) trait CoreInternals: MoleculeCore {
                 ) {
                     continue;
                 }
+                cancelled.push((centre, end, order));
+            }
+            for (index, &(centre, end, order)) in cancelled.iter().enumerate() {
+                let mut rivals = cancelled
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, &(_, shared, _))| other != index && shared == end)
+                    .map(|(other, &(rival, ..))| (other, rival));
+                // Of interchangeable centres the first one takes the charge.
+                if rivals
+                    .any(|(other, rival)| other < index || !interchangeable(self, &[centre, rival]))
+                {
+                    continue;
+                }
                 let lower = if order == BondOrder::Triple {
                     BondOrder::Double
                 } else {
                     BondOrder::Single
                 };
                 set_order(self, centre, end, lower);
+                let charge = self.get_atom_charge(centre);
                 self.set_atom_charge(centre, charge + 1);
                 let end_charge = self.get_atom_charge(end);
                 self.set_atom_charge(end, end_charge - 1);
@@ -2685,6 +2771,29 @@ pub fn cycle_to_bitset(cycle: &[usize]) -> BitSet {
 ///
 /// # Returns
 /// A vector of BitSets, each representing a cycle in the molecule
+/// Gives a nitrogen that was just charge-separated its unpaired electron if it
+/// has three bonds left: `CN(C)=O` with its four bonds is the nitroxide
+/// radical `C[N+](C)[O-]`, one electron short of the four bonds of N+.
+fn mark_nitroxide_radical<M: MoleculeCore + ?Sized>(molecule: &mut M, centre: usize) {
+    const BONDS_OF_A_NITROGEN_CATION: i8 = 4;
+    if molecule.actual_valency(centre) == BONDS_OF_A_NITROGEN_CATION - 1
+        && !molecule.is_atom_radical(centre)
+    {
+        molecule.set_atom_radical_state(centre, 1);
+    }
+}
+
+/// The metals, for reading a bond to one as dative: the alkali and
+/// alkaline-earth metals, aluminium, the transition metals, the lanthanides
+/// and actinides, and the post-transition metals gallium to bismuth. The
+/// metalloids (B, Si, Ge, As, Sb, Te) are not among them.
+pub(crate) fn is_metal(atomic_number: u8) -> bool {
+    matches!(
+        atomic_number,
+        3 | 4 | 11 | 12 | 13 | 19..=31 | 37..=50 | 55..=83 | 87..=103
+    )
+}
+
 /// How a formal charge changes the number of bonds an element forms.
 ///
 /// A charge is not simply "one bond fewer": which way it goes depends on where
@@ -2700,21 +2809,7 @@ pub fn cycle_to_bitset(cycle: &[usize]) -> BitSet {
 ///   carbocation and the carbanion are both trivalent.
 /// - Anything else, metals in particular, forms no bonds to satisfy here; a
 ///   naive `+ charge` would turn `[Na+]` into `[NaH2+]`.
-///
-/// Using `charge.abs()` for everything gets the anions right and every cation
-/// wrong, which is what this replaced.
 #[inline]
-/// The metals, for reading a bond to one as dative: the alkali and
-/// alkaline-earth metals, aluminium, the transition metals, the lanthanides
-/// and actinides, and the post-transition metals gallium to bismuth. The
-/// metalloids (B, Si, Ge, As, Sb, Te) are not among them.
-pub(crate) fn is_metal(atomic_number: u8) -> bool {
-    matches!(
-        atomic_number,
-        3 | 4 | 11 | 12 | 13 | 19..=31 | 37..=50 | 55..=83 | 87..=103
-    )
-}
-
 pub(crate) fn charge_valency_shift(atomic_number: u8, charge: i8) -> i8 {
     // The overwhelmingly common case, and the answer is zero for every branch
     // below, so it is worth not reaching them.

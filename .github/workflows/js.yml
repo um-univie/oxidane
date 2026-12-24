@@ -71,10 +71,43 @@ jobs:
         working-directory: bindings/js
         run: node --test test/oxidane.test.cjs test/web.test.mjs
 
+  # A tag publishes only what the full test suites passed on: the Rust tests
+  # (release.yml) and the Python tests (python.yml) run on the same tag push,
+  # and this waits for both and fails unless both succeeded. The jobs
+  # above test the WebAssembly package only.
+  tested:
+    name: Wait for the test workflows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      actions: read
+    steps:
+      - name: Require the Rust and Python test runs on this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for workflow in release.yml python.yml; do
+            while true; do
+              state=$(gh run list -R "$REPO" --workflow "$workflow" --commit "$SHA" \
+                --event push --limit 1 --json status,conclusion \
+                --jq '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)
+              echo "$workflow: ${state:-not started}"
+              case "$state" in
+                "completed success") break ;;
+                completed*) echo "::error::$workflow did not pass"; exit 1 ;;
+              esac
+              sleep 60
+            done
+          done
+
   publish:
     name: Publish to npm
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: [test, tested]
     runs-on: ubuntu-latest
     permissions:
       contents: read

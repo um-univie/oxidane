@@ -99,9 +99,11 @@ M. A. Yirik and C. Steinbeck, *J. Cheminform.* 14, 24 (2022) when you use it.
 """ }
 requires-python = ">=3.9"
 # oxidane is MIT; its isomer generator (a port of surge, built by default)
-# is Apache-2.0. LICENSE-APACHE and NOTICE are copies of ../../src/surge/.
-license = "MIT AND Apache-2.0"
-license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE"]
+# is Apache-2.0, and parts derive from RDKit (BSD-3-Clause; THIRD_PARTY.md).
+# LICENSE-APACHE and NOTICE are copies of ../../src/surge/, THIRD_PARTY.md of
+# the file at the repository root.
+license = "MIT AND Apache-2.0 AND BSD-3-Clause"
+license-files = ["LICENSE.txt", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY.md"]
 authors = [{ name = "Manuel Uhlir" }]
 keywords = [
     "chemistry",

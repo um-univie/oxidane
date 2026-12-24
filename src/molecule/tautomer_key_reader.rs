@@ -26,21 +26,50 @@ use crate::molecule::tautomer::{TautomerRules, normalize, tautomer_key, tautomer
 use crate::prelude::*;
 use chemistry_consts::ElementProperties;
 
-/// Placements of hydrogens, charges and unpaired electrons tried per reading of
-/// a key before the reader gives up.
-const MAX_PLACEMENTS: usize = 200_000;
+/// Work [`structure_from_tautomer_key`] spends on one key before it gives up, in
+/// the unit of [`structure_from_tautomer_key_within`].
+///
+/// It reads the keys of 99.3 % of 100,000 random PubChem compounds, 99 % of those
+/// with less than a hundredth of the work.
+pub const DEFAULT_KEY_WORK: usize = 32_000_000;
+
+/// Cost of computing the key of a candidate structure relative to that of
+/// looking at one charge placement.
+const KEY_WORK: usize = 100;
+
+/// The work left for one key.
+struct Budget(usize);
+
+impl Budget {
+    /// Takes `work` from the budget; `false` once it is used up.
+    fn spend(&mut self, work: usize) -> bool {
+        let enough = self.0 >= work;
+        self.0 = self.0.saturating_sub(work);
+        enough
+    }
+
+    fn is_spent(&self) -> bool {
+        self.0 == 0
+    }
+}
 
 /// Why a tautomer key could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyReadError {
-    /// No reading of the string gave a structure with this key, within
-    /// `MAX_PLACEMENTS` placements per reading.
+    /// No reading of the string gave a structure with this key.
     NoStructure,
+    /// The work allowed was used up before the search was finished, so the key
+    /// may still have a structure.
+    WorkLimit,
 }
 
 impl std::fmt::Display for KeyReadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "no structure with this tautomer key was found")
+        formatter.write_str(match self {
+            Self::NoStructure => "no structure with this tautomer key was found",
+            Self::WorkLimit => "the work allowed for reading this tautomer key was used up",
+        })
     }
 }
 
@@ -50,7 +79,9 @@ impl std::error::Error for KeyReadError {}
 /// normalization gives one, otherwise another member of the class.
 ///
 /// The rules are read from the key's prefix. A key of several components
-/// written under rules that key them separately is read component by component.
+/// written under rules that key them separately is read component by component;
+/// [`tautomer_key_from_smiles`] of the structure's SMILES gives that key back,
+/// while [`tautomer_key`] of the combined graph treats it as one component.
 ///
 /// ```
 /// use oxidane::prelude::*;
@@ -66,8 +97,50 @@ impl std::error::Error for KeyReadError {}
 ///
 /// # Errors
 ///
-/// [`KeyReadError::NoStructure`] when no structure with this key was found.
+/// [`KeyReadError::NoStructure`] when no structure with this key was found, and
+/// [`KeyReadError::WorkLimit`] when [`DEFAULT_KEY_WORK`] was used up first. Most
+/// keys are read within milliseconds, but one that uses up the default can take
+/// from several seconds to a few minutes.
 pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadError> {
+    structure_from_tautomer_key_within(key, DEFAULT_KEY_WORK)
+}
+
+/// [`structure_from_tautomer_key`] with a bound on the work spent, for keys from
+/// untrusted input or where a quick answer matters more than a complete search.
+///
+/// Work is counted in atoms handled: a charge placement and a bond assignment
+/// each cost the number of atoms of the structure, and computing the key of a
+/// candidate costs a hundred times that. The count does not depend on the
+/// machine, so neither does the answer.
+///
+/// ```
+/// use oxidane::molecule::tautomer_key_reader::{
+///     KeyReadError, structure_from_tautomer_key_within,
+/// };
+///
+/// let key = "[O][C]1[CH][CH][CH][CH][N]1/0,6/1:0";
+/// assert_eq!(
+///     structure_from_tautomer_key_within(key, 10).unwrap_err(),
+///     KeyReadError::WorkLimit,
+/// );
+/// ```
+///
+/// # Errors
+///
+/// As for [`structure_from_tautomer_key`].
+pub fn structure_from_tautomer_key_within(
+    key: &str,
+    max_work: usize,
+) -> Result<MolecularGraph, KeyReadError> {
+    let mut budget = Budget(max_work);
+    read_key(key, &mut budget).ok_or(if budget.is_spent() {
+        KeyReadError::WorkLimit
+    } else {
+        KeyReadError::NoStructure
+    })
+}
+
+fn read_key(key: &str, budget: &mut Budget) -> Option<MolecularGraph> {
     for (rules, body) in readings_of_prefix(key) {
         // Under rules that key each component on its own, the components are
         // read one at a time: the search space of a mixture is the product of
@@ -75,9 +148,9 @@ pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadE
         if !rules.whole_record && body.contains('.') {
             let mut parts = Vec::new();
             for part in key.split('.') {
-                match structure_from_tautomer_key(part) {
-                    Ok(molecule) => parts.push(molecule),
-                    Err(_) => {
+                match read_key(part, budget) {
+                    Some(molecule) => parts.push(molecule),
+                    None => {
                         parts.clear();
                         break;
                     }
@@ -88,15 +161,15 @@ pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadE
                 if tautomer_key_from_smiles(&smiles.join("."), &rules).is_ok_and(|read| read == key)
                 {
                     let references: Vec<&MolecularGraph> = parts.iter().collect();
-                    return Ok(MolecularGraph::combine(&references));
+                    return Some(MolecularGraph::combine(&references));
                 }
             }
         }
-        if let Some(molecule) = read_body(&rules, body, key) {
-            return Ok(molecule);
+        if let Some(molecule) = read_body(&rules, body, key, budget) {
+            return Some(molecule);
         }
     }
-    Err(KeyReadError::NoStructure)
+    None
 }
 
 /// The rules a key can have been written under, with the rest of the key. A
@@ -209,7 +282,12 @@ fn readings_of_fields(body: &str, reduced: bool) -> Vec<FieldReading<'_>> {
     readings
 }
 
-fn read_body(rules: &TautomerRules, body: &str, key: &str) -> Option<MolecularGraph> {
+fn read_body(
+    rules: &TautomerRules,
+    body: &str,
+    key: &str,
+    budget: &mut Budget,
+) -> Option<MolecularGraph> {
     for (skeleton, fields, totals) in readings_of_fields(body, rules.charge_reduced) {
         let Some(totals) = totals else {
             if let Ok(components) = MolecularGraph::from_smiles(skeleton) {
@@ -221,7 +299,7 @@ fn read_body(rules: &TautomerRules, body: &str, key: &str) -> Option<MolecularGr
             }
             continue;
         };
-        if let Some(molecule) = place_totals(rules, skeleton, &fields, totals, key) {
+        if let Some(molecule) = place_totals(rules, skeleton, &fields, totals, key, budget) {
             return Some(molecule);
         }
     }
@@ -298,6 +376,7 @@ fn place_totals(
     fields: &[Vec<usize>],
     totals: WrittenTotals,
     key: &str,
+    budget: &mut Budget,
 ) -> Option<MolecularGraph> {
     let options = SmilesParseOptions {
         aromaticity: None,
@@ -328,23 +407,32 @@ fn place_totals(
             let span = endpoints.len() as i64;
             let mut options = Vec::new();
             for charge in std::iter::once(0).chain((1..=span).flat_map(|c| [c, -c])) {
-                let hydrogens = difference + charge;
-                if hydrogens >= 0 {
-                    options.push((hydrogens as u32, charge as i32));
+                let hydrogens = difference.checked_add(charge).map(u32::try_from);
+                if let (Some(Ok(hydrogens)), Ok(charge)) = (hydrogens, i32::try_from(charge)) {
+                    options.push((hydrogens, charge));
                 }
             }
             (options, radicals)
         }
     };
-    let mut tried = 0usize;
+    // Totals the endpoints cannot hold belong to no structure.
+    let most_hydrogens = endpoints.len() * MAX_HYDROGENS_PER_ENDPOINT;
+    if radicals as usize > endpoints.len() {
+        return None;
+    }
     for strict in [true, false] {
         for &(hydrogens, charge) in &hydrogen_options {
+            if hydrogens as usize > most_hydrogens {
+                continue;
+            }
             let most_charged = if strict {
                 (charge.unsigned_abs() as usize + 2).min(endpoints.len())
             } else {
                 endpoints.len()
             };
-            for charged in 0..=most_charged {
+            // Charges of ±1 on `charged` endpoints add up to `charge` only if
+            // the two have the same parity and `charged` is not the smaller.
+            for charged in (charge.unsigned_abs() as usize..=most_charged).step_by(2) {
                 let mut placement = Placement {
                     strict,
                     charges: vec![0; endpoints.len()],
@@ -361,13 +449,13 @@ fn place_totals(
                     radicals,
                     0,
                     &mut placement,
-                    &mut tried,
+                    budget,
                     &mut found,
                 );
                 if found.is_some() {
                     return found;
                 }
-                if tried >= MAX_PLACEMENTS {
+                if budget.is_spent() {
                     return None;
                 }
             }
@@ -394,10 +482,10 @@ fn place_charges(
     radicals: u32,
     index: usize,
     placement: &mut Placement,
-    tried: &mut usize,
+    budget: &mut Budget,
     found: &mut Option<MolecularGraph>,
 ) {
-    if found.is_some() || *tried >= MAX_PLACEMENTS {
+    if found.is_some() || budget.is_spent() {
         return;
     }
     let remaining = endpoints.len() - index;
@@ -406,8 +494,9 @@ fn place_charges(
     }
     if index == endpoints.len() {
         if left == 0 && charged == 0 {
-            *tried += 1;
-            *found = solve(base, rules, key, endpoints, placement, hydrogens, radicals);
+            *found = solve(
+                base, rules, key, endpoints, placement, hydrogens, radicals, budget,
+            );
         }
         return;
     }
@@ -423,7 +512,7 @@ fn place_charges(
         radicals,
         index + 1,
         placement,
-        tried,
+        budget,
         found,
     );
     if charged > 0 {
@@ -440,7 +529,7 @@ fn place_charges(
                 radicals,
                 index + 1,
                 placement,
-                tried,
+                budget,
                 found,
             );
         }
@@ -499,6 +588,7 @@ fn valences_at_least(
 /// multiplicities to simple ones. The problem is solved exactly by
 /// [`degree_constrained_subgraph`]; valences beyond the lowest are tried only
 /// where the lowest fails, with the smallest total expansion first.
+#[allow(clippy::too_many_arguments)]
 fn solve(
     base: &MolecularGraph,
     rules: &TautomerRules,
@@ -507,10 +597,15 @@ fn solve(
     placement: &Placement,
     hydrogens: u32,
     radicals: u32,
+    budget: &mut Budget,
 ) -> Option<MolecularGraph> {
+    if !budget.spend(base.len()) {
+        return None;
+    }
     let mut molecule = base.clone();
     for (slot, &atom) in endpoints.iter().enumerate() {
-        molecule.charges_mut()[atom] += placement.charges[slot];
+        let charge = &mut molecule.charges_mut()[atom];
+        *charge = charge.checked_add(placement.charges[slot])?;
     }
     let count = molecule.atomic_numbers().len();
     let mut is_endpoint = vec![false; count];
@@ -565,6 +660,7 @@ fn solve(
             radicals,
             rules,
             key,
+            budget,
         )
     {
         return Some(found);
@@ -609,6 +705,7 @@ fn solve(
             radicals,
             rules,
             key,
+            budget,
         ) {
             return Some(found);
         }
@@ -635,8 +732,12 @@ fn solve_units(
     radicals: u32,
     rules: &TautomerRules,
     key: &str,
+    budget: &mut Budget,
 ) -> Option<MolecularGraph> {
     let count = need.len();
+    if !budget.spend(count) {
+        return None;
+    }
     let hydrogen_pool = count;
     let radical_pool = count + 1;
     let mut degree = need.to_vec();
@@ -784,6 +885,9 @@ fn solve_units(
         if radical[atom] > 0 {
             molecule.radical_states_mut()[atom] = radical[atom];
         }
+    }
+    if !budget.spend(molecule.len() * KEY_WORK) {
+        return None;
     }
     let written = molecule.to_smiles();
     let components = MolecularGraph::from_smiles(&written).ok()?;

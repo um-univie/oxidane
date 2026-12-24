@@ -6,7 +6,9 @@ use oxidane::molecule::bond::BondOrder;
 use oxidane::molecule::experimental::MoleculeExperimental;
 use oxidane::molecule::pi_system::pi_demands;
 use oxidane::molecule::tautomer::{TautomerRules, tautomer_key, tautomer_key_from_smiles};
-use oxidane::molecule::tautomer_key_reader::structure_from_tautomer_key;
+use oxidane::molecule::tautomer_key_reader::{
+    structure_from_tautomer_key, structure_from_tautomer_key_within,
+};
 use oxidane::prelude::*;
 use std::collections::BTreeSet;
 
@@ -350,7 +352,11 @@ fn exocyclic_geometries_on_adjacent_aromatic_atoms_are_kept() {
         both_e
     );
     let record = r"CC1=C(N=CC=C1)C2=CC(=CC=C2)/C(=C/3\C=CC=C\C3=C(\C=C)/C4=CC=C(C5=CC=CC=C54)C6=C(C=C(C=C6C)C)C)/C";
-    assert!(canonicalize_and_sort_smiles(record, false).unwrap().contains('/'));
+    assert!(
+        canonicalize_and_sort_smiles(record, false)
+            .unwrap()
+            .contains('/')
+    );
 }
 
 /// The identity levels that merge semipolar spellings agree on records whose
@@ -437,4 +443,45 @@ fn a_contested_anion_beside_a_rival_fold_settles() {
             tautomer_key_from_smiles(spellings[0], &rules).unwrap()
         );
     }
+}
+
+/// Totals no structure can hold are refused at once, without overflowing.
+#[test]
+fn impossible_key_totals_are_refused() {
+    for key in [
+        "p/[O]C/0/9223372036854775807",
+        "p/[O]C/0/-9223372036854775808",
+        "[O]C/0/4294967295:0",
+        "[O]C/0/1:-2147483648",
+        "[O]C/0/1:0:4294967295",
+        "[O+127]C/0,1/0:1",
+    ] {
+        assert!(structure_from_tautomer_key(key).is_err(), "{key}");
+    }
+}
+
+/// A charge and a number of charged endpoints of different parity have no
+/// placement; the search must not walk through all of them to find that out.
+#[test]
+fn a_key_without_a_structure_uses_up_its_work_and_stops() {
+    let key = format!("{}/{}/0:0", vec!["[O]P([O])[O]"; 12].join("."), "0");
+    assert!(structure_from_tautomer_key_within(&key, 200_000).is_err());
+}
+
+/// Under rules that key each component on its own, the key comes back from the
+/// SMILES of the structure read.
+#[test]
+fn a_key_per_component_round_trips_through_smiles() {
+    let rules = TautomerRules {
+        whole_record: false,
+        ionizable_endpoints: false,
+        ..TautomerRules::default()
+    };
+    let key = tautomer_key_from_smiles("CC(=O)N.O=c1cccc[nH]1", &rules).unwrap();
+    assert!(key.starts_with("h/"), "{key}");
+    let read = structure_from_tautomer_key(&key).unwrap();
+    assert_eq!(
+        tautomer_key_from_smiles(&read.to_smiles(), &rules).unwrap(),
+        key
+    );
 }

@@ -3289,6 +3289,29 @@ mod isomers {
     }
 }
 
+/// Draw a reaction network as one SVG from a JSON spec.
+///
+/// The spec holds ``species`` (``smiles``, optional ``label``, ``start``,
+/// ``side`` and ``abundance``), ``reactions`` (``reactants`` and
+/// ``products`` as species indices, optional ``label``, colour ``group``
+/// and ``weight``), ``groups`` (names of the colour groups), ``title``,
+/// ``subtitle``, ``structures`` (draw skeletal structures, otherwise SMILES)
+/// and ``theme`` (``"light"`` or ``"dark"``). Species sit in columns by
+/// generation. Raises ``ValueError`` on an invalid spec or a species index
+/// out of range.
+///
+/// >>> import json, oxidane as ox
+/// >>> spec = {"species": [{"smiles": "C=O", "start": True}, {"smiles": "OCC=O"}],
+/// ...         "reactions": [{"reactants": [0, 0], "products": [1]}]}
+/// >>> ox.render_network_svg(json.dumps(spec)).startswith("<svg")
+/// True
+#[pyfunction]
+fn render_network_svg(py: Python<'_>, spec: &str) -> PyResult<String> {
+    use oxidane::network::plot::{NetworkSpec, render_network};
+    py.detach(|| NetworkSpec::from_json(spec).and_then(|s| render_network(&s)))
+        .map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "surge")]
@@ -3299,6 +3322,7 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     common_subgraph::register(module)?;
     fingerprints::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_smiles, module)?)?;
+    module.add_function(wrap_pyfunction!(render_network_svg, module)?)?;
     module.add_function(wrap_pyfunction!(tautomer_key, module)?)?;
     module.add_function(wrap_pyfunction!(canonical_tautomer, module)?)?;
     module.add_function(wrap_pyfunction!(parent_compound, module)?)?;

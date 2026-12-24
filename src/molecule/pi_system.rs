@@ -902,59 +902,62 @@ pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
         return classes;
     }
 
-    // One solver edge per π unit a bond can carry, consecutive per bond.
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut first_edge = Vec::with_capacity(bonds.len());
-    let mut hint: Vec<bool> = Vec::new();
-    for &(a, b, capacity, written) in &bonds {
-        first_edge.push(edges.len());
-        for unit in 0..capacity {
-            edges.push((a, b));
-            hint.push(unit < written);
+    let decided = alternating_without_odd_cycles(n, &bonds, &required);
+    let mut alternating: Vec<bool> = decided.iter().map(|d| *d == Some(true)).collect();
+    if decided.contains(&None) {
+        // One solver edge per π unit a bond can carry, consecutive per bond.
+        let mut edges: Vec<(usize, usize)> = Vec::new();
+        let mut first_edge = Vec::with_capacity(bonds.len());
+        let mut hint: Vec<bool> = Vec::new();
+        for &(a, b, capacity, written) in &bonds {
+            first_edge.push(edges.len());
+            for unit in 0..capacity {
+                edges.push((a, b));
+                hint.push(unit < written);
+            }
         }
-    }
-    let order_in = |selection: &[bool], index: usize| -> usize {
-        let (_, _, capacity, _) = bonds[index];
-        (0..capacity)
-            .filter(|&unit| selection[first_edge[index] + unit])
-            .count()
-    };
-    let on_cycle = edges_on_cycles(n, &simple);
-    let mut alternating = vec![false; bonds.len()];
-    let mut forced: Vec<Option<bool>> = vec![None; edges.len()];
-    for index in 0..bonds.len() {
-        if alternating[index] {
-            continue;
-        }
-        let (_, _, capacity, written) = bonds[index];
-        if !on_cycle[index] {
-            // A bridge of the free graph: its order is fixed by the degrees on
-            // either side only up to a change of two, which needs capacity two.
-            if capacity < 2 {
+        let order_in = |selection: &[bool], index: usize| -> usize {
+            let (_, _, capacity, _) = bonds[index];
+            (0..capacity)
+                .filter(|&unit| selection[first_edge[index] + unit])
+                .count()
+        };
+        let on_cycle = edges_on_cycles(n, &simple);
+        let mut forced: Vec<Option<bool>> = vec![None; edges.len()];
+        for index in 0..bonds.len() {
+            if alternating[index] || decided[index].is_some() {
                 continue;
             }
-        }
-        for order in (0..=capacity).filter(|&order| order != written) {
-            for unit in 0..capacity {
-                forced[first_edge[index] + unit] = Some(unit < order);
-            }
-            let solution = crate::molecule::matching::degree_constrained_subgraph_with(
-                n,
-                &edges,
-                &required,
-                &forced,
-                Some(&hint),
-            );
-            for unit in 0..capacity {
-                forced[first_edge[index] + unit] = None;
-            }
-            if let Some(selection) = solution {
-                for (other, &(_, _, _, other_written)) in bonds.iter().enumerate() {
-                    if order_in(&selection, other) != other_written {
-                        alternating[other] = true;
-                    }
+            let (_, _, capacity, written) = bonds[index];
+            if !on_cycle[index] {
+                // A bridge of the free graph: its order is fixed by the degrees on
+                // either side only up to a change of two, which needs capacity two.
+                if capacity < 2 {
+                    continue;
                 }
-                break;
+            }
+            for order in (0..=capacity).filter(|&order| order != written) {
+                for unit in 0..capacity {
+                    forced[first_edge[index] + unit] = Some(unit < order);
+                }
+                let solution = crate::molecule::matching::degree_constrained_subgraph_with(
+                    n,
+                    &edges,
+                    &required,
+                    &forced,
+                    Some(&hint),
+                );
+                for unit in 0..capacity {
+                    forced[first_edge[index] + unit] = None;
+                }
+                if let Some(selection) = solution {
+                    for (other, &(_, _, _, other_written)) in bonds.iter().enumerate() {
+                        if order_in(&selection, other) != other_written {
+                            alternating[other] = true;
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
@@ -973,6 +976,142 @@ pub fn kekule_classes<M: MoleculeCore + ?Sized>(molecule: &M) -> KekuleClasses {
         }
     }
     classes
+}
+
+/// Which free bonds alternate, decided for every connected part of the free
+/// graph that is bipartite; `None` for the bonds of the other parts. `bonds`
+/// holds `(a, b, capacity, written)` and `required` the π units each atom
+/// places on them.
+///
+/// In a bipartite graph the structures are the integral flows from one side to
+/// the other. Two of them differ by cycles of the residual graph of the
+/// written one, in which an unused bond points from the first side to the
+/// second and a used bond back. A bond therefore alternates exactly if its ends
+/// share a strongly connected component (Tassa, *Theor. Comput. Sci.* 2012,
+/// 423, 50-58, doi:10.1016/j.tcs.2011.12.071, for perfect matchings). This needs a residual graph without
+/// two-cycles, so a part with a partly filled bond (a cumulated double bond)
+/// is left undecided, and so is one whose written bonds do not add up to
+/// `required`. A bond to an atom with no units to place is never used.
+///
+/// Complexity: `O(V + E)`.
+fn alternating_without_odd_cycles(
+    n: usize,
+    bonds: &[(usize, usize, usize, usize)],
+    required: &[usize],
+) -> Vec<Option<bool>> {
+    const UNSEEN: usize = usize::MAX;
+    let mut decided = vec![None; bonds.len()];
+    // Neighbours of each atom over the usable bonds, stored consecutively.
+    let mut start = vec![0usize; n + 1];
+    let mut placed = vec![0usize; n];
+    for (index, &(a, b, _, written)) in bonds.iter().enumerate() {
+        placed[a] += written;
+        placed[b] += written;
+        if required[a] == 0 || required[b] == 0 {
+            decided[index] = Some(false);
+        } else {
+            start[a + 1] += 1;
+            start[b + 1] += 1;
+        }
+    }
+    for atom in 0..n {
+        start[atom + 1] += start[atom];
+    }
+    let mut next = start.clone();
+    let mut neighbours = vec![(0usize, 0usize); start[n]];
+    for (index, &(a, b, _, _)) in bonds.iter().enumerate() {
+        if decided[index].is_none() {
+            neighbours[next[a]] = (b, index);
+            next[a] += 1;
+            neighbours[next[b]] = (a, index);
+            next[b] += 1;
+        }
+    }
+
+    let mut second_side = vec![false; n];
+    let mut part = vec![UNSEEN; n];
+    let mut part_ok: Vec<bool> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for root in 0..n {
+        if part[root] != UNSEEN || start[root] == start[root + 1] {
+            continue;
+        }
+        let id = part_ok.len();
+        let mut ok = true;
+        part[root] = id;
+        stack.push(root);
+        while let Some(atom) = stack.pop() {
+            ok &= placed[atom] == required[atom];
+            for &(other, index) in &neighbours[start[atom]..start[atom + 1]] {
+                let (_, _, capacity, written) = bonds[index];
+                ok &= written == 0 || written == capacity;
+                if part[other] == UNSEEN {
+                    part[other] = id;
+                    second_side[other] = !second_side[atom];
+                    stack.push(other);
+                } else {
+                    ok &= second_side[other] != second_side[atom];
+                }
+            }
+        }
+        part_ok.push(ok);
+    }
+
+    // Tarjan's strongly connected components on the residual graph, iterative.
+    let mut order = vec![UNSEEN; n];
+    let mut low = vec![0usize; n];
+    let mut strong = vec![UNSEEN; n];
+    let mut open: Vec<usize> = Vec::new();
+    let mut calls: Vec<(usize, usize)> = Vec::new();
+    let mut counter = 0;
+    for root in 0..n {
+        if part[root] == UNSEEN || !part_ok[part[root]] || order[root] != UNSEEN {
+            continue;
+        }
+        order[root] = counter;
+        low[root] = counter;
+        counter += 1;
+        open.push(root);
+        calls.push((root, start[root]));
+        while let Some(&mut (atom, ref mut position)) = calls.last_mut() {
+            if *position < start[atom + 1] {
+                let (other, index) = neighbours[*position];
+                *position += 1;
+                let used = bonds[index].3 > 0;
+                if used != second_side[atom] {
+                    continue;
+                }
+                if order[other] == UNSEEN {
+                    order[other] = counter;
+                    low[other] = counter;
+                    counter += 1;
+                    open.push(other);
+                    calls.push((other, start[other]));
+                } else if strong[other] == UNSEEN {
+                    low[atom] = low[atom].min(order[other]);
+                }
+            } else {
+                calls.pop();
+                if let Some(&(parent, _)) = calls.last() {
+                    low[parent] = low[parent].min(low[atom]);
+                }
+                if low[atom] == order[atom] {
+                    while let Some(member) = open.pop() {
+                        strong[member] = atom;
+                        if member == atom {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (index, &(a, b, _, _)) in bonds.iter().enumerate() {
+        if decided[index].is_none() && part_ok[part[a]] {
+            decided[index] = Some(strong[a] == strong[b]);
+        }
+    }
+    decided
 }
 
 /// Whether each edge lies on a cycle, that is, is not a bridge (Tarjan's

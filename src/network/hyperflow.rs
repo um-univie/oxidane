@@ -192,7 +192,8 @@ fn drain(net: &FlowNetwork, mut usable: Vec<usize>, outputs: &[usize]) -> Vec<us
 /// any reactions whose reactants were all present before it began, which
 /// is exact, since rounds can be fired one reaction at a time and any order
 /// of firings grouped into rounds. A flow whose causal chains are longer
-/// than `rounds` is not found.
+/// than `rounds` is not found. A catalyst, consumed and made again, is listed
+/// among the inputs and the outputs in the amount the flow needs to fire.
 pub fn hyperflows(
     net: &FlowNetwork,
     query: &FlowQuery,
@@ -246,14 +247,14 @@ pub fn hyperflows(
     while found.len() < limit {
         // The cheapest balanced flow, if it can fire, is the cheapest that
         // can; only otherwise is it worth scheduling.
-        let Some(mut flow) = problem.solve(&supports, None) else {
+        let Some((mut flow, _)) = problem.solve(&supports, None) else {
             break;
         };
         if let Some(rounds) = query.rounds
-            && !matches!(realize(net, &flow, &[], 1_000_000), Ok(Some(_)))
+            && !fires(net, &flow)
         {
             match problem.solve(&supports, Some(rounds)) {
-                Some(scheduled) => flow = scheduled,
+                Some((scheduled, passing)) => flow = with_catalysts(net, scheduled, &passing),
                 None => break,
             }
         }
@@ -264,6 +265,54 @@ pub fn hyperflows(
         found.push(flow);
     }
     Ok(found)
+}
+
+/// The states [`realize`] may visit while [`hyperflows`] checks a flow.
+const REALIZE_BUDGET: usize = 1_000_000;
+
+/// Whether `flow` is known to fire from its inputs.
+fn fires(net: &FlowNetwork, flow: &Hyperflow) -> bool {
+    matches!(realize(net, flow, &[], REALIZE_BUDGET), Ok(Some(_)))
+}
+
+/// `flow` with the catalysts it needs to fire: species that go in and come
+/// out again in equal amounts, taken from `passing`, which lists how much of
+/// each the schedule had. Each is lowered in turn to the least amount that
+/// still fires.
+fn with_catalysts(net: &FlowNetwork, flow: Hyperflow, passing: &[(usize, u32)]) -> Hyperflow {
+    if passing.is_empty() || fires(net, &flow) {
+        return flow;
+    }
+    let with = |amounts: &[(usize, u32)]| {
+        let add = |side: &[(usize, u32)]| {
+            let mut sum: BTreeMap<usize, u32> = side.iter().copied().collect();
+            for &(s, n) in amounts.iter().filter(|&&(_, n)| n > 0) {
+                *sum.entry(s).or_insert(0) += n;
+            }
+            sum.into_iter().collect()
+        };
+        Hyperflow {
+            reactions: flow.reactions.clone(),
+            inputs: add(&flow.inputs),
+            outputs: add(&flow.outputs),
+        }
+    };
+    let mut amounts = passing.to_vec();
+    for i in 0..amounts.len() {
+        // More of a species never stops a flow from firing, so the least
+        // amount can be bisected for.
+        let (mut low, mut high) = (0, amounts[i].1);
+        while low < high {
+            amounts[i].1 = low + (high - low) / 2;
+            if fires(net, &with(&amounts)) {
+                high = amounts[i].1;
+            } else {
+                low = amounts[i].1 + 1;
+            }
+        }
+        amounts[i].1 = high;
+    }
+    with(&amounts)
 }
 
 /// What [`hyperflows`] solves for, fixed across its solutions.
@@ -278,8 +327,13 @@ struct Problem<'a> {
 
 impl Problem<'_> {
     /// The cheapest flow avoiding `supports`, scheduled in `rounds` rounds
-    /// if given, else only balanced.
-    fn solve(&self, supports: &[Vec<usize>], rounds: Option<usize>) -> Option<Hyperflow> {
+    /// if given, else only balanced; and how much of each species went in and
+    /// came out again, which the flow leaves out.
+    fn solve(
+        &self,
+        supports: &[Vec<usize>],
+        rounds: Option<usize>,
+    ) -> Option<(Hyperflow, Vec<(usize, u32)>)> {
         let Self {
             net,
             query,
@@ -434,8 +488,10 @@ impl Problem<'_> {
             out
         };
         let (mut ins, mut outs) = (collect(&input), collect(&output));
-        // A species that only passes through, in and straight out, is no
-        // part of the flow; the autocatalytic target is meant to.
+        // What goes in and comes out again cancels; the autocatalytic target
+        // is meant to do both. A scheduled flow may need such a species as a
+        // catalyst, which only the caller can tell.
+        let mut passing = Vec::new();
         for (s, i) in &mut ins {
             if query.autocatalytic && *s == query.target {
                 continue;
@@ -444,6 +500,7 @@ impl Problem<'_> {
                 let through = (*i).min(*o);
                 *i -= through;
                 *o -= through;
+                passing.push((*s, through));
             }
         }
         ins.retain(|&(_, n)| n > 0);
@@ -453,7 +510,7 @@ impl Problem<'_> {
             outputs: outs,
             reactions,
         };
-        Some(flow)
+        Some((flow, passing))
     }
 }
 
@@ -484,73 +541,58 @@ pub fn realize(
     let changes: Vec<BTreeMap<usize, i64>> =
         reactions.iter().map(|&r| net.stoichiometry(r)).collect();
     let mut remaining: Vec<u32> = flow.reactions.iter().map(|&(_, n)| n).collect();
-    let mut order = Vec::new();
     let mut dead: HashSet<Vec<u32>> = HashSet::new();
     let mut visited = 0usize;
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the search state, threaded through"
-    )]
-    fn search(
-        remaining: &mut Vec<u32>,
-        tokens: &mut HashMap<usize, i64>,
-        order: &mut Vec<usize>,
-        dead: &mut HashSet<Vec<u32>>,
-        visited: &mut usize,
-        budget: usize,
-        needs: &[HashMap<usize, i64>],
-        changes: &[BTreeMap<usize, i64>],
-        reactions: &[usize],
-    ) -> Result<bool, String> {
-        if remaining.iter().all(|&n| n == 0) {
-            return Ok(true);
-        }
-        if dead.contains(remaining) {
-            return Ok(false);
-        }
-        *visited += 1;
-        if *visited > budget {
-            return Err(format!("undecided after {budget} states"));
-        }
-        for i in 0..remaining.len() {
-            if remaining[i] == 0
-                || needs[i]
-                    .iter()
-                    .any(|(s, &n)| tokens.get(s).copied().unwrap_or(0) < n)
-            {
-                continue;
+    // Depth first, with the path in `chosen` rather than on the call stack: a
+    // flow can fire tens of thousands of times.
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut next = 0;
+    loop {
+        // A state is entered with every reaction still to be tried.
+        let mut known_dead = false;
+        if next == 0 {
+            if remaining.iter().all(|&n| n == 0) {
+                return Ok(Some(chosen.into_iter().map(|i| reactions[i]).collect()));
             }
+            known_dead = dead.contains(&remaining);
+            if !known_dead {
+                visited += 1;
+                if visited > budget {
+                    return Err(format!("undecided after {budget} states"));
+                }
+            }
+        }
+        let fireable = |i: &usize| {
+            remaining[*i] > 0
+                && needs[*i]
+                    .iter()
+                    .all(|(s, &n)| tokens.get(s).copied().unwrap_or(0) >= n)
+        };
+        let found = if known_dead {
+            None
+        } else {
+            (next..reactions.len()).find(fireable)
+        };
+        if let Some(i) = found {
             remaining[i] -= 1;
             for (&s, &c) in &changes[i] {
                 *tokens.entry(s).or_insert(0) += c;
             }
-            order.push(reactions[i]);
-            if search(
-                remaining, tokens, order, dead, visited, budget, needs, changes, reactions,
-            )? {
-                return Ok(true);
-            }
-            order.pop();
-            for (&s, &c) in &changes[i] {
-                *tokens.entry(s).or_insert(0) -= c;
-            }
-            remaining[i] += 1;
+            chosen.push(i);
+            next = 0;
+            continue;
         }
-        dead.insert(remaining.clone());
-        Ok(false)
+        if !known_dead {
+            dead.insert(remaining.clone());
+        }
+        let Some(i) = chosen.pop() else {
+            return Ok(None);
+        };
+        for (&s, &c) in &changes[i] {
+            *tokens.entry(s).or_insert(0) -= c;
+        }
+        remaining[i] += 1;
+        next = i + 1;
     }
-
-    let done = search(
-        &mut remaining,
-        &mut tokens,
-        &mut order,
-        &mut dead,
-        &mut visited,
-        budget,
-        &needs,
-        &changes,
-        &reactions,
-    )?;
-    Ok(done.then_some(order))
 }

@@ -403,6 +403,31 @@ pub(crate) fn element_of(expression: &AtomExpression) -> Option<u8> {
     })
 }
 
+/// The element every atom matching `expression` has, where the pattern
+/// settles it: also through alternatives that agree and through the first
+/// atom of a `$()` clause.
+fn required_element(expression: &AtomExpression) -> Option<u8> {
+    match expression {
+        AtomExpression::Logical { operator, operands } => match operator {
+            LogicalOperator::HighAnd | LogicalOperator::LowAnd => {
+                operands.iter().find_map(required_element)
+            }
+            LogicalOperator::Or => {
+                let mut elements = operands.iter().map(required_element);
+                let first = elements.next()??;
+                elements
+                    .all(|element| element == Some(first))
+                    .then_some(first)
+            }
+            LogicalOperator::Not => None,
+        },
+        AtomExpression::Recursive(smarts) => {
+            required_element(parse_cxsmarts(smarts).ok()?.atoms.first()?)
+        }
+        _ => element_of(expression),
+    }
+}
+
 /// The formal charge a template atom states outright, if it states one.
 pub(crate) fn charge_of(expression: &AtomExpression) -> Option<i8> {
     asserted(expression, &|primitive| match primitive {
@@ -1374,7 +1399,7 @@ impl ReactionSmarts {
         // 1. Atoms destroyed
         for (&index, &r_atom) in &self.reactants.by_map_index {
             if !self.products.by_map_index.contains_key(&index) {
-                let elem = element_of(&self.reactants.pattern.atoms[r_atom]);
+                let elem = required_element(&self.reactants.pattern.atoms[r_atom]);
                 return Err(MassConservationError::AtomDestroyed {
                     map_index: index,
                     element: elem,
@@ -1396,7 +1421,7 @@ impl ReactionSmarts {
         // 3. Element consistency
         for (&index, &r_atom) in &self.reactants.by_map_index {
             let &p_atom = self.products.by_map_index.get(&index).unwrap();
-            let r_elem = element_of(&self.reactants.pattern.atoms[r_atom]);
+            let r_elem = required_element(&self.reactants.pattern.atoms[r_atom]);
             let p_elem = element_of(&self.products.pattern.atoms[p_atom]);
             if let (Some(z_r), Some(z_p)) = (r_elem, p_elem) {
                 if z_r != z_p {

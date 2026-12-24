@@ -86,10 +86,6 @@ struct Prepared<'a> {
     neighbours: Vec<Vec<usize>>,
 }
 
-fn is_halogen(atomic_number: u8) -> bool {
-    matches!(atomic_number, 9 | 17 | 35 | 53 | 85)
-}
-
 fn is_chalcogen(atomic_number: u8) -> bool {
     matches!(atomic_number, 8 | 16 | 34 | 52)
 }
@@ -284,7 +280,7 @@ fn take_protons_before_solving(prepared: &mut [Prepared], protons: i32) -> u32 {
             if left == 0 {
                 return 0;
             }
-            if is_halogen(component.component.elements[atom])
+            if crate::molecule::utils::is_halogen(component.component.elements[atom])
                 && component.hydrogens[atom] > 0
                 && component.neighbours[atom].is_empty()
             {
@@ -417,7 +413,10 @@ fn mineral_acid_proton(prepared: &Prepared, solved: &Solved) -> Option<AcidSite>
     if elements.contains(&6) || solved.charges.iter().any(|&charge| charge != 0) {
         return None;
     }
-    if elements.len() == 1 && is_halogen(elements[0]) && prepared.hydrogens[0] == 1 {
+    if elements.len() == 1
+        && crate::molecule::utils::is_halogen(elements[0])
+        && prepared.hydrogens[0] == 1
+    {
         return Some(AcidSite::Halide(0));
     }
     prepared

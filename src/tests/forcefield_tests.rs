@@ -19,7 +19,7 @@ mod tests {
     /// finishes with switched off -- what these tests want is a structure
     /// the force field has *not* seen, since a relaxed one is already at
     /// the minimum they are checking the minimiser can find.
-    fn embedded(smiles: &str) -> crate::molecule::molecule3d::Molecule3D {
+    fn embedded(smiles: &str) -> crate::molecule::molecular_geometry::MolecularGeometry {
         let config = crate::molecule::embed::EmbedConfig {
             relax: false,
             ..Default::default()
@@ -273,7 +273,7 @@ mod minimize_observer {
     use crate::prelude::*;
     use std::ops::ControlFlow;
 
-    fn distorted(smiles: &str) -> Molecule3D {
+    fn distorted(smiles: &str) -> MolecularGeometry {
         let mut molecule = MolecularGraph::from_smiles_single(smiles)
             .unwrap()
             .embed_3d()

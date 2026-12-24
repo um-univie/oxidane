@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::{
-    atom::Atom, molecule::bond::BondAngle, molecule::molecule3d::Molecule3D, molecule::traits::*,
-    vector::Vector3D,
+    atom::Atom, molecule::bond::BondAngle, molecule::molecular_geometry::MolecularGeometry,
+    molecule::traits::*, vector::Vector3D,
 };
 use chemistry_consts::ElementProperties;
 use std::fs::File;
@@ -12,15 +12,15 @@ use std::num::ParseFloatError;
 use rayon::prelude::*;
 
 pub struct MolecularSystem {
-    pub molecules: Vec<Molecule3D>,
+    pub molecules: Vec<MolecularGeometry>,
 }
 
 impl MolecularSystem {
-    pub fn new(molecules: Vec<Molecule3D>) -> Self {
+    pub fn new(molecules: Vec<MolecularGeometry>) -> Self {
         MolecularSystem { molecules }
     }
     pub fn from_xyz<P: AsRef<Path>>(path: P) -> MolecularSystem {
-        let Ok(molecules) = Molecule3D::from_xyz(&path) else {
+        let Ok(molecules) = MolecularGeometry::from_xyz(&path) else {
             panic!("Could not parse XYZ file");
         };
         MolecularSystem::new(molecules)
@@ -50,7 +50,7 @@ impl MolecularSystem {
                             .par_iter()
                             .map(|line| extract_atom_pdb(line).expect("Could not parse Atom"))
                             .collect();
-                        Molecule3D::from_atoms(&atoms)
+                        MolecularGeometry::from_atoms(&atoms)
                     })
                     .collect(),
             }
@@ -63,13 +63,13 @@ impl MolecularSystem {
                             .par_iter()
                             .map(|line| extract_atom_cif(line).expect("Could not parse Atom"))
                             .collect();
-                        Molecule3D::from_atoms(&atoms)
+                        MolecularGeometry::from_atoms(&atoms)
                     })
                     .collect(),
             }
         } else {
             MolecularSystem {
-                molecules: vec![Molecule3D::default()],
+                molecules: vec![MolecularGeometry::default()],
             }
         }
     }

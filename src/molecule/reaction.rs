@@ -60,7 +60,10 @@ use crate::io::{
 use crate::molecule::aromaticity::MoleculeAromaticity;
 use crate::molecule::base::{MoleculeCore, charge_valency_shift, saturating_valency};
 use crate::molecule::bond::BondOrder;
-use crate::molecule::chirality::{ChiralClass, index_sorted_neighbors, tetrahedral_tag_for_order};
+use crate::molecule::chirality::{
+    ChiralClass, cis_trans_partner, cis_trans_reference, cis_trans_substituents,
+    index_sorted_neighbors, tetrahedral_tag_for_order,
+};
 use crate::molecule::molecular_graph::MolecularGraph;
 
 /// Helper returning standard chemical element symbol from atomic number.
@@ -772,8 +775,8 @@ fn refined_colours(molecule: &MolecularGraph) -> Vec<usize> {
 /// Carries cis/trans tags through a rewrite. `final_of` gives where each atom
 /// of `original` ended up in `product`, if it survived.
 ///
-/// An end's tag is read against its first single-bonded neighbour, its
-/// carrier, and the two ends' tags say whether their carriers are cis or
+/// An end's tag is read against its reference substituent
+/// ([`cis_trans_reference`]), its carrier, and the two ends' tags say whether their carriers are cis or
 /// trans. So a rewrite changes nothing unless it changes a carrier, and then
 /// where the new carrier stands decides: the end's other substituent stands
 /// opposite the old carrier, and a newcomer stands where the neighbour it
@@ -793,12 +796,10 @@ fn carry_cis_trans(
         .enumerate()
         .filter_map(|(atom, &at)| at.map(|at| (at, atom)))
         .collect();
-    let singles = |molecule: &MolecularGraph, atom: usize| -> Vec<usize> {
-        molecule.atom_bonds()[atom]
-            .iter()
-            .filter(|bond| bond.bond_order() != BondOrder::Double)
-            .map(|bond| bond.target())
-            .collect()
+    let singles = |molecule: &MolecularGraph, atom: usize, partner: Option<usize>| -> Vec<usize> {
+        partner.map_or_else(Vec::new, |partner| {
+            cis_trans_substituents(&molecule.atom_bonds()[atom], partner).collect()
+        })
     };
     let mut updates = Vec::new();
     for (atom, &class) in classes.iter().enumerate() {
@@ -810,14 +811,12 @@ fn carry_cis_trans(
         let Some(at) = final_of[atom] else {
             continue;
         };
-        let partner = original.atom_bonds()[atom]
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .and_then(|bond| final_of[bond.target()]);
+        let partner_before = cis_trans_partner(original, atom);
+        let partner = partner_before.and_then(|partner| final_of[partner]);
         let still_double = partner
             .is_some_and(|partner| bond_order_in(product, at, partner) == Some(BondOrder::Double));
-        let before = singles(original, atom);
-        let after = singles(product, at);
+        let before = singles(original, atom, partner_before);
+        let after = singles(product, at, partner);
         let same_side = match (still_double, before.first(), after.first()) {
             (true, Some(&old), Some(&new)) => match origin.get(&new) {
                 Some(&was) if was == old => Some(true),
@@ -2072,12 +2071,8 @@ impl ReactionSmarts {
             }
             // `F/C=C\F` is cis: both bonds point the same way read outwards.
             let mut cis = i_up == j_up;
-            let reference = |end: usize, other: usize| {
-                product.atom_bonds()[end]
-                    .iter()
-                    .find(|bond| bond.bond_order() != BondOrder::Double && bond.target() != other)
-                    .map(|bond| bond.target())
-            };
+            let reference =
+                |end: usize, other: usize| cis_trans_reference(&product.atom_bonds()[end], other);
             let (Some(reference_b), Some(reference_c)) = (reference(b, c), reference(c, b)) else {
                 continue;
             };

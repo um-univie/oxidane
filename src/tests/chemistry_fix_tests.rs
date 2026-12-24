@@ -4,7 +4,7 @@
 use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
 use crate::io::parse_sdf_file;
 use crate::molecular_formula::MolecularFormula;
-use crate::molecule::Molecule3D;
+use crate::molecule::MolecularGeometry;
 use crate::molecule::charges::gasteiger_charges;
 use crate::molecule::descriptors::MolecularDescriptors;
 use crate::molecule::graph::AtomLabelImplicitHydrogens;
@@ -44,7 +44,7 @@ fn benzene_sdf(bond_type: u8, tail: &str) -> String {
 
 fn sdf_smiles(sdf: &str) -> Result<Vec<String>, crate::io::SDFParseError> {
     let entries = parse_sdf_file(Cursor::new(sdf.to_string()))?;
-    Ok(Molecule3D::from_sdf_entries(entries)?
+    Ok(MolecularGeometry::from_sdf_entries(entries)?
         .iter()
         .map(|molecule| molecule.to_smiles())
         .collect())
@@ -73,7 +73,7 @@ fn every_frame_of_an_xyz_is_its_own_molecule() {
     let frame = "3\nwater\nO 0.0 0.0 0.0\nH 0.96 0.0 0.0 0.1\nH -0.24 0.93 0.0\n";
     let path = std::env::temp_dir().join(format!("oxidane-frames-{}.xyz", std::process::id()));
     std::fs::write(&path, format!("{frame}{frame}")).unwrap();
-    let molecules = Molecule3D::from_xyz(&path).unwrap();
+    let molecules = MolecularGeometry::from_xyz(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(molecules.len(), 2);
     assert!(molecules.iter().all(|molecule| molecule.len() == 3));

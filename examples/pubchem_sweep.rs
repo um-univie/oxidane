@@ -19,6 +19,10 @@
 //! * one CID-seeded atom permutation, written out and read back, preserves
 //!   ordinary canonical SMILES,
 //!   normalized tautomer SMILES and tautomer keys for every component,
+//! * the permuted molecule written with Kekulé bonds, and with every hydrogen
+//!   count in brackets, gives the same canonical SMILES; written with its
+//!   semipolar bonds charge-separated, which is another graph, it gives the
+//!   same normalized tautomer,
 //! * the canonical SMILES, read back, has the key its input had,
 //! * a record of several components, keyed as one molecule the way the default
 //!   key pools it, keeps that key under a permutation of all its atoms,
@@ -125,7 +129,7 @@ struct Counts {
     canonical_permutation: AtomicU64,
     canonical_kekule: AtomicU64,
     canonical_hydrogens: AtomicU64,
-    canonical_semipolar: AtomicU64,
+    normalized_semipolar: AtomicU64,
     tautomer_permutation: AtomicU64,
     key_permutation: AtomicU64,
     /// The canonical SMILES, read back, keyed differently from its input.
@@ -134,7 +138,6 @@ struct Counts {
     record_key_permutation: AtomicU64,
     record_key_canonical: AtomicU64,
     record_key: AtomicU64,
-    nonconverged: AtomicU64,
     /// The parent compound's promises; see `check_parent`.
     parent_reparse: AtomicU64,
     parent_idempotence: AtomicU64,
@@ -163,14 +166,13 @@ impl Counts {
             (&self.canonical_permutation, &other.canonical_permutation),
             (&self.canonical_kekule, &other.canonical_kekule),
             (&self.canonical_hydrogens, &other.canonical_hydrogens),
-            (&self.canonical_semipolar, &other.canonical_semipolar),
+            (&self.normalized_semipolar, &other.normalized_semipolar),
             (&self.tautomer_permutation, &other.tautomer_permutation),
             (&self.key_permutation, &other.key_permutation),
             (&self.key_canonical, &other.key_canonical),
             (&self.record_key_permutation, &other.record_key_permutation),
             (&self.record_key_canonical, &other.record_key_canonical),
             (&self.record_key, &other.record_key),
-            (&self.nonconverged, &other.nonconverged),
             (&self.parent_reparse, &other.parent_reparse),
             (&self.parent_idempotence, &other.parent_idempotence),
             (&self.parent_permutation, &other.parent_permutation),
@@ -203,14 +205,13 @@ impl Counts {
             &self.canonical_permutation,
             &self.canonical_kekule,
             &self.canonical_hydrogens,
-            &self.canonical_semipolar,
+            &self.normalized_semipolar,
             &self.tautomer_permutation,
             &self.key_permutation,
             &self.key_canonical,
             &self.record_key_permutation,
             &self.record_key_canonical,
             &self.record_key,
-            &self.nonconverged,
             &self.parent_reparse,
             &self.parent_idempotence,
             &self.parent_permutation,
@@ -281,8 +282,8 @@ impl Counts {
             self.canonical_hydrogens.load(Ordering::Relaxed)
         );
         println!(
-            "  canonical_semipolar : {}",
-            self.canonical_semipolar.load(Ordering::Relaxed)
+            "  normalized_semipolar : {}",
+            self.normalized_semipolar.load(Ordering::Relaxed)
         );
         println!(
             "  tautomer_permutation : {}",
@@ -305,10 +306,6 @@ impl Counts {
             self.record_key_canonical.load(Ordering::Relaxed)
         );
         println!("  record_key : {}", self.record_key.load(Ordering::Relaxed));
-        println!(
-            "  did not converge       : {}",
-            self.nonconverged.load(Ordering::Relaxed)
-        );
         for (label, counter) in [
             ("parent_reparse", &self.parent_reparse),
             ("parent_idempotence", &self.parent_idempotence),
@@ -418,9 +415,10 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
             );
         }
         // The other notational freedoms, each applied to the permuted
-        // molecule: Kekule bonds for an aromatic system, every hydrogen count
-        // written in brackets, and semipolar bonds written charge-separated.
-        // Each writing must canonicalize to the same string.
+        // molecule: Kekule bonds for an aromatic system and every hydrogen
+        // count written in brackets. Each writing must canonicalize to the
+        // same string. Semipolar bonds written charge-separated are another
+        // graph, which the normalized tautomer merges (below).
         let writings = [
             (
                 &counts.canonical_kekule,
@@ -431,11 +429,6 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
                 &counts.canonical_hydrogens,
                 "canonical_hydrogens",
                 bracket_writing(&permuted.to_smiles()),
-            ),
-            (
-                &counts.canonical_semipolar,
-                "canonical_semipolar",
-                semipolar_writing(&permuted),
             ),
         ];
         for (counter, label, writing) in writings {
@@ -471,7 +464,6 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
             Err(error) => {
                 let (counter, label) = match error {
                     NormalizationError::NoAssignment => (&counts.no_answer, "no answer"),
-                    NormalizationError::DidNotConverge => (&counts.nonconverged, "nonconvergence"),
                     NormalizationError::ImpossibleValence(_) => {
                         (&counts.impossible, "impossible valence")
                     }
@@ -490,6 +482,16 @@ fn check(cid: &str, smiles: &str, rules: &TautomerRules, counts: &Counts, option
         if permuted_normal.as_deref() != Some(written.as_str()) {
             counts.tautomer_permutation.fetch_add(1, Ordering::Relaxed);
             eprintln!("tautomer_permutation\t{cid}\t{smiles}\t{written}\t{permuted_normal:?}");
+        }
+        if let Some(writing) = semipolar_writing(&permuted) {
+            let found = MolecularGraph::from_smiles_single(&writing)
+                .ok()
+                .and_then(|reread| normalize(&reread, rules))
+                .map(|again| again.to_smiles());
+            if found.as_deref() != Some(written.as_str()) {
+                counts.normalized_semipolar.fetch_add(1, Ordering::Relaxed);
+                eprintln!("normalized_semipolar\t{cid}\t{smiles}\t{writing}\t{written}\t{found:?}");
+            }
         }
 
         if MolecularFormula::from_molecule(&normal) != MolecularFormula::from_molecule(molecule) {
@@ -964,6 +966,9 @@ fn main() {
             }
         });
 
+        // Dropped on a panic as well, which would otherwise leave the scope
+        // waiting for the reporter.
+        let _finish = SetOnDrop(&finished);
         spans.par_iter().enumerate().for_each(|(worker, span)| {
             let local = Counts::default();
             let mut at = 0usize;
@@ -996,8 +1001,6 @@ fn main() {
             in_flight.record[worker].store(u64::MAX, Ordering::Relaxed);
             counts.merge(&local);
         });
-
-        finished.store(true, Ordering::Relaxed);
     });
 
     counts.report(started.elapsed().as_secs_f64());
@@ -1012,7 +1015,7 @@ fn main() {
         &counts.canonical_permutation,
         &counts.canonical_kekule,
         &counts.canonical_hydrogens,
-        &counts.canonical_semipolar,
+        &counts.normalized_semipolar,
         &counts.tautomer_permutation,
         &counts.key_permutation,
         &counts.key_canonical,
@@ -1022,7 +1025,6 @@ fn main() {
         &counts.key,
         &counts.panics,
         &counts.oversize,
-        &counts.nonconverged,
         &counts.parent_reparse,
         &counts.parent_idempotence,
         &counts.parent_permutation,
@@ -1033,6 +1035,15 @@ fn main() {
     .any(|count| count.load(Ordering::Relaxed) != 0)
     {
         std::process::exit(1);
+    }
+}
+
+/// Sets its flag when it goes out of scope.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 

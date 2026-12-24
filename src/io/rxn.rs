@@ -26,7 +26,7 @@ use std::fmt;
 
 use crate::graph_algorithms::mol_canonization::{canonize_mol, canonize_mol_with_atom_classes};
 use crate::io::{MOLParseError, SDFParseError, SMILESParseError, parse_sdf_file};
-use crate::molecule::{MolecularGraph, Molecule3D};
+use crate::molecule::{MolecularGeometry, MolecularGraph};
 use crate::prelude::*;
 
 /// Why a reaction could not be read.
@@ -126,7 +126,7 @@ impl ReactionRecord {
     /// line, then one `$MOL` block for each reactant, then each product, then
     /// each agent where the counts line names agents. Hydrogens the blocks
     /// leave implicit are added and the atom-atom mapping column becomes the
-    /// atom classes, as in [`Molecule3D::from_sdf`].
+    /// atom classes, as in [`MolecularGeometry::from_sdf`].
     pub fn from_rxn(rxn: &str) -> Result<Self, ReactionRecordError> {
         let lines: Vec<&str> = rxn.lines().collect();
         let start = lines
@@ -306,7 +306,7 @@ fn read_mol_block(block: &str) -> Result<MolecularGraph, ReactionRecordError> {
         }
     };
     let entries = parse_sdf_file(std::io::Cursor::new(block.as_bytes())).map_err(to_error)?;
-    let mut molecules = Molecule3D::from_sdf_entries(entries).map_err(to_error)?;
+    let mut molecules = MolecularGeometry::from_sdf_entries(entries).map_err(to_error)?;
     if molecules.len() != 1 {
         return Err(ReactionRecordError::Count {
             expected: 1,

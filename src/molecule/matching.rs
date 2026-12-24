@@ -111,8 +111,8 @@ pub fn maximum_matching_from(
     }
 
     let adjacency = Adjacency::from_lists(&adjacency);
-    let mut workspace = SearchWorkspace::new(vertex_count);
-    let mut state = Search::new(&adjacency, &alive, &mut workspace);
+    let mut workspace = SearchWorkspace::new(vertex_count, 0);
+    let mut state = Search::new(&adjacency, &alive, None, &mut workspace);
 
     for root in roots {
         if matched[root].is_some() {
@@ -180,28 +180,73 @@ impl std::ops::Index<usize> for Adjacency {
     }
 }
 
+/// The flag of a membership that is never switched off.
+const ALWAYS: usize = usize::MAX;
+
+/// The internals (or copies) of each problem vertex in the f-factor gadget,
+/// held as a group rather than as edges.
+///
+/// Tutte's gadget joins every internal of a vertex to every external of it, so
+/// a vertex of degree `d` with `k` internals costs `d·k` edges, and a vertex
+/// that sees the whole molecule (the normalizer's charge pool) makes the gadget
+/// quadratic in the molecule. The internals of one vertex are twins: they have
+/// the same neighbours, and a decision switches an external's edges to all of
+/// them off at once. The search therefore treats a group as a whole: in one
+/// search every member is labelled at most once, through a cursor, and the
+/// outer members of each side are merged into one blossom as soon as both
+/// sides have one, so a group costs its size per search instead of `d·k`.
+#[derive(Default)]
+struct Groups {
+    /// Each group's internals or copies.
+    owns: Vec<Vec<usize>>,
+    /// Each group's externals, with the flag of the membership in `alive`.
+    members: Vec<Vec<(usize, usize)>>,
+    /// The groups of each gadget vertex, with the flag of the membership; an
+    /// internal's own group has `ALWAYS`.
+    of_vertex: Vec<Vec<(usize, usize)>>,
+}
+
 /// Owned by the matching problem, not by an individual augmentation. Repairs
 /// edit the same graph repeatedly and can reuse all of these allocations.
 struct SearchWorkspace {
     parent: Vec<usize>,
     base: Vec<usize>,
     in_queue: Vec<bool>,
-    blossom: Vec<bool>,
+    /// The blossom base of each union-find root; `base` holds the
+    /// union-find parents.
+    base_of: Vec<usize>,
     queue: Vec<usize>,
     seen: Vec<bool>,
     touched: Vec<usize>,
+    /// The vertices a contraction walks over, merged once both walks end.
+    on_cycle: Vec<usize>,
+    /// Per group: how far the cursors over its internals and its externals
+    /// have gone, and its outer internals and outer externals.
+    cursor_owns: Vec<usize>,
+    cursor_members: Vec<usize>,
+    outer_owns: Vec<Vec<usize>>,
+    outer_members: Vec<Vec<usize>>,
+    groups_touched: Vec<usize>,
+    group_touched: Vec<bool>,
 }
 
 impl SearchWorkspace {
-    fn new(vertex_count: usize) -> Self {
+    fn new(vertex_count: usize, group_count: usize) -> Self {
         Self {
+            cursor_owns: vec![0; group_count],
+            cursor_members: vec![0; group_count],
+            outer_owns: vec![Vec::new(); group_count],
+            outer_members: vec![Vec::new(); group_count],
+            groups_touched: Vec::new(),
+            group_touched: vec![false; group_count],
             parent: vec![usize::MAX; vertex_count],
             base: vec![0; vertex_count],
             in_queue: vec![false; vertex_count],
-            blossom: vec![false; vertex_count],
+            base_of: vec![0; vertex_count],
             queue: Vec::with_capacity(vertex_count),
             seen: vec![false; vertex_count],
             touched: Vec::new(),
+            on_cycle: Vec::new(),
         }
     }
 }
@@ -211,77 +256,129 @@ struct Search<'a> {
     adjacency: &'a Adjacency,
     /// The factor graph stays fixed while decisions disable individual edges.
     alive: &'a [bool],
+    groups: Option<&'a Groups>,
     parent: &'a mut Vec<usize>,
     base: &'a mut Vec<usize>,
     in_queue: &'a mut Vec<bool>,
-    blossom: &'a mut Vec<bool>,
+    base_of: &'a mut Vec<usize>,
     queue: &'a mut Vec<usize>,
     /// LCA scratch is cleared through `touched`, even across failed repairs.
     seen: &'a mut Vec<bool>,
     touched: &'a mut Vec<usize>,
+    on_cycle: &'a mut Vec<usize>,
+    cursor_owns: &'a mut Vec<usize>,
+    cursor_members: &'a mut Vec<usize>,
+    outer_owns: &'a mut Vec<Vec<usize>>,
+    outer_members: &'a mut Vec<Vec<usize>>,
+    groups_touched: &'a mut Vec<usize>,
+    group_touched: &'a mut Vec<bool>,
 }
 
 impl<'a> Search<'a> {
     fn new(
         adjacency: &'a Adjacency,
         alive: &'a [bool],
+        groups: Option<&'a Groups>,
         workspace: &'a mut SearchWorkspace,
     ) -> Self {
         let SearchWorkspace {
             parent,
             base,
             in_queue,
-            blossom,
+            base_of,
             queue,
             seen,
             touched,
+            on_cycle,
+            cursor_owns,
+            cursor_members,
+            outer_owns,
+            outer_members,
+            groups_touched,
+            group_touched,
         } = workspace;
         Self {
             vertex_count: adjacency.len(),
             adjacency,
             alive,
+            groups,
             parent,
             base,
             in_queue,
-            blossom,
+            base_of,
             queue,
             seen,
             touched,
+            on_cycle,
+            cursor_owns,
+            cursor_members,
+            outer_owns,
+            outer_members,
+            groups_touched,
+            group_touched,
         }
     }
 }
 
 impl Search<'_> {
-    /// The lowest common ancestor of two vertices in the alternating forest.
-    fn lowest_common_ancestor(
-        &mut self,
-        matched: &[Option<usize>],
-        mut a: usize,
-        mut b: usize,
-    ) -> usize {
+    /// The blossom base a vertex belongs to: the base of its union-find set,
+    /// found with path halving.
+    fn base_of_vertex(&mut self, mut vertex: usize) -> usize {
+        while self.base[vertex] != vertex {
+            self.base[vertex] = self.base[self.base[vertex]];
+            vertex = self.base[vertex];
+        }
+        self.base_of[vertex]
+    }
+
+    /// Merges the blossom containing `vertex` into the one based at `base`.
+    fn merge_into(&mut self, vertex: usize, base: usize) {
+        let mut root = vertex;
+        while self.base[root] != root {
+            root = self.base[root];
+        }
+        let mut target = base;
+        while self.base[target] != target {
+            target = self.base[target];
+        }
+        self.base[root] = target;
+        self.base_of[target] = base;
+    }
+
+    /// The lowest common ancestor of two outer vertices in the alternating
+    /// tree. The two paths towards the root are walked in turn, one blossom
+    /// base at a time, and the walk stops at the first base reached from both
+    /// sides, so it costs the length of the new blossom, not the depth of the
+    /// tree.
+    fn lowest_common_ancestor(&mut self, matched: &[Option<usize>], a: usize, b: usize) -> usize {
         for &vertex in self.touched.iter() {
             self.seen[vertex] = false;
         }
         self.touched.clear();
+        let mut ends = [Some(a), Some(b)];
+        let mut side = 0;
         loop {
-            a = self.base[a];
-            self.seen[a] = true;
-            self.touched.push(a);
-            match matched[a] {
-                Some(partner) => a = self.parent[partner],
-                None => break,
+            if let Some(vertex) = ends[side] {
+                let base = self.base_of_vertex(vertex);
+                if self.seen[base] {
+                    return base;
+                }
+                self.seen[base] = true;
+                self.touched.push(base);
+                ends[side] = matched[base].map(|partner| self.parent[partner]);
             }
-        }
-        loop {
-            b = self.base[b];
-            if self.seen[b] {
-                return b;
-            }
-            b = self.parent[matched[b].expect("only matched vertices continue the path")];
+            side ^= 1;
         }
     }
 
-    /// Marks every vertex on the odd cycle between `v` and the blossom's base.
+    /// Contracts the odd cycle between `v` and the blossom's base: every
+    /// blossom on the path joins the new one, and every inner vertex on it
+    /// becomes outer and joins the queue (Gabow, J. ACM 23 (1976) 221, with
+    /// the bases in a union-find structure, so a contraction costs the length
+    /// of the path).
+    ///
+    /// The walk can pass through several vertices of one earlier blossom, so
+    /// it only records them; merging at once would end it at the first.
     fn mark_path(
         &mut self,
         matched: &[Option<usize>],
@@ -289,14 +386,129 @@ impl Search<'_> {
         base: usize,
         mut child: usize,
     ) {
-        while self.base[v] != base {
+        while self.base_of_vertex(v) != base {
             let partner = matched[v].expect("a blossom alternates, so this is matched");
-            self.blossom[self.base[v]] = true;
-            self.blossom[self.base[partner]] = true;
+            self.on_cycle.push(v);
+            self.on_cycle.push(partner);
             self.parent[v] = child;
             child = partner;
             v = self.parent[partner];
         }
+    }
+
+    /// Whether a membership is in the graph.
+    fn is_alive(&self, flag: usize) -> bool {
+        flag == ALWAYS || self.alive[flag]
+    }
+
+    /// Puts an outer vertex on the queue, once, and into the outer lists of
+    /// its groups.
+    fn become_outer(&mut self, vertex: usize) {
+        if self.in_queue[vertex] {
+            return;
+        }
+        self.in_queue[vertex] = true;
+        self.queue.push(vertex);
+        let Some(groups) = self.groups else { return };
+        for &(group, flag) in &groups.of_vertex[vertex] {
+            if !self.is_alive(flag) {
+                continue;
+            }
+            if !self.group_touched[group] {
+                self.group_touched[group] = true;
+                self.groups_touched.push(group);
+            }
+            if flag == ALWAYS {
+                self.outer_owns[group].push(vertex);
+            } else {
+                self.outer_members[group].push(vertex);
+            }
+        }
+    }
+
+    fn is_outer(&self, vertex: usize, root: usize, matched: &[Option<usize>]) -> bool {
+        vertex == root || matched[vertex].is_some_and(|partner| self.parent[partner] != usize::MAX)
+    }
+
+    /// Contracts the blossom closed by the edge between outer `v` and `to`.
+    fn contract(&mut self, matched: &[Option<usize>], v: usize, to: usize) {
+        let base = self.lowest_common_ancestor(matched, v, to);
+        self.on_cycle.clear();
+        self.mark_path(matched, v, base, to);
+        self.mark_path(matched, to, base, v);
+        for position in 0..self.on_cycle.len() {
+            let vertex = self.on_cycle[position];
+            self.merge_into(vertex, base);
+            self.become_outer(vertex);
+        }
+    }
+
+    /// The edges from outer `v` into one of its groups, handled as the explicit
+    /// search would handle each of them. Returns the far end of an augmenting
+    /// path if one is found.
+    fn scan_group(
+        &mut self,
+        groups: &Groups,
+        group: usize,
+        own_side: bool,
+        v: usize,
+        root: usize,
+        matched: &[Option<usize>],
+    ) -> Option<usize> {
+        // Outer vertices on the other side: each edge to one in another
+        // blossom closes a blossom. Afterwards all of them share `v`'s
+        // blossom, and since blossoms only grow, one of them stands for all.
+        let mut outer = std::mem::take(if own_side {
+            &mut self.outer_members[group]
+        } else {
+            &mut self.outer_owns[group]
+        });
+        for &other in &outer {
+            if matched[v] != Some(other) && self.base_of_vertex(v) != self.base_of_vertex(other) {
+                self.contract(matched, v, other);
+            }
+        }
+        outer.truncate(1);
+        let slot = if own_side {
+            &mut self.outer_members[group]
+        } else {
+            &mut self.outer_owns[group]
+        };
+        outer.append(slot);
+        *slot = outer;
+        // Unlabelled vertices on the other side, each labelled once per
+        // search.
+        loop {
+            let other = if own_side {
+                let Some(&(external, flag)) = groups.members[group].get(self.cursor_members[group])
+                else {
+                    break;
+                };
+                self.cursor_members[group] += 1;
+                if !self.is_alive(flag) {
+                    continue;
+                }
+                external
+            } else {
+                let Some(&own) = groups.owns[group].get(self.cursor_owns[group]) else {
+                    break;
+                };
+                self.cursor_owns[group] += 1;
+                own
+            };
+            if matched[v] == Some(other)
+                || self.parent[other] != usize::MAX
+                || self.is_outer(other, root, matched)
+            {
+                continue;
+            }
+            self.parent[other] = v;
+            match matched[other] {
+                None => return Some(other),
+                Some(partner) => self.become_outer(partner),
+            }
+        }
+        None
     }
 
     /// Grows the alternating tree from `root`, returning the far end of an
@@ -307,9 +519,19 @@ impl Search<'_> {
         for (vertex, base) in self.base.iter_mut().enumerate() {
             *base = vertex;
         }
+        for (vertex, base) in self.base_of.iter_mut().enumerate() {
+            *base = vertex;
+        }
+        for &group in self.groups_touched.iter() {
+            self.group_touched[group] = false;
+            self.cursor_owns[group] = 0;
+            self.cursor_members[group] = 0;
+            self.outer_owns[group].clear();
+            self.outer_members[group].clear();
+        }
+        self.groups_touched.clear();
         self.queue.clear();
-        self.queue.push(root);
-        self.in_queue[root] = true;
+        self.become_outer(root);
 
         let mut head = 0;
         while head < self.queue.len() {
@@ -323,37 +545,31 @@ impl Search<'_> {
                 }
 
                 // Same blossom, or the edge we came in on: nothing to learn.
-                if self.base[v] == self.base[to] || matched[v] == Some(to) {
+                if self.base_of_vertex(v) == self.base_of_vertex(to) || matched[v] == Some(to) {
                     continue;
                 }
 
-                if to == root
-                    || (matched[to].is_some() && self.parent[matched[to].unwrap()] != usize::MAX)
-                {
+                if self.is_outer(to, root, matched) {
                     // An odd cycle: contract it and carry on.
-                    let base = self.lowest_common_ancestor(matched, v, to);
-                    self.blossom.iter_mut().for_each(|b| *b = false);
-                    self.mark_path(matched, v, base, to);
-                    self.mark_path(matched, to, base, v);
-                    for vertex in 0..self.vertex_count {
-                        if self.blossom[self.base[vertex]] {
-                            self.base[vertex] = base;
-                            if !self.in_queue[vertex] {
-                                self.in_queue[vertex] = true;
-                                self.queue.push(vertex);
-                            }
-                        }
-                    }
+                    self.contract(matched, v, to);
                 } else if self.parent[to] == usize::MAX {
                     self.parent[to] = v;
                     match matched[to] {
                         None => return Some(to), // augmenting path found
-                        Some(partner) => {
-                            if !self.in_queue[partner] {
-                                self.in_queue[partner] = true;
-                                self.queue.push(partner);
-                            }
-                        }
+                        Some(partner) => self.become_outer(partner),
+                    }
+                }
+            }
+            if let Some(groups) = self.groups {
+                for position in 0..groups.of_vertex[v].len() {
+                    let (group, flag) = groups.of_vertex[v][position];
+                    if !self.is_alive(flag) {
+                        continue;
+                    }
+                    if let Some(last) =
+                        self.scan_group(groups, group, flag == ALWAYS, v, root, matched)
+                    {
+                        return Some(last);
                     }
                 }
             }
@@ -668,8 +884,34 @@ impl DegreeConstrainedInstance {
     /// that way, and to the opposite otherwise. Every edge not named is left to
     /// the solver.
     pub fn select(&mut self, priority: &[(usize, bool)]) -> Vec<bool> {
-        self.factor.alive.copy_from_slice(&self.settled_alive);
         self.factor.matched.copy_from_slice(&self.settled_matching);
+        self.decide(priority)
+    }
+
+    /// [`Self::select`], starting from the gadget matching of an earlier
+    /// selection ([`Self::matching`]) instead of the first solve's. The answer
+    /// is the same; only the decisions the start disagrees with cost a
+    /// search, so a selection close to the start is found in a few.
+    pub fn select_from(
+        &mut self,
+        priority: &[(usize, bool)],
+        start: &[Option<usize>],
+    ) -> Vec<bool> {
+        if start.len() == self.factor.matched.len() {
+            self.factor.matched.copy_from_slice(start);
+        } else {
+            self.factor.matched.copy_from_slice(&self.settled_matching);
+        }
+        self.decide(priority)
+    }
+
+    /// The gadget matching the last selection left, to start a later one from.
+    pub fn matching(&self) -> Vec<Option<usize>> {
+        self.factor.matched.clone()
+    }
+
+    fn decide(&mut self, priority: &[(usize, bool)]) -> Vec<bool> {
+        self.factor.alive.copy_from_slice(&self.settled_alive);
         self.decided.iter_mut().for_each(|seen| *seen = false);
         self.room.copy_from_slice(&self.settled_room);
         self.out_of_reach
@@ -770,6 +1012,10 @@ enum Ends {
 /// ends; held by a copy, taken at both. Two copied vertices are never made
 /// neighbours, so every edge is one of the two kinds.
 ///
+/// The edges between externals and internals are not stored: the internals of
+/// one vertex are kept as a group, which the search handles as a whole (see
+/// [`Groups`]), so the gadget is linear in the problem.
+///
 /// The point of holding it rather than rebuilding it is the lexicographic pass,
 /// which decides one edge at a time and asks after each whether the rest can
 /// still be solved. Rebuilding meant a matching from nothing per question --
@@ -781,9 +1027,13 @@ enum Ends {
 /// gadget has some six thousand vertices, and the pass asks a thousand
 /// questions of it. That record cost minutes; it now costs half a second.
 struct Factor {
-    /// `(neighbour, gadget edge)` per gadget vertex.
+    /// `(neighbour, gadget edge)` per gadget vertex: the edges joining the
+    /// two externals of an edge of the problem.
     adjacency: Adjacency,
-    /// Which gadget edges are still in the graph.
+    /// The internals or copies of each problem vertex and their externals.
+    groups: Groups,
+    /// Which gadget edges, then which group memberships, are still in the
+    /// graph.
     alive: Vec<bool>,
     /// Gadget vertices, externals first, then each problem vertex's own.
     vertex_count: usize,
@@ -889,26 +1139,39 @@ impl Factor {
         };
         let mut owner = vec![usize::MAX; gadget_vertices];
         let mut first_own = vec![0usize; vertex_count];
+        let mut groups = Groups {
+            owns: vec![Vec::new(); vertex_count],
+            members: vec![Vec::new(); vertex_count],
+            of_vertex: vec![Vec::new(); gadget_vertices],
+        };
+        let mut flag = gadget_edges.len();
         for vertex in 0..vertex_count {
             first_own[vertex] = gadget_vertices;
             for _ in 0..own_count(vertex) {
                 let own = gadget_vertices;
                 gadget_vertices += 1;
                 owner.push(vertex);
+                groups.owns[vertex].push(own);
+                groups.of_vertex.push(vec![(vertex, ALWAYS)]);
+            }
+            if own_count(vertex) > 0 {
                 for &external in &externals[external_start[vertex]..external_start[vertex + 1]] {
-                    gadget_edges.push((external, own));
+                    groups.members[vertex].push((external, flag));
+                    groups.of_vertex[external].push((vertex, flag));
+                    flag += 1;
                 }
             }
         }
         if gadget_vertices == 0 {
             return Some(Factor {
+                groups,
                 adjacency: Adjacency::from_edges(0, &[]),
                 alive: Vec::new(),
                 vertex_count: 0,
                 ends,
                 owner,
                 matched: Vec::new(),
-                workspace: SearchWorkspace::new(0),
+                workspace: SearchWorkspace::new(0, 0),
                 switched: Vec::new(),
             });
         }
@@ -968,13 +1231,14 @@ impl Factor {
             }
         }
         Some(Factor {
-            alive: vec![true; gadget_edges.len()],
+            alive: vec![true; flag],
             adjacency,
+            workspace: SearchWorkspace::new(gadget_vertices, vertex_count),
+            groups,
             vertex_count: gadget_vertices,
             ends,
             owner,
             matched,
-            workspace: SearchWorkspace::new(gadget_vertices),
             switched: Vec::new(),
         })
     }
@@ -1032,7 +1296,26 @@ impl Factor {
     }
 
     fn search(&mut self) -> Search<'_> {
-        Search::new(&self.adjacency, &self.alive, &mut self.workspace)
+        Search::new(
+            &self.adjacency,
+            &self.alive,
+            Some(&self.groups),
+            &mut self.workspace,
+        )
+    }
+
+    /// Switches off the memberships of `external` in the groups `select`
+    /// names, recording what changed in `switched` when `record` is set.
+    fn close_groups(&mut self, external: usize, select: impl Fn(usize) -> bool, record: bool) {
+        for position in 0..self.groups.of_vertex[external].len() {
+            let (group, flag) = self.groups.of_vertex[external][position];
+            if select(group) && self.alive[flag] {
+                self.alive[flag] = false;
+                if record {
+                    self.switched.push(flag);
+                }
+            }
+        }
     }
 
     /// Writes a decision into the gadget, so no later search can undo it.
@@ -1050,23 +1333,13 @@ impl Factor {
             Ends::Shared { external, supplier } => {
                 // Taking it closes the way to the internals, leaving it the way
                 // to the copies.
-                for position in 0..self.adjacency[external].len() {
-                    let (own, edge) = self.adjacency[external][position];
-                    if (self.owner[own] == supplier) != taken {
-                        self.alive[edge] = false;
-                    }
-                }
+                self.close_groups(external, |group| (group == supplier) != taken, false);
                 return;
             }
         };
         if taken {
             for external in [a, b] {
-                for position in 0..self.adjacency[external].len() {
-                    let (_, edge) = self.adjacency[external][position];
-                    if edge != pair {
-                        self.alive[edge] = false;
-                    }
-                }
+                self.close_groups(external, |_| true, false);
             }
         } else {
             self.alive[pair] = false;
@@ -1094,13 +1367,7 @@ impl Factor {
                 let Some(partner) = self.matched[external] else {
                     return false;
                 };
-                for position in 0..self.adjacency[external].len() {
-                    let (own, edge) = self.adjacency[external][position];
-                    if (self.owner[own] == supplier) != wanted && self.alive[edge] {
-                        self.alive[edge] = false;
-                        self.switched.push(edge);
-                    }
-                }
+                self.close_groups(external, |group| (group == supplier) != wanted, true);
                 self.matched[external] = None;
                 self.matched[partner] = None;
                 if self.repair(external) {
@@ -1127,13 +1394,7 @@ impl Factor {
                 (partner_b, Some(b)),
             ];
             for external in [a, b] {
-                for position in 0..self.adjacency[external].len() {
-                    let (_, edge) = self.adjacency[external][position];
-                    if edge != pair && self.alive[edge] {
-                        self.alive[edge] = false;
-                        self.switched.push(edge);
-                    }
-                }
+                self.close_groups(external, |_| true, true);
             }
             self.matched[a] = Some(b);
             self.matched[b] = Some(a);
@@ -1192,13 +1453,99 @@ mod workspace_tests {
     /// priorities that require both successful and failed repair attempts.
     #[test]
     fn reused_search_matches_exhaustive_lexicographic_optima() {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(0x5C_A7C4);
-        for case in 0..600 {
-            let vertices = rng.random_range(2..=7);
-            let edge_count = rng.random_range(1..=10);
+        exhaustive_lexicographic_cases(0x5C_A7C4, 600, 2..=7, 1..=10, false);
+    }
+
+    /// The same with one hub joined to most edges, as the normalizer's charge
+    /// pool is, so that groups of many internals or copies meet blossoms
+    /// through both their sides.
+    /// Blossoms nest only in larger graphs, and a search started from a
+    /// matching that is not greedy meets them more often: the size of a
+    /// maximum matching against dynamic programming over vertex subsets.
+    #[test]
+    fn maximum_matching_size_matches_subset_dynamic_programming() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0x00B1_0550);
+        for case in 0..2000 {
+            let vertices = rng.random_range(2..=18usize);
+            let density = rng.random_range(0.08..0.45);
+            let mut edges = Vec::new();
+            for a in 0..vertices {
+                for b in a + 1..vertices {
+                    if rng.random_bool(density) {
+                        edges.push((a, b));
+                    }
+                }
+            }
+            let mut adjacent = vec![0u32; vertices];
+            for &(a, b) in &edges {
+                adjacent[a] |= 1 << b;
+                adjacent[b] |= 1 << a;
+            }
+            // best[mask]: the largest matching among the vertices of `mask`.
+            let mut best = vec![0u8; 1 << vertices];
+            for mask in 1usize..(1 << vertices) {
+                let first = mask.trailing_zeros() as usize;
+                let rest = mask & !(1 << first);
+                let mut value = best[rest];
+                let mut partners = adjacent[first] as usize & rest;
+                while partners != 0 {
+                    let partner = partners.trailing_zeros() as usize;
+                    partners &= partners - 1;
+                    value = value.max(1 + best[rest & !(1 << partner)]);
+                }
+                best[mask] = value;
+            }
+            let mut seed: Vec<Option<usize>> = vec![None; vertices];
+            let mut order = edges.clone();
+            order.shuffle(&mut rng);
+            for &(a, b) in &order {
+                if seed[a].is_none() && seed[b].is_none() && rng.random_bool(0.7) {
+                    seed[a] = Some(b);
+                    seed[b] = Some(a);
+                }
+            }
+            let matched = maximum_matching_from(vertices, &edges, &seed);
+            for (vertex, partner) in matched.iter().enumerate() {
+                if let Some(partner) = *partner {
+                    assert_eq!(matched[partner], Some(vertex), "case {case}: not symmetric");
+                    assert!(
+                        adjacent[vertex] & (1 << partner) != 0,
+                        "case {case}: not an edge"
+                    );
+                }
+            }
+            let size = matched.iter().filter(|partner| partner.is_some()).count() / 2;
+            assert_eq!(
+                size,
+                usize::from(best[(1 << vertices) - 1]),
+                "case {case}: {edges:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_search_matches_exhaustive_lexicographic_optima_at_a_hub() {
+        exhaustive_lexicographic_cases(0x9_0B5, 1500, 3..=8, 6..=14, true);
+    }
+
+    fn exhaustive_lexicographic_cases(
+        seed: u64,
+        cases: usize,
+        vertex_range: std::ops::RangeInclusive<usize>,
+        edge_range: std::ops::RangeInclusive<usize>,
+        hub: bool,
+    ) {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        for case in 0..cases {
+            let vertices = rng.random_range(vertex_range.clone());
+            let edge_count = rng.random_range(edge_range.clone());
             let edges: Vec<_> = (0..edge_count)
                 .map(|_| {
-                    let first = rng.random_range(0..vertices);
+                    let first = if hub && rng.random_bool(0.6) {
+                        0
+                    } else {
+                        rng.random_range(0..vertices)
+                    };
                     let mut second = rng.random_range(0..vertices - 1);
                     if second >= first {
                         second += 1;

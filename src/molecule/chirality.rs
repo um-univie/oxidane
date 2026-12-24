@@ -2,7 +2,7 @@ use crate::molecule::base::CoreInternals;
 use crate::{
     molecule::{
         bond::{BondOrder, BondTarget},
-        molecule3d::Molecule3D,
+        molecular_geometry::MolecularGeometry,
         traits::*,
     },
     vector::Vector3D,
@@ -13,8 +13,8 @@ pub trait MoleculeChirality: MoleculeCore {
     /// classes for stereogenic double bonds.
     ///
     /// The two classes are set so that `class(a) != class(b)` holds exactly when
-    /// the first single-bond neighbor of each carbon (`subs[0]`) sit on opposite
-    /// sides (trans) of the double bond — the invariant that `to_smiles` reads
+    /// the reference substituents of the two ends (`cis_trans_reference`) sit
+    /// on opposite sides (trans) of the double bond — the invariant that `to_smiles` reads
     /// back to emit directional bonds and that canonization maintains.
     ///
     /// # Examples
@@ -58,13 +58,8 @@ pub trait MoleculeChirality: MoleculeCore {
             first
         };
 
-        let first_single_neighbor = |mol: &Self, atom: usize, exclude: usize| -> Option<usize> {
-            mol.get_atom_bonds(atom)
-                .unwrap_or_default()
-                .iter()
-                .filter(|b| b.bond_order() != BondOrder::Double && b.target() != exclude)
-                .map(|b| b.target())
-                .next()
+        let first_single_neighbor = |mol: &Self, atom: usize, partner: usize| -> Option<usize> {
+            cis_trans_reference(mol.get_atom_bonds(atom).unwrap_or_default(), partner)
         };
 
         let mut assignments: Vec<(usize, ChiralClass)> = Vec::new();
@@ -88,18 +83,14 @@ pub trait MoleculeChirality: MoleculeCore {
         // canonical invariants, and the canonical form of the canonical form
         // was not the canonical form. Twenty-seven records of the corpus are
         // this, and nine more of the permutation failures.
+        //
+        // The number of neighbours decides it, not the number of double
+        // bonds: the phosphorus of `C/C=P(/C)=O` and of `C/C=[P+](/C)[O-]` is
+        // one atom with the same three neighbours, and how its oxide is
+        // written is a spelling of the same compound.
         let is_stereogenic_end = |mol: &Self, atom: usize| -> bool {
-            let Some(bonds) = mol.get_atom_bonds(atom) else {
-                return false;
-            };
-            if bonds.len() > 3 {
-                return false;
-            }
-            bonds
-                .iter()
-                .filter(|bond| bond.bond_order() == BondOrder::Double)
-                .count()
-                == 1
+            mol.get_atom_bonds(atom)
+                .is_some_and(|bonds| bonds.len() <= 3)
         };
 
         for a in 0..self.len() {
@@ -115,28 +106,32 @@ pub trait MoleculeChirality: MoleculeCore {
                 .map(|bo| bo.target())
                 .filter(|&target| target > a)
                 .collect();
-            let Some((b, (dir_a, up_a), (dir_b, up_b))) = partners
-                .into_iter()
-                .find_map(|target| Some((target, side_of(self, a)?, side_of(self, target)?)))
-            else {
-                continue; // both ends need a directional bond to be stereogenic
-            };
-            let (Some(sub_a0), Some(sub_b0)) = (
-                first_single_neighbor(self, a, b),
-                first_single_neighbor(self, b, a),
-            ) else {
-                continue;
-            };
+            // Every marked double bond is a candidate, so that an atom marked
+            // as the end of two is seen as such and refused below, whichever
+            // of its partners comes first in the numbering.
+            for b in partners {
+                let (Some((dir_a, up_a)), Some((dir_b, up_b))) =
+                    (side_of(self, a), side_of(self, b))
+                else {
+                    continue; // both ends need a directional bond to be stereogenic
+                };
+                let (Some(sub_a0), Some(sub_b0)) = (
+                    first_single_neighbor(self, a, b),
+                    first_single_neighbor(self, b, a),
+                ) else {
+                    continue;
+                };
 
-            if !is_stereogenic_end(self, a) || !is_stereogenic_end(self, b) {
-                continue;
+                if !is_stereogenic_end(self, a) || !is_stereogenic_end(self, b) {
+                    continue;
+                }
+
+                let side_a0 = if sub_a0 == dir_a { up_a } else { !up_a };
+                let side_b0 = if sub_b0 == dir_b { up_b } else { !up_b };
+                let trans = side_a0 != side_b0;
+
+                candidates.push((a, b, trans));
             }
-
-            let side_a0 = if sub_a0 == dir_a { up_a } else { !up_a };
-            let side_b0 = if sub_b0 == dir_b { up_b } else { !up_b };
-            let trans = side_a0 != side_b0;
-
-            candidates.push((a, b, trans));
         }
 
         // A cis/trans tag is stored on an atom, so an atom can hold the
@@ -413,6 +408,52 @@ impl std::cmp::Ord for ChiralClass {
     }
 }
 
+/// The substituents a cis/trans end's class is stated against: every
+/// neighbour of the end except its double-bond partner, in bond listing
+/// order. The class refers to the first of them.
+///
+/// Bond orders play no part. An end may carry a second double bond
+/// (`C/C=P(/C)=O`), and whether that bond is written double or
+/// charge-separated (`C/C=[P+](/C)[O-]`) is a spelling of one compound, so
+/// the substituent a class refers to must not depend on it. For an end whose
+/// only double bond is to its partner this is the first non-double
+/// neighbour, as before.
+pub(crate) fn cis_trans_substituents(
+    bonds: &[BondTarget],
+    partner: usize,
+) -> impl Iterator<Item = usize> + '_ {
+    bonds
+        .iter()
+        .map(|bond| bond.target())
+        .filter(move |&target| target != partner)
+}
+
+/// The substituent a cis/trans end's class refers to; see
+/// [`cis_trans_substituents`].
+pub(crate) fn cis_trans_reference(bonds: &[BondTarget], partner: usize) -> Option<usize> {
+    cis_trans_substituents(bonds, partner).next()
+}
+
+/// The partner of cis/trans end `end`: its double-bonded neighbour that also
+/// carries a cis/trans class. An end with a second double bond (`P(=S)=C`)
+/// has one partner only, the neighbour across the stereogenic bond.
+pub(crate) fn cis_trans_partner<M: crate::molecule::base::MoleculeCore + ?Sized>(
+    molecule: &M,
+    end: usize,
+) -> Option<usize> {
+    let classes = molecule.chiral_classes()?;
+    molecule.atom_bonds()[end]
+        .iter()
+        .filter(|bond| bond.bond_order() == BondOrder::Double)
+        .map(|bond| bond.target())
+        .find(|&target| {
+            matches!(
+                classes[target],
+                ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+            )
+        })
+}
+
 /// Parity (odd = `true`) of the permutation that reorders the sequence `from`
 /// into the sequence `to`. Both must hold the same multiset of atom indices.
 ///
@@ -544,7 +585,7 @@ pub fn index_sorted_neighbors<M: crate::molecule::base::MoleculeCore + ?Sized>(
 /// Two assignments describe the same stereochemistry iff they differ by a
 /// proper rotation of the octahedron (see [`OCT_ROTATIONS`]); the 30 rows are
 /// exactly the 720/24 rotation cosets.
-const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
+pub(crate) const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
     [0, 1, 2, 3, 4, 5], // OH1
     [0, 1, 4, 3, 2, 5], // OH2
     [0, 1, 2, 3, 5, 4], // OH3
@@ -579,7 +620,7 @@ const OH_VERTEX_TABLE: [[u8; 6]; 30] = [
 
 /// The 24 proper rotations of the octahedron as permutations of the vertex
 /// labels used in [`OH_VERTEX_TABLE`] (`rot[v]` is the image of vertex `v`).
-const OCT_ROTATIONS: [[u8; 6]; 24] = [
+pub(crate) const OCT_ROTATIONS: [[u8; 6]; 24] = [
     [0, 1, 2, 3, 4, 5],
     [0, 2, 3, 4, 1, 5],
     [0, 3, 4, 1, 2, 5],
@@ -641,7 +682,7 @@ pub fn remap_oh_number(config: u8, old_neighbors: &[usize], new_neighbors: &[usi
 /// Trigonal-bipyramidal `@TB1`..`@TB20` vertex assignments and the descriptor's
 /// symmetry group (D3, order 6), derived from RDKit. Analogous to
 /// [`OH_VERTEX_TABLE`]/[`OCT_ROTATIONS`].
-const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
+pub(crate) const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
     [0, 1, 2, 3, 4],
     [0, 1, 3, 2, 4],
     [0, 1, 2, 4, 3],
@@ -663,7 +704,7 @@ const TB_VERTEX_TABLE: [[u8; 5]; 20] = [
     [1, 2, 4, 0, 3],
     [1, 2, 4, 3, 0],
 ];
-const TB_ROTATIONS: [[u8; 5]; 6] = [
+pub(crate) const TB_ROTATIONS: [[u8; 5]; 6] = [
     [0, 1, 2, 3, 4],
     [0, 2, 3, 1, 4],
     [0, 3, 1, 2, 4],
@@ -674,8 +715,8 @@ const TB_ROTATIONS: [[u8; 5]; 6] = [
 
 /// Square-planar `@SP1`..`@SP3` vertex assignments and symmetry group (D4, order
 /// 8), derived from RDKit.
-const SP_VERTEX_TABLE: [[u8; 4]; 3] = [[0, 1, 2, 3], [0, 2, 1, 3], [0, 1, 3, 2]];
-const SP_ROTATIONS: [[u8; 4]; 8] = [
+pub(crate) const SP_VERTEX_TABLE: [[u8; 4]; 3] = [[0, 1, 2, 3], [0, 2, 1, 3], [0, 1, 3, 2]];
+pub(crate) const SP_ROTATIONS: [[u8; 4]; 8] = [
     [0, 1, 2, 3],
     [0, 3, 2, 1],
     [1, 0, 3, 2],
@@ -890,7 +931,7 @@ pub trait ChiralClassifier {
     fn is_mol_chiral(&self) -> bool;
 }
 
-impl ChiralClassifier for Molecule3D {
+impl ChiralClassifier for MolecularGeometry {
     fn identify_chiral_classes(&mut self) {
         if self.chiral_classes.is_some() {
             return;
@@ -936,8 +977,7 @@ impl ChiralClassifier for Molecule3D {
     /// SMILES side stores it.
     ///
     /// `convert_directional_bonds_to_chiral` fixes that convention: the
-    /// reference substituent at each end is its first neighbour that is not the
-    /// double bond, in bond listing order; the end with the lower atom index is
+    /// reference substituent at each end is `cis_trans_reference`; the end with the lower atom index is
     /// always `CisTransCounterclockwise`, and the other end is
     /// `CisTransClockwise` when the two references are on opposite sides and
     /// `CisTransCounterclockwise` when they are on the same one.
@@ -954,97 +994,31 @@ impl ChiralClassifier for Molecule3D {
     fn determine_cis_trans_chirality(
         &self,
         center_atom_index: usize,
-        center_neighbors: &[BondTarget],
+        _center_neighbors: &[BondTarget],
         chiral_classes: &mut [ChiralClass],
     ) -> ChiralClass {
-        let Some(partner) = center_neighbors
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target())
-        else {
-            return ChiralClass::None;
-        };
-
-        // Keyed on the pair, not on which end we were called with, so both
-        // calls agree.
-        let (first, second) = (
-            center_atom_index.min(partner),
-            center_atom_index.max(partner),
-        );
-
-        let reference = |atom: usize, exclude: usize| -> Option<usize> {
-            self.get_atom_bonds(atom)?
+        // Every double bond is tried: a phosphorus with `P=S` and `P=C` is an
+        // end of the second only, whichever is listed first. An atom holds
+        // the geometry of one double bond, so a bond with an end that has two
+        // geometric double bonds gets none, as in the SMILES reader.
+        let geometric = |atom: usize| -> Vec<usize> {
+            self.get_atom_bonds(atom)
+                .unwrap_or_default()
                 .iter()
-                .find(|bond| bond.bond_order() != BondOrder::Double && bond.target() != exclude)
+                .filter(|bond| bond.bond_order() == BondOrder::Double)
                 .map(|bond| bond.target())
+                .filter(|&partner| {
+                    let mut scratch = chiral_classes.to_vec();
+                    cis_trans_class_across(self, atom, partner, &mut scratch) != ChiralClass::None
+                })
+                .collect()
         };
-        let (Some(reference_first), Some(reference_second)) =
-            (reference(first, second), reference(second, first))
-        else {
-            return ChiralClass::None;
-        };
-
-        // One or two substituents at each end. Two is the carbon case. One is
-        // the imine case — a `C=N` whose nitrogen carries a lone pair in the
-        // second position — and it is every bit as stereogenic; requiring two
-        // threw away the configuration of every oxime and hydrazone in the
-        // corpus. Three or more is not a double bond geometry at all.
-        let ends_are_stereogenic =
-            [(first, second), (second, first)]
-                .iter()
-                .all(|&(atom, exclude)| {
-                    self.get_atom_bonds(atom).is_some_and(|bonds| {
-                        let substituents = bonds
-                            .iter()
-                            .filter(|bond| {
-                                bond.bond_order() != BondOrder::Double && bond.target() != exclude
-                            })
-                            .count();
-                        (1..=2).contains(&substituents)
-                    })
-                });
-        if !ends_are_stereogenic {
-            return ChiralClass::None;
+        match geometric(center_atom_index)[..] {
+            [partner] if geometric(partner) == [center_atom_index] => {
+                cis_trans_class_across(self, center_atom_index, partner, chiral_classes)
+            }
+            _ => ChiralClass::None,
         }
-
-        let (Some(position_first), Some(position_second)) = (
-            self.get_atom_position(first),
-            self.get_atom_position(second),
-        ) else {
-            return ChiralClass::None;
-        };
-        let (Some(position_reference_first), Some(position_reference_second)) = (
-            self.get_atom_position(reference_first),
-            self.get_atom_position(reference_second),
-        ) else {
-            return ChiralClass::None;
-        };
-
-        // Which side of the double bond each reference sits on, as the
-        // component of its bond perpendicular to the axis. Same sign is cis.
-        let axis = position_second - position_first;
-        let axis_length_squared = axis.dot(&axis);
-        if axis_length_squared < f64::EPSILON {
-            return ChiralClass::None;
-        }
-        let perpendicular = |from: Vector3D, to: Vector3D| -> Vector3D {
-            let along = to - from;
-            along - axis * (along.dot(&axis) / axis_length_squared)
-        };
-        let side_first = perpendicular(position_first, position_reference_first);
-        let side_second = perpendicular(position_second, position_reference_second);
-        let alignment = side_first.dot(&side_second);
-        if alignment.abs() < 1e-9 {
-            return ChiralClass::None; // collinear: no geometry to read
-        }
-
-        chiral_classes[first] = ChiralClass::CisTransCounterclockwise;
-        chiral_classes[second] = if alignment < 0.0 {
-            ChiralClass::CisTransClockwise
-        } else {
-            ChiralClass::CisTransCounterclockwise
-        };
-        chiral_classes[center_atom_index]
     }
 
     /// Determines the chirality of a square planar structure.
@@ -1599,17 +1573,21 @@ impl ChiralClassifier for Molecule3D {
         // bonds turned away both ends of an azo `N=N`, so its geometry was
         // never read; an imine kept its own only because the carbon end
         // passed. `determine_cis_trans_chirality` already takes either.
+        //
+        // A second double bond does not disqualify an end: the phosphorus of
+        // `C/C=P(/C)=O` and of `C/C=[P+](/C)[O-]` is one atom, and how its
+        // oxide is written is a spelling. An end needs a single-bonded
+        // substituent to place, which also excludes an allene's centre.
         (2..=3).contains(&neighbors.len())
             && neighbors
                 .iter()
-                .filter(|neighbor| neighbor.bond_order() == BondOrder::Double)
-                .count()
-                == 1
+                .any(|neighbor| neighbor.bond_order() == BondOrder::Double)
             && neighbors
                 .iter()
-                .filter(|neighbor| neighbor.bond_order() == BondOrder::Single)
-                .count()
-                == neighbors.len() - 1
+                .any(|neighbor| neighbor.bond_order() == BondOrder::Single)
+            && neighbors.iter().all(|neighbor| {
+                matches!(neighbor.bond_order(), BondOrder::Single | BondOrder::Double)
+            })
     }
 
     /// Determines if an atom is a potential octahedral center.
@@ -2155,4 +2133,85 @@ pub fn oh_config_from_number(oh_number: u8) -> (OctahedralShape, AxisDirection, 
             WindingDirection::None,
         ),
     }
+}
+
+/// The class of `center_atom_index` as an end of its double bond to
+/// `partner`, read from coordinates; sets both ends in `chiral_classes`.
+/// `ChiralClass::None` when that bond has no geometry.
+fn cis_trans_class_across(
+    molecule: &MolecularGeometry,
+    center_atom_index: usize,
+    partner: usize,
+    chiral_classes: &mut [ChiralClass],
+) -> ChiralClass {
+    // Keyed on the pair, not on which end we were called with, so both
+    // calls agree.
+    let (first, second) = (
+        center_atom_index.min(partner),
+        center_atom_index.max(partner),
+    );
+
+    let reference = |atom: usize, partner: usize| -> Option<usize> {
+        cis_trans_reference(molecule.get_atom_bonds(atom)?, partner)
+    };
+    let (Some(reference_first), Some(reference_second)) =
+        (reference(first, second), reference(second, first))
+    else {
+        return ChiralClass::None;
+    };
+
+    // One or two substituents at each end. Two is the carbon case. One is
+    // the imine case — a `C=N` whose nitrogen carries a lone pair in the
+    // second position — and it is every bit as stereogenic; requiring two
+    // threw away the configuration of every oxime and hydrazone in the
+    // corpus. Three or more is not a double bond geometry at all.
+    let ends_are_stereogenic = [(first, second), (second, first)]
+        .iter()
+        .all(|&(atom, exclude)| {
+            molecule.get_atom_bonds(atom).is_some_and(|bonds| {
+                (1..=2).contains(&cis_trans_substituents(bonds, exclude).count())
+            })
+        });
+    if !ends_are_stereogenic {
+        return ChiralClass::None;
+    }
+
+    let (Some(position_first), Some(position_second)) = (
+        molecule.get_atom_position(first),
+        molecule.get_atom_position(second),
+    ) else {
+        return ChiralClass::None;
+    };
+    let (Some(position_reference_first), Some(position_reference_second)) = (
+        molecule.get_atom_position(reference_first),
+        molecule.get_atom_position(reference_second),
+    ) else {
+        return ChiralClass::None;
+    };
+
+    // Which side of the double bond each reference sits on, as the
+    // component of its bond perpendicular to the axis. Same sign is cis.
+    let axis = position_second - position_first;
+    let axis_length_squared = axis.dot(&axis);
+    if axis_length_squared < f64::EPSILON {
+        return ChiralClass::None;
+    }
+    let perpendicular = |from: Vector3D, to: Vector3D| -> Vector3D {
+        let along = to - from;
+        along - axis * (along.dot(&axis) / axis_length_squared)
+    };
+    let side_first = perpendicular(position_first, position_reference_first);
+    let side_second = perpendicular(position_second, position_reference_second);
+    let alignment = side_first.dot(&side_second);
+    if alignment.abs() < 1e-9 {
+        return ChiralClass::None; // collinear: no geometry to read
+    }
+
+    chiral_classes[first] = ChiralClass::CisTransCounterclockwise;
+    chiral_classes[second] = if alignment < 0.0 {
+        ChiralClass::CisTransClockwise
+    } else {
+        ChiralClass::CisTransCounterclockwise
+    };
+    chiral_classes[center_atom_index]
 }

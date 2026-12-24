@@ -56,7 +56,7 @@ mod kekulize_tests {
         let atom1 = Atom::new(6).with_position((1.7, 0.0, 0.0));
         let atom2 = Atom::new(6).with_position((0.0, 0.0, 0.0));
         let atom3 = Atom::new(6).with_position((0.0, 0.0, 1.7));
-        let molecule = Molecule3D::from_atoms(&[atom1, atom2, atom3]);
+        let molecule = MolecularGeometry::from_atoms(&[atom1, atom2, atom3]);
         let angles = molecule.find_angles();
         println!("{:?}", angles);
         for bonds in molecule.atom_bonds.iter() {
@@ -72,7 +72,7 @@ mod kekulize_tests {
         let atom1 = Atom::new(6).with_position((1.7, 0.0, 0.0));
         let atom2 = Atom::new(6).with_position((0.0, 0.0, 0.0));
         let atom3 = Atom::new(6).with_position((0.0, 0.0, 1.7));
-        let molecule = Molecule3D::from_atoms_alternate_covalent_radii(
+        let molecule = MolecularGeometry::from_atoms_alternate_covalent_radii(
             &[atom1, atom2, atom3],
             &COVALENT_RADII,
         );
@@ -1831,5 +1831,8 @@ fn a_negative_centre_keeps_a_charge_it_needs() {
         canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles()
     };
     assert_eq!(canonical("O=[P-]"), "[P-]=O");
-    assert_eq!(canonical("CC[S-](=O)=O"), canonical("CCS(=O)[O-]"));
+    let rules = crate::molecule::tautomer::TautomerRules::new();
+    let normalized =
+        |smiles: &str| crate::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+    assert_eq!(normalized("CC[S-](=O)=O"), normalized("CCS(=O)[O-]"));
 }

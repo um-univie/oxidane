@@ -454,7 +454,7 @@ fn compile(rules: &[(&str, [(f64, f64); 6])]) -> Vec<CompiledPreference> {
 }
 
 /// A [`MolecularGraph`] view of `mol`, which is what the SMARTS matcher
-/// takes. The embedder works on a `Molecule3D` with hydrogens already added,
+/// takes. The embedder works on a `MolecularGeometry` with hydrogens already added,
 /// and the two types carry the same topology; only the positions, which
 /// SMARTS has no opinion about, are missing here.
 fn as_molecular_graph<T: MoleculeCore>(mol: &T) -> MolecularGraph {

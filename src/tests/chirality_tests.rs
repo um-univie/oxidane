@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
     use crate::io::parse_sdf_file;
     use crate::molecule::chirality::{ChiralClass, ChiralClassifier};
     use crate::prelude::*;
@@ -8,7 +9,7 @@ mod tests {
 
     #[test]
     fn test_is_chiral() {
-        let mols = Molecule3D::from_xyz("tests/ethane.xyz").unwrap();
+        let mols = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap();
         let mut mol = mols.into_iter().next().unwrap();
         mol.identify_chiral_classes();
         assert!(!mol.is_chiral());
@@ -19,8 +20,8 @@ mod tests {
     /// convention (and RDKit) - found while building the `embed` module's
     /// distance-geometry embedder, which needed to read 3D geometry back
     /// into a chirality tag independently. A round-trip through
-    /// `Molecule3D::to_smiles` (which calls `identify_chiral_classes` when
-    /// a `Molecule3D` has no `chiral_classes` yet - e.g. one just read from
+    /// `MolecularGeometry::to_smiles` (which calls `identify_chiral_classes` when
+    /// a `MolecularGeometry` has no `chiral_classes` yet - e.g. one just read from
     /// an XYZ/SDF file) must reproduce the original tag.
     #[test]
     fn tetrahedral_chirality_round_trips_through_3d_and_back_to_smiles() {
@@ -42,6 +43,33 @@ mod tests {
         }
     }
 
+    /// A phosphorus with a second double bond is a cis/trans end whichever of
+    /// its double bonds is listed first, and perception from coordinates
+    /// stores the class the SMILES reader would. Each isomer survives
+    /// SMILES -> 3D -> classes from coordinates -> canonical SMILES.
+    #[test]
+    fn a_phosphorus_with_two_double_bonds_keeps_its_geometry_through_3d() {
+        for smiles in [
+            "C/C(=P(=S)/N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            "C/C(=P(=S)\\N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            "C/C=P(/C)=O",
+            "C/C=P(\\C)=O",
+            "S=P(/C)=C/C",
+        ] {
+            let mol = MolecularGraph::from_smiles_single(smiles).unwrap();
+            let mut embedded = mol.embed_3d().unwrap();
+            embedded.chiral_classes = None;
+            embedded.identify_chiral_classes();
+            let expected = canonicalize_and_sort_smiles(smiles, false).unwrap();
+            assert!(expected.contains('/'), "{smiles} -> {expected}");
+            assert_eq!(
+                canonicalize_and_sort_smiles(&embedded.to_smiles(), false).unwrap(),
+                expected,
+                "{smiles}"
+            );
+        }
+    }
+
     #[test]
     fn test_square_planar_chirality() {
         // Under OpenSMILES / SP_VERTEX_TABLE convention:
@@ -57,24 +85,24 @@ mod tests {
         // Across Pt at the origin, ligand 0 is trans to ligand 3, and ligand 1 is
         // trans to ligand 2. With trans pairs (0, 3) and (1, 2), this geometry is
         // classified as SP(3) (despite the legacy filename "cisplatin_sp2.xyz").
-        let mols = Molecule3D::from_xyz("tests/cisplatin_sp2.xyz").unwrap();
+        let mols = MolecularGeometry::from_xyz("tests/cisplatin_sp2.xyz").unwrap();
         let mut cisplatin = mols.into_iter().next().unwrap();
         cisplatin.identify_chiral_classes();
         assert_eq!(cisplatin.chiral_classes().unwrap()[0], ChiralClass::SP(3));
 
         // The three transplatin files test each of the three SP permutation classes
         // by permuting the ligand ordering of trans-diamminedichloroplatinum(II):
-        let mols = Molecule3D::from_xyz("tests/transplatin_sp1.xyz").unwrap();
+        let mols = MolecularGeometry::from_xyz("tests/transplatin_sp1.xyz").unwrap();
         let mut transplatin = mols.into_iter().next().unwrap();
         transplatin.identify_chiral_classes();
         assert_eq!(transplatin.chiral_classes().unwrap()[0], ChiralClass::SP(1));
 
-        let mols = Molecule3D::from_xyz("tests/transplatin_sp2.xyz").unwrap();
+        let mols = MolecularGeometry::from_xyz("tests/transplatin_sp2.xyz").unwrap();
         let mut transplatin = mols.into_iter().next().unwrap();
         transplatin.identify_chiral_classes();
         assert_eq!(transplatin.chiral_classes().unwrap()[0], ChiralClass::SP(2));
 
-        let mols = Molecule3D::from_xyz("tests/transplatin_sp3.xyz").unwrap();
+        let mols = MolecularGeometry::from_xyz("tests/transplatin_sp3.xyz").unwrap();
         let mut transplatin = mols.into_iter().next().unwrap();
         transplatin.identify_chiral_classes();
         assert_eq!(transplatin.chiral_classes().unwrap()[0], ChiralClass::SP(3));
@@ -100,7 +128,8 @@ mod tests {
             };
             chiral_classes.push(chiral_class);
         }
-        let mut pf5: Vec<Molecule3D> = Molecule3D::from_sdf_entries(sdf_entries).unwrap();
+        let mut pf5: Vec<MolecularGeometry> =
+            MolecularGeometry::from_sdf_entries(sdf_entries).unwrap();
 
         for (mol, chiral_class) in pf5.iter_mut().zip(chiral_classes) {
             mol.identify_chiral_classes();
@@ -120,10 +149,10 @@ mod tests {
     /// information is in the other end.
     #[test]
     fn test_cis_trans_chirality() {
-        let cis = Molecule3D::from_sdf("tests/cis_2_butene.sdf")
+        let cis = MolecularGeometry::from_sdf("tests/cis_2_butene.sdf")
             .unwrap()
             .remove(0);
-        let trans = Molecule3D::from_sdf("tests/trans_2_butene.sdf")
+        let trans = MolecularGeometry::from_sdf("tests/trans_2_butene.sdf")
             .unwrap()
             .remove(0);
 

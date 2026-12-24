@@ -8,7 +8,7 @@ use std::io::BufRead;
 
 fn main() {
     let path = std::env::args().nth(1).expect("an SDF to read");
-    let conformers = Molecule3D::from_sdf(&path).expect("the SDF should parse");
+    let conformers = MolecularGeometry::from_sdf(&path).expect("the SDF should parse");
     eprintln!("{} conformers", conformers.len());
 
     let labels = [

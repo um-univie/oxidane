@@ -464,7 +464,7 @@ fn impossible_key_totals_are_refused() {
 /// placement; the search must not walk through all of them to find that out.
 #[test]
 fn a_key_without_a_structure_uses_up_its_work_and_stops() {
-    let key = format!("{}/{}/0:0", vec!["[O]P([O])[O]"; 12].join("."), "0");
+    let key = format!("{}/{}/0:0", ["[O]P([O])[O]"; 12].join("."), "0");
     assert!(structure_from_tautomer_key_within(&key, 200_000).is_err());
 }
 

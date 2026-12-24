@@ -1045,6 +1045,27 @@ fn query_in_bond(expression: &BondExpression, created: bool) -> Option<String> {
     }
 }
 
+/// What rewriting one match changes on the atoms it found, by atom index.
+/// Two matches with the same edits differ only in how the template's
+/// interchangeable or unchanged atoms were assigned, and in what the product
+/// template adds around them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct MatchEdits {
+    atoms: Vec<(usize, AtomEdit)>,
+    /// The order each changed bond gets, `None` for a broken one.
+    bonds: Vec<((usize, usize), Option<BondOrder>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum AtomEdit {
+    Removed,
+    Restated {
+        element: Option<u8>,
+        charge: Option<i8>,
+        isotope: Option<u16>,
+    },
+}
+
 impl ReactionSmarts {
     /// Parses a reaction SMARTS to be applied as a double-pushout rule — see
     /// [`Semantics::Dpo`].
@@ -1570,12 +1591,16 @@ impl ReactionSmarts {
             .into_iter()
             .filter_map(|embedding| self.rewrite(molecule, &embedding))
             .collect();
-        self.derivations_once(products)
+        self.derivations_once(products, |product| product)
     }
 
     /// Under [`Semantics::Dpo`], drops every product identical, atom for atom,
-    /// to one before it.
-    fn derivations_once(&self, products: Vec<MolecularGraph>) -> Vec<MolecularGraph> {
+    /// to one before it. `graph` gives the product of an entry.
+    fn derivations_once<T>(
+        &self,
+        products: Vec<T>,
+        graph: impl Fn(&T) -> &MolecularGraph,
+    ) -> Vec<T> {
         if self.semantics != Semantics::Dpo {
             return products;
         }
@@ -1602,7 +1627,7 @@ impl ReactionSmarts {
         products
             .into_iter()
             .filter(|product| {
-                let key = key(product);
+                let key = key(graph(product));
                 let new = !seen.contains(&key);
                 if new {
                     seen.push(key);
@@ -1690,7 +1715,116 @@ impl ReactionSmarts {
             })
             .filter_map(|embedding| self.rewrite(&combined, &embedding))
             .collect();
-        self.derivations_once(products)
+        self.derivations_once(products, |product| product)
+    }
+
+    /// Every match on `reactants`, whichever reactant each `.`-separated part
+    /// of the template falls on, with its product and what it changes. Each
+    /// match is found once, where [`ReactionSmarts::apply_to`] under
+    /// [`Semantics::Rdkit`] would have to be called once per reactant order.
+    ///
+    /// There is one context per reactant.
+    pub(crate) fn apply_in_any_order(
+        &self,
+        reactants: &[&MolecularGraph],
+        contexts: &[&MoleculeMatchContext],
+    ) -> Vec<(MolecularGraph, MatchEdits)> {
+        let joined;
+        let (combined, context) = match (reactants, contexts) {
+            ([], _) => return Vec::new(),
+            ([only], [context]) => (*only, *context),
+            _ => {
+                joined = (
+                    MolecularGraph::combine(reactants),
+                    MoleculeMatchContext::combine(contexts),
+                );
+                (&joined.0, &joined.1)
+            }
+        };
+        let reactant_of: Vec<usize> = reactants
+            .iter()
+            .enumerate()
+            .flat_map(|(index, reactant)| {
+                std::iter::repeat_n(index, reactant.atomic_numbers().len())
+            })
+            .collect();
+        let component = template_components(&self.reactants.pattern);
+        let parts = component.iter().max().map_or(0, |&last| last + 1);
+        let one_part_each =
+            self.semantics == Semantics::Rdkit && reactants.len() > 1 && parts == reactants.len();
+        let reaches = |embedding: &HashMap<usize, usize>| {
+            let mut touched = vec![false; reactants.len()];
+            let mut reactant_of_part = vec![None; parts];
+            for (&pattern_atom, &atom) in embedding {
+                let reactant = reactant_of[atom];
+                touched[reactant] = true;
+                let part = &mut reactant_of_part[component[pattern_atom]];
+                if one_part_each && *part.get_or_insert(reactant) != reactant {
+                    return false;
+                }
+            }
+            touched.iter().all(|&reached| reached)
+        };
+        let products = self
+            .matches(combined, Some(context))
+            .into_iter()
+            .filter(reaches)
+            .filter_map(|embedding| {
+                let product = self.rewrite(combined, &embedding)?;
+                Some((product, self.edits(combined, &embedding)))
+            })
+            .collect();
+        self.derivations_once(products, |(product, _)| product)
+    }
+
+    /// What rewriting this match changes on the atoms it found.
+    fn edits(&self, molecule: &MolecularGraph, embedding: &HashMap<usize, usize>) -> MatchEdits {
+        let mut found: Vec<(usize, usize)> = embedding
+            .iter()
+            .map(|(&pattern_atom, &atom)| (self.reactants.map_index_of[pattern_atom], atom))
+            .collect();
+        found.sort_unstable_by_key(|&(_, atom)| atom);
+
+        let mut atoms = Vec::new();
+        let mut bonds = Vec::new();
+        for (position, &(index, atom)) in found.iter().enumerate() {
+            match self.products.by_map_index.get(&index) {
+                None => atoms.push((atom, AtomEdit::Removed)),
+                Some(&pattern_atom) => {
+                    let expression = &self.products.pattern.atoms[pattern_atom];
+                    let element =
+                        element_of(expression).filter(|&z| z != molecule.atomic_numbers()[atom]);
+                    let charge = charge_of(expression).filter(|&q| q != molecule.charges()[atom]);
+                    let isotope =
+                        isotope_of(expression).filter(|&a| molecule.get_isotope(atom) != Some(a));
+                    if element.is_some() || charge.is_some() || isotope.is_some() {
+                        atoms.push((
+                            atom,
+                            AtomEdit::Restated {
+                                element,
+                                charge,
+                                isotope,
+                            },
+                        ));
+                    }
+                }
+            }
+            for &(other_index, other) in &found[position + 1..] {
+                let before = self.reactants.bond_between(index, other_index);
+                let after = match (&before, self.products.bond_between(index, other_index)) {
+                    (None, None) => continue,
+                    (Some(_), None) => None,
+                    (None, Some(after)) => Some(simple_order(&after).unwrap_or(BondOrder::Single)),
+                    (Some(before), Some(after)) => match product_order(before, &after) {
+                        None => continue,
+                        order if order == bond_order_in(molecule, atom, other) => continue,
+                        order => order,
+                    },
+                };
+                bonds.push(((atom, other), after));
+            }
+        }
+        MatchEdits { atoms, bonds }
     }
 
     /// Rewrites one match into a product molecule.

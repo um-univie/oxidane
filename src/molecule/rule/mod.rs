@@ -6,10 +6,12 @@
 mod gml;
 pub mod predicate;
 
-use crate::io::GmlRuleError;
+use crate::graph_algorithms::mol_canonization::{self, Canonizer};
+use crate::io::{GmlRuleError, ToSMILES};
 use crate::molecule::canonical::CanonicalMolecule;
+use crate::molecule::molecular_graph::MolecularGraph;
 use crate::molecule::reaction::{ReactionError, ReactionSmarts, Semantics};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use predicate::StagedPredicate;
@@ -169,17 +171,38 @@ impl RuleArity {
     }
 }
 
+/// The canonical SMILES of the pieces of `product` with their atom classes
+/// written, sorted. Atoms with different classes are never interchangeable.
+fn labelled_smiles(product: &MolecularGraph) -> Vec<String> {
+    let pieces = product
+        .split_components()
+        .unwrap_or_else(|_| vec![product.clone()]);
+    let mut smiles: Vec<String> = pieces
+        .iter()
+        .map(|piece| {
+            Canonizer::new()
+                .canonize_with_atom_classes(piece)
+                .to_smiles_with_atom_classes()
+        })
+        .collect();
+    smiles.sort_unstable();
+    smiles
+}
+
 /// A deduplicated outcome of a reaction execution, tracking the canonical product
 /// molecules, multiplicity, and the exact atom mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionOutcome {
     /// The produced molecules, canonically sorted.
     pub products: Vec<CanonicalMolecule>,
-    /// Number of matching reactive sites leading to this outcome.
+    /// Number of distinct events leading to this outcome (its reaction-path
+    /// degeneracy). An event is a set of changes to particular reactant atoms.
+    /// Equivalent sites are different events, because they move different
+    /// atoms; the matches of a symmetric rule that change the same atoms in
+    /// the same way are one.
     pub multiplicity: usize,
-    /// One atom mapping per matching site, from reactant heavy atoms to product
-    /// heavy atoms. Sites related by symmetry give the same products but move
-    /// different atoms, so `atom_maps.len() == multiplicity`.
+    /// One atom mapping per event, from reactant heavy atoms to product heavy
+    /// atoms, so `atom_maps.len() == multiplicity`.
     pub atom_maps: Vec<Vec<AtomTransfer>>,
 }
 
@@ -555,34 +578,37 @@ impl ReactionRule {
             tagged_graphs.push(g);
         }
 
-        let graph_refs: Vec<&crate::molecule::molecular_graph::MolecularGraph> =
-            tagged_graphs.iter().collect();
+        let graph_refs: Vec<&MolecularGraph> = tagged_graphs.iter().collect();
 
         // Atom classes change nothing about rings or aromaticity, so each
         // reactant's own analysis holds for its tagged copy.
         let contexts: Vec<&crate::io::MoleculeMatchContext> =
             reactants.iter().map(|r| r.match_context()).collect();
-        let raw_products = match (graph_refs.as_slice(), contexts.as_slice()) {
-            ([only], [context]) => self.reaction.apply_with(only, context),
-            // oxidane pairs the template's `.`-parts with the reactants in
-            // order, as RDKit does; reactant slots are unordered here, so a
-            // bimolecular rule matches in both orders. Atom classes keep the
-            // original order, so the atom mapping below is unaffected.
-            // A double pushout matches the combined graph and keeps the
-            // matches that reach both reactants, in whichever order.
-            ([a, b], [ca, cb]) if self.is_dpo() => self.reaction.apply_to_with(&[a, b], &[ca, cb]),
-            ([a, b], [ca, cb]) if self.arity == RuleArity::Bimolecular => {
-                let mut products = self.reaction.apply_to_with(&[a, b], &[ca, cb]);
-                products.extend(self.reaction.apply_to_with(&[b, a], &[cb, ca]));
-                products
-            }
-            _ => self.reaction.apply_to_with(&graph_refs, &contexts),
-        };
+        // Reactant slots are unordered: a `.`-separated part of the template
+        // may fall on either reactant. Atom classes keep the original order,
+        // so the atom mapping below is unaffected.
+        let raw_products = self.reaction.apply_in_any_order(&graph_refs, &contexts);
 
         let mut all_outcomes = Vec::with_capacity(raw_products.len());
 
-        use crate::graph_algorithms::mol_canonization;
-        for raw_prod in raw_products {
+        // Matches with equal edits are one event if their products are the
+        // same with every reactant atom told apart, which also compares the
+        // atoms the rule adds and the stereochemistry it sets.
+        let mut same_edits: HashMap<_, Vec<usize>> = HashMap::new();
+        for (index, (_, edits)) in raw_products.iter().enumerate() {
+            same_edits.entry(edits).or_default().push(index);
+        }
+        let mut repeated = vec![false; raw_products.len()];
+        for group in same_edits.values().filter(|group| group.len() > 1) {
+            let mut seen = HashSet::new();
+            for &index in group {
+                repeated[index] = !seen.insert(labelled_smiles(&raw_products[index].0));
+            }
+        }
+        for (index, (raw_prod, _)) in raw_products.iter().enumerate() {
+            if repeated[index] {
+                continue;
+            }
             let pieces = raw_prod
                 .split_components()
                 .unwrap_or_else(|_| vec![raw_prod.clone()]);
@@ -676,8 +702,9 @@ impl ReactionRule {
     /// Executes the rule on a slice of reactants.
     ///
     /// Validates that the number of reactants matches `arity`.
-    /// Each resulting match is rewritten, split into its connected components,
-    /// canonized, and returned in canonical order.
+    /// Each distinct event (see [`ReactionOutcome::multiplicity`]) is rewritten,
+    /// split into its connected components, canonized, and returned in
+    /// canonical order. The order of two reactants does not matter.
     pub fn execute(&self, reactants: &[&CanonicalMolecule]) -> Vec<Vec<CanonicalMolecule>> {
         self.execute_with_mapping(reactants)
             .into_iter()
@@ -686,7 +713,7 @@ impl ReactionRule {
     }
 
     /// Executes the rule and aggregates identical product sets, recording their multiplicity
-    /// and the atom mapping of every matching site.
+    /// and the atom mapping of every event.
     pub fn execute_unique(&self, reactants: &[&CanonicalMolecule]) -> Vec<ReactionOutcome> {
         let outcomes = self.execute_with_mapping(reactants);
         let mut maps: HashMap<Vec<CanonicalMolecule>, Vec<Vec<AtomTransfer>>> = HashMap::new();

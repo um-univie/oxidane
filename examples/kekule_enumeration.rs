@@ -11,7 +11,7 @@
 //! The structures enumerated are the perfect matchings of the atoms that need
 //! exactly one π bond (`pi_system::pi_demand`) and get it from a single or
 //! double bond to another such atom: the same set that
-//! `pi_system::canonical_kekule_structure` normalizes.
+//! aromaticity perception has to be independent of.
 use oxidane::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
 use oxidane::io::SmilesParseOptions;
 use oxidane::molecule::bond::BondOrder;

@@ -1,17 +1,17 @@
 //! Conformers, force fields, shape, scaffolds and the further fingerprints:
-//! the helpers behind the methods of `Molecule` and `Molecule3D`.
+//! the helpers behind the methods of `Molecule` and `MolecularGeometry`.
 
 use oxidane::molecule::embed::{Embed3D, EmbedConfig};
 use oxidane::molecule::fingerprint::{BitFingerprint, Fingerprint, MinHash};
 use oxidane::molecule::methods::MoleculeFingerprints;
-use oxidane::molecule::{MolecularGraph, Molecule3D};
+use oxidane::molecule::{MolecularGraph, MolecularGeometry};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::fingerprints::{check_bits, packed};
 
-pub(crate) fn embed(graph: &MolecularGraph, seed: Option<u64>, fast: bool) -> PyResult<Molecule3D> {
+pub(crate) fn embed(graph: &MolecularGraph, seed: Option<u64>, fast: bool) -> PyResult<MolecularGeometry> {
     let mut config = if fast {
         EmbedConfig::fast()
     } else {
@@ -30,7 +30,7 @@ pub(crate) fn conformers(
     count: usize,
     seed: Option<u64>,
     fast: bool,
-) -> PyResult<Vec<Molecule3D>> {
+) -> PyResult<Vec<MolecularGeometry>> {
     let mut config = if fast {
         EmbedConfig::fast()
     } else {
@@ -50,30 +50,30 @@ fn untyped(error: oxidane::molecule::forcefield::UntypedAtom) -> PyErr {
     ))
 }
 
-pub(crate) fn force_field_name(molecule: &Molecule3D) -> PyResult<&'static str> {
+pub(crate) fn force_field_name(molecule: &MolecularGeometry) -> PyResult<&'static str> {
     Ok(molecule.force_field().map_err(untyped)?.name())
 }
 
-pub(crate) fn energy(molecule: &Molecule3D) -> PyResult<f64> {
+pub(crate) fn energy(molecule: &MolecularGeometry) -> PyResult<f64> {
     molecule.energy().map_err(untyped)
 }
 
-pub(crate) fn minimize(molecule: &mut Molecule3D, max_iterations: usize) -> PyResult<f64> {
+pub(crate) fn minimize(molecule: &mut MolecularGeometry, max_iterations: usize) -> PyResult<f64> {
     molecule.minimize(max_iterations).map_err(untyped)
 }
 
-pub(crate) fn coordinates(molecule: &Molecule3D) -> Vec<(f64, f64, f64)> {
+pub(crate) fn coordinates(molecule: &MolecularGeometry) -> Vec<(f64, f64, f64)> {
     molecule.positions.iter().map(|p| (p.x, p.y, p.z)).collect()
 }
 
-pub(crate) fn to_molblock(molecule: &Molecule3D, name: &str) -> PyResult<String> {
+pub(crate) fn to_molblock(molecule: &MolecularGeometry, name: &str) -> PyResult<String> {
     molecule
         .to_molfile(name)
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 pub(crate) fn to_sdf(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     name: &str,
     data: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
@@ -92,12 +92,12 @@ pub(crate) fn to_sdf(
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-pub(crate) fn read_xyz(path: &str) -> PyResult<Vec<(String, Molecule3D)>> {
-    Molecule3D::from_xyz_frames(path)
+pub(crate) fn read_xyz(path: &str) -> PyResult<Vec<(String, MolecularGeometry)>> {
+    MolecularGeometry::from_xyz_frames(path)
         .map_err(|error| PyOSError::new_err(format!("could not read {path}: {error:?}")))
 }
 
-pub(crate) fn shape(py: Python<'_>, molecule: &Molecule3D) -> PyResult<Py<PyDict>> {
+pub(crate) fn shape(py: Python<'_>, molecule: &MolecularGeometry) -> PyResult<Py<PyDict>> {
     let shape = molecule.shape_descriptors();
     let dict = PyDict::new(py);
     dict.set_item("first_moment", shape.first_moment)?;

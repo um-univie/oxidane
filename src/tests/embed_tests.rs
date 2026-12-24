@@ -329,7 +329,7 @@ mod tests {
         }
     }
 
-    /// A hand-built disconnected `Molecule3D` (this crate's SMILES reader
+    /// A hand-built disconnected `MolecularGeometry` (this crate's SMILES reader
     /// normally splits multi-fragment input like salts into separate
     /// `MolecularGraph`s rather than one graph with disconnected atoms - see
     /// `MolecularGraph::from_smiles`/`::split` - so a disconnected molecule
@@ -338,7 +338,7 @@ mod tests {
     /// atom (atom 18) standing in for a monatomic counter-ion. Argon (rather
     /// than e.g. a bare charged Na) so `add_hydrogens()` - which `embed_3d`
     /// calls again internally - doesn't try to attach an implicit H to it.
-    fn disconnected_fixture() -> Molecule3D {
+    fn disconnected_fixture() -> MolecularGeometry {
         let mut mol = MolecularGraph::from_smiles_single("CCO").unwrap();
         mol.add_hydrogens();
         let n = mol.len();
@@ -357,7 +357,7 @@ mod tests {
         atom_bonds.push(Bonds::new());
 
         let total = atomic_numbers.len();
-        Molecule3D {
+        MolecularGeometry {
             atomic_numbers,
             atom_classes: None,
             charges: vec![0; total],
@@ -615,7 +615,7 @@ mod tests {
     /// largest eigenvector it is. A near-planar ring makes that gap enormous,
     /// so it converges in a handful of steps; the count here is generous
     /// rather than tuned, this being a test.
-    fn ring_out_of_plane_rmsd(embedded: &Molecule3D, atoms: &[usize]) -> f64 {
+    fn ring_out_of_plane_rmsd(embedded: &MolecularGeometry, atoms: &[usize]) -> f64 {
         const POWER_ITERATIONS: usize = 100;
         let points: Vec<Vector3D> = atoms
             .iter()
@@ -773,7 +773,7 @@ mod tests {
 
     /// Closest approach between two atoms at least four bonds apart, and
     /// which pair it was.
-    fn closest_distant_pair(embedded: &Molecule3D) -> (f64, (usize, usize)) {
+    fn closest_distant_pair(embedded: &MolecularGeometry) -> (f64, (usize, usize)) {
         let count = embedded.len();
         let mut closest = f64::MAX;
         let mut which = (0, 0);
@@ -797,7 +797,7 @@ mod tests {
 
     /// Bonds traversed from `start` to every atom, `usize::MAX` if
     /// unreachable.
-    fn bond_hops_from(embedded: &Molecule3D, start: usize) -> Vec<usize> {
+    fn bond_hops_from(embedded: &MolecularGeometry, start: usize) -> Vec<usize> {
         let mut hops = vec![usize::MAX; embedded.len()];
         hops[start] = 0;
         let mut queue = std::collections::VecDeque::from([start]);
@@ -1261,7 +1261,13 @@ mod tests {
         }
     }
 
-    fn dihedral_degrees(embedded: &Molecule3D, i: usize, b: usize, c: usize, j: usize) -> f64 {
+    fn dihedral_degrees(
+        embedded: &MolecularGeometry,
+        i: usize,
+        b: usize,
+        c: usize,
+        j: usize,
+    ) -> f64 {
         let position = |atom: usize| embedded.get_atom_position(atom).unwrap();
         let leading = position(i) - position(b);
         let axis = (position(c) - position(b)).normalize();
@@ -1369,4 +1375,14 @@ fn housane_embeds_with_its_stereo() {
             "{smiles}"
         );
     }
+}
+
+#[test]
+#[allow(deprecated)]
+fn the_former_name_of_molecular_geometry_still_names_it() {
+    use crate::molecule::Molecule3D;
+    let water = Molecule3D::from_xyz_frames_str("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+        .expect("valid XYZ");
+    let geometry: &crate::molecule::MolecularGeometry = &water[0].1;
+    assert_eq!(geometry.atomic_numbers, vec![8, 1, 1]);
 }

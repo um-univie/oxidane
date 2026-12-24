@@ -1272,8 +1272,8 @@ mod shape_tests {
     }
 
     /// A conformer read from the one SDF the repository carries.
-    fn pentene() -> Molecule3D {
-        Molecule3D::from_sdf("tests/pentene.sdf")
+    fn pentene() -> MolecularGeometry {
+        MolecularGeometry::from_sdf("tests/pentene.sdf")
             .expect("should parse")
             .remove(0)
     }
@@ -1390,7 +1390,7 @@ mod shape_tests {
     }
 
     /// A molecule with coordinates, embedded from its SMILES.
-    fn embedded(smiles: &str) -> Molecule3D {
+    fn embedded(smiles: &str) -> MolecularGeometry {
         use crate::molecule::embed::Embed3D;
         MolecularGraph::from_smiles_single(smiles)
             .expect("should parse")

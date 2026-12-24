@@ -297,10 +297,12 @@ impl std::error::Error for KekulizationError {}
 ///
 /// At 14 the porphyrins go: a depth shorter than the macrocycle loses the
 /// pyrroles with it. At 24 what still moves is two vat dyes whose conjugated
-/// circuit is longer than any ring anyone would draw. The 200,000 records
-/// spend at most 37,058 steps of the long-path budget, against its
-/// 2,000,000,000 -- so with a constant depth the budget is never reached,
-/// and perception does not depend on the atom numbering.
+/// circuit is longer than any ring anyone would draw.
+///
+/// The search has no other limit: no step budget, no time limit. Its worst case
+/// is therefore set by the graph alone, and it is small in practice: the
+/// 270-atom fused-thiophene macrocycle CID 122232324 and C60 each take under
+/// 0.01 s.
 const AROMATIC_PATH_DEPTH: usize = 24;
 
 pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
@@ -362,6 +364,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         path_length_limit: Option<usize>,
         strict_flag: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let model = aromaticity_model;
         // A dative bond is a lone pair lent to a metal, not one of the donor's
         // σ bonds, and the electron counts below read an atom's σ bonds as the
         // length of its bond list. Perceiving with the dative bonds set aside
@@ -398,7 +401,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             aromatic_atoms,
             aromatic_bonds,
             visited,
-        } = scratch;
+        } = &mut *scratch;
         // Before any ring is looked for: an aromatic ring is three or more
         // atoms that can each put an orbital into it, and each of them needs
         // two neighbours to have a ring at all. Counting those is one pass over
@@ -481,6 +484,12 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         // molecule is the reader's job, not perception's -- see
         // `SmilesParseOptions`.
         let _ = self.localize_aromatic_bonds();
+        // Which bonds change between the Kekulé structures of the molecule. The
+        // electron count of an atom whose double bond can lie in a ring or leave
+        // it depends on the structure, so such an atom is given the counts of
+        // every structure (`alternative_flags` below) instead of the count of
+        // the one that happened to be written.
+        let kekule = crate::molecule::pi_system::kekule_classes(self);
 
         let atoms_in_cycles =
             (0..num_atoms).filter(|index| atoms_in_rings_placeholder.contains(*index));
@@ -517,6 +526,138 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             aromaticity_flags[index] = aromaticity_flag;
         }
 
+        // For an atom of a resonance component, the electron count under every
+        // Kekulé structure: its double bond is moved to each alternating bond
+        // whose kind (in a conjugated ring or leaving it, and to which element
+        // and charge) differs from the written one, the count is read, and the
+        // bonds are put back. The set depends on the molecule alone.
+        let mut alternatives: Vec<Vec<AromaticityFlag>> = vec![Vec::new(); num_atoms];
+        for atom in 0..num_atoms {
+            if kekule.component.get(atom).copied().unwrap_or(usize::MAX) == usize::MAX
+                || !atoms_in_rings_placeholder.contains(atom)
+            {
+                continue;
+            }
+            let neighbours: Vec<(usize, BondOrder)> = self
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .map(|bond| (bond.target(), bond.bond_order()))
+                .collect();
+            let Some(&(written, _)) = neighbours
+                .iter()
+                .find(|&&(b, order)| order == BondOrder::Double && kekule.is_alternating(atom, b))
+            else {
+                continue;
+            };
+            let kinds: Vec<(bool, u8, i8)> = neighbours
+                .iter()
+                .map(|&(b, _)| {
+                    (
+                        conjugated_bonds.contains(&order_tuple(atom, b)),
+                        self.get_atomic_number(b),
+                        self.get_atom_charge(b),
+                    )
+                })
+                .collect();
+            let written_kind = neighbours
+                .iter()
+                .position(|&(b, _)| b == written)
+                .map(|index| kinds[index]);
+            let mut seen: Vec<(bool, u8, i8)> = written_kind.into_iter().collect();
+            for (index, &(b, order)) in neighbours.iter().enumerate() {
+                // Only a single bond can take the moved π bond; an atom that
+                // already holds two (a cumulated `=C=`) keeps both where they are.
+                if b == written
+                    || order != BondOrder::Single
+                    || !kekule.is_alternating(atom, b)
+                    || seen.contains(&kinds[index])
+                {
+                    continue;
+                }
+                seen.push(kinds[index]);
+                set_bond_order_both(self, atom, written, BondOrder::Single);
+                set_bond_order_both(self, atom, b, BondOrder::Double);
+                let flag = self.handle_aromatic_atom(atom, aromaticity_model, &conjugated_bonds);
+                set_bond_order_both(self, atom, b, BondOrder::Single);
+                set_bond_order_both(self, atom, written, BondOrder::Double);
+                if !alternatives[atom].contains(&flag) {
+                    alternatives[atom].push(flag);
+                }
+            }
+            if aromaticity_flags[atom] == AromaticityFlag::NotAromatic
+                && let Some(&flag) = alternatives[atom]
+                    .iter()
+                    .find(|&&flag| flag != AromaticityFlag::NotAromatic)
+            {
+                aromaticity_flags[atom] = flag;
+            }
+        }
+
+        // A halogen holds a π bond only when hypervalent, which no aromatic
+        // writing can express and no reader restores from default valences. A
+        // resonance component holding such a halogen is therefore never
+        // aromatic, under any of its Kekulé structures, so that the answer does
+        // not depend on which one was written (PubChem `C1=CCl=C2C(=Cl1)OO2`,
+        // whose dioxete is a six-electron ring only in the structures where
+        // its carbons do not bond to the chlorines).
+        let mut excluded_components = Vec::new();
+        for atom in 0..num_atoms {
+            let component = kekule.component.get(atom).copied().unwrap_or(usize::MAX);
+            if component != usize::MAX
+                && crate::molecule::utils::is_halogen(self.get_atomic_number(atom))
+                && !excluded_components.contains(&component)
+            {
+                excluded_components.push(component);
+            }
+        }
+        if !excluded_components.is_empty() {
+            for atom in 0..num_atoms {
+                let component = kekule.component.get(atom).copied().unwrap_or(usize::MAX);
+                if component != usize::MAX && excluded_components.contains(&component) {
+                    aromaticity_flags[atom] = AromaticityFlag::NotAromatic;
+                    alternatives[atom].clear();
+                }
+            }
+        }
+
+        // Reading an aromatic atom back gives it the π bonds of its default
+        // valence inside the ring. An atom that may hold more there keeps its
+        // place in the ring only if, read back with fewer, it still has a lone
+        // pair to give, as the sulfur of a benzothiadiazole `N=S=N` does. The
+        // tin of a distannene whose Sn=Sn bond lies in a ring has none and
+        // would be read back with unpaired electrons, so it is not aromatic.
+        // An exocyclic S=O, as in a thiophene oxide, is kept by the reader and
+        // does not count. The π bonds an atom may hold in rings are all of its
+        // π bonds less those on exocyclic bonds of one order in every Kekulé
+        // structure, the same for every writing.
+        let units = crate::molecule::pi_system::pi_units(self);
+        for (atom, flag) in aromaticity_flags.iter_mut().enumerate() {
+            if *flag == AromaticityFlag::NotAromatic {
+                continue;
+            }
+            let demand = crate::molecule::pi_system::pi_demand(self, atom).unwrap_or(0);
+            let fixed_outside: u8 = self
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .filter(|bond| {
+                    !bonds_in_rings_placeholder.contains(&order_tuple(atom, bond.target()))
+                        && !kekule.is_alternating(atom, bond.target())
+                })
+                .map(|bond| match bond.bond_order() {
+                    BondOrder::Double => 1,
+                    BondOrder::Triple => 2,
+                    _ => 0,
+                })
+                .sum();
+            if units[atom].saturating_sub(fixed_outside) > demand
+                && !crate::molecule::pi_system::is_pi_capable(self, atom, 0)
+            {
+                *flag = AromaticityFlag::NotAromatic;
+            }
+        }
+
         // This has to be checked
         if aromaticity_flags
             .iter()
@@ -546,6 +687,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             &conjugated_bonds,
             path_length,
             aromaticity_flags,
+            &alternatives,
             aromatic_atoms,
             aromatic_bonds,
             visited,
@@ -581,6 +723,7 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
                         &conjugated_bonds,
                         path_length,
                         aromaticity_flags,
+                        &alternatives,
                         aromatic_atoms,
                         aromatic_bonds,
                         visited,
@@ -606,6 +749,47 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
             if !kekulization.unsatisfied.is_empty() {
                 aromatic_bonds.retain(|&(first, _)| !kekulization.is_atom_deficient(first));
             }
+        }
+
+        // A stated geometry holds its bond double in every Kekulé structure
+        // (`pi_system::kekule_classes`), and so shapes which rings above came
+        // out aromatic. If such a bond is itself aromatic now, the geometry is
+        // one the aromatic writing cannot state, and keeping the rings it
+        // shaped while dropping it made the answer depend on whether the
+        // input stated it (PubChem CIDs 88564979, 136447222). Its geometry goes,
+        // on both ends, and perception runs again without it. Geometries only
+        // go, so this ends.
+        // Both ends being tagged is not enough: in an ortho-quinodimethane the
+        // ring bond between the two exocyclic carbons has a tagged atom at each
+        // end, but the tags describe the exocyclic double bonds (PubChem CID
+        // 163817866). The bond carries a stated geometry only when it is itself
+        // double here, in the Kekulé form.
+        let is_cis_trans = |class: Option<&ChiralClass>| {
+            matches!(
+                class,
+                Some(ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise)
+            )
+        };
+        let pinned_aromatic: Vec<usize> = aromatic_bonds
+            .iter()
+            .filter(|&&(first, second)| {
+                self.chiral_classes().is_some_and(|classes| {
+                    is_cis_trans(classes.get(first)) && is_cis_trans(classes.get(second))
+                }) && self.get_atom_bonds(first).is_some_and(|bonds| {
+                    bonds.iter().any(|bond| {
+                        bond.target() == second && bond.bond_order() == BondOrder::Double
+                    })
+                })
+            })
+            .flat_map(|&(first, second)| [first, second])
+            .collect();
+        if !pinned_aromatic.is_empty() {
+            if let Some(classes) = self.chiral_classes_mut() {
+                for atom in pinned_aromatic {
+                    classes[atom] = ChiralClass::None;
+                }
+            }
+            return self.aromatize_with(scratch, model, path_length_limit, strict_flag);
         }
 
         for atom_index in 0..self.len() {
@@ -1300,7 +1484,12 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                     return 27;
                 }
 
-                if valency != 4 && bond_count != 3 {
+                // A phosphonium with four σ bonds has no orbital left for a
+                // ring, as a quaternary ammonium has none
+                // (`pi_system::is_pi_capable`); counting one made the
+                // charge-separated spelling of a ring phosphine oxide,
+                // `[P+](C)(C)(C)[O-]`, aromatic where `P(=O)` is not.
+                if bond_count > 3 || (valency != 4 && bond_count != 3) {
                     return 0;
                 }
 
@@ -1691,6 +1880,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         conjugated_bonds: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
+        alternatives: &[Vec<AromaticityFlag>],
         aromatic_atoms: &mut [bool],
         aromatic_bonds: &mut BondSet,
         visited: &mut Vec<u8>,
@@ -1709,6 +1899,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
                 bonds_in_rings,
                 max_path_length,
                 aromaticity_flags,
+                alternatives,
                 aromatic_atoms,
                 aromatic_bonds,
                 visited,
@@ -1721,12 +1912,9 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
     /// sum to 4n + 2 and that carries at least one π bond.
     ///
     /// The answer is a property of the graph, not of the order its atoms are
-    /// stored in. The search this replaces started only from "seed" atoms --
-    /// the targets of back edges in a depth-first walk -- and then from atoms
-    /// next to rings already found, under a global step budget, so a cycle
-    /// through none of the seeds could be missed in one numbering and found in
-    /// another: a conjugated cage whose 4n + 2 envelope of a four- and a
-    /// nine-membered ring came out aromatic for 193 of 200 renumberings.
+    /// stored in: every ring bond is asked, with no seed atoms and no budget.
+    /// An atom whose electron count differs between Kekulé structures takes
+    /// part with each of its counts (`alternatives`).
     ///
     /// Each ring bond not yet marked is asked directly whether such a cycle
     /// runs through it, with the limit raised in steps so that the common
@@ -1743,6 +1931,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         bonds_in_rings: &BondSet,
         max_path_length: usize,
         aromaticity_flags: &mut [AromaticityFlag],
+        alternatives: &[Vec<AromaticityFlag>],
         aromatic_atoms: &mut [bool],
         aromatic_bonds: &mut BondSet,
         _visited: &mut Vec<u8>,
@@ -1771,17 +1960,25 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
         if edges.is_empty() {
             return;
         }
-        let weight: Vec<usize> = (0..n)
+        // Each atom's electron counts: its own, and those it has in the Kekulé
+        // structures where its double bond lies elsewhere (see
+        // `alternative_flags` in `aromatize_with`).
+        let options: Vec<Vec<(usize, bool)>> = (0..n)
             .map(|a| {
-                if candidate(a) {
-                    aromaticity_flags[a] as usize
-                } else {
-                    0
-                }
+                let mut list: Vec<(usize, bool)> = std::iter::once(aromaticity_flags[a])
+                    .chain(alternatives.get(a).into_iter().flatten().copied())
+                    .filter(|&flag| flag != AromaticityFlag::NotAromatic)
+                    .map(|flag| {
+                        (
+                            flag as usize,
+                            flag == AromaticityFlag::PotentiallyAromaticOneElectron,
+                        )
+                    })
+                    .collect();
+                list.sort_unstable();
+                list.dedup();
+                list
             })
-            .collect();
-        let pi: Vec<bool> = (0..n)
-            .map(|a| aromaticity_flags[a] == AromaticityFlag::PotentiallyAromaticOneElectron)
             .collect();
         let limit_max = max_path_length.max(3);
         let mut limits: Vec<usize> = [6usize, 10, 14, 18, limit_max]
@@ -1792,8 +1989,7 @@ pub(crate) trait AromaticityInternals: MoleculeAromaticity {
 
         let mut search = CycleSearch {
             adjacency: &adjacency,
-            weight: &weight,
-            pi: &pi,
+            options: &options,
             reach: vec![0u8; n * (limit_max + 1)],
             reach_start: usize::MAX,
             reach_rows: 0,
@@ -1906,8 +2102,10 @@ impl<M: MoleculeAromaticity + ?Sized> AromaticityInternals for M {}
 /// to 4n + 2 and that contains a π atom.
 struct CycleSearch<'a> {
     adjacency: &'a [Vec<usize>],
-    weight: &'a [usize],
-    pi: &'a [bool],
+    /// The electron counts an atom can contribute, each with whether it is a
+    /// π atom: one entry for most atoms, several for an atom whose double bond
+    /// can lie in the ring or leave it in different Kekulé structures.
+    options: &'a [Vec<(usize, bool)>],
     /// `reach[k * n + x]`: bit `m + 4 * p` is set when some walk from `x` to
     /// the start, visiting at most `k` atoms before the start, adds weights
     /// summing to `m` (mod 4) and passes a π atom exactly when `p` is 1.
@@ -1967,8 +2165,11 @@ impl CycleSearch<'_> {
             }
             // reach[1][x]: x is a neighbour of u (one atom, x itself, before u).
             for &x in &self.adjacency[u] {
-                let bit = (self.weight[x] & 3) + 4 * usize::from(self.pi[x]);
-                self.reach[n + x] = 1 << bit;
+                let mut mask = 0u8;
+                for &(w, p) in &self.options[x] {
+                    mask |= 1 << ((w & 3) + 4 * usize::from(p));
+                }
+                self.reach[n + x] = mask;
             }
             self.reach_start = u;
             self.reach_rows = 1;
@@ -1985,7 +2186,6 @@ impl CycleSearch<'_> {
         for k in self.reach_rows + 1..=rows {
             for &x in &self.component {
                 let mut mask = self.reach[(k - 1) * n + x];
-                let (w, p) = (self.weight[x] & 3, usize::from(self.pi[x]));
                 for &y in &self.adjacency[x] {
                     if y == u {
                         continue;
@@ -1994,10 +2194,13 @@ impl CycleSearch<'_> {
                     if previous == 0 {
                         continue;
                     }
-                    for bit in 0..8 {
-                        if previous >> bit & 1 == 1 {
-                            let (m, q) = (bit & 3, bit >> 2);
-                            mask |= 1 << (((m + w) & 3) + 4 * (q | p));
+                    for &(w, p) in &self.options[x] {
+                        let (w, p) = (w & 3, usize::from(p));
+                        for bit in 0..8 {
+                            if previous >> bit & 1 == 1 {
+                                let (m, q) = (bit & 3, bit >> 2);
+                                mask |= 1 << (((m + w) & 3) + 4 * (q | p));
+                            }
                         }
                     }
                 }
@@ -2018,7 +2221,14 @@ impl CycleSearch<'_> {
         self.path.clear();
         self.path.push(u);
         self.on_path[u] = true;
-        let found = self.extend(u, v, limit, self.weight[u], self.pi[u]);
+        let mut found = false;
+        for index in 0..self.options[u].len() {
+            let (w, p) = self.options[u][index];
+            if self.extend(u, v, limit, w, p) {
+                found = true;
+                break;
+            }
+        }
         if !found {
             for &a in &self.path {
                 self.on_path[a] = false;
@@ -2043,28 +2253,49 @@ impl CycleSearch<'_> {
         if !Self::completes(self.reach[remaining * n + y], sum, seen_pi) {
             return false;
         }
-        let sum = sum + self.weight[y];
-        let seen_pi = seen_pi || self.pi[y];
         self.path.push(y);
         self.on_path[y] = true;
         let first_step = self.path.len() == 2;
-        for index in 0..self.adjacency[y].len() {
-            let z = self.adjacency[y][index];
-            if z == u {
-                if !first_step && self.path.len() >= 3 && sum & 3 == 2 && seen_pi {
+        for option in 0..self.options[y].len() {
+            let (w, p) = self.options[y][option];
+            let sum = sum + w;
+            let seen_pi = seen_pi || p;
+            for index in 0..self.adjacency[y].len() {
+                let z = self.adjacency[y][index];
+                if z == u {
+                    if !first_step && self.path.len() >= 3 && sum & 3 == 2 && seen_pi {
+                        return true;
+                    }
+                    continue;
+                }
+                if self.on_path[z] || self.distance[z] == usize::MAX {
+                    continue;
+                }
+                if self.extend(u, z, limit, sum, seen_pi) {
                     return true;
                 }
-                continue;
-            }
-            if self.on_path[z] || self.distance[z] == usize::MAX {
-                continue;
-            }
-            if self.extend(u, z, limit, sum, seen_pi) {
-                return true;
             }
         }
         self.path.pop();
         self.on_path[y] = false;
         false
+    }
+}
+
+/// Sets the order of the bond `a`--`b` from both ends.
+fn set_bond_order_both<M: MoleculeCore + ?Sized>(
+    molecule: &mut M,
+    a: usize,
+    b: usize,
+    order: BondOrder,
+) {
+    for (from, to) in [(a, b), (b, a)] {
+        if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
+            for bond in bonds.iter_mut() {
+                if bond.target() == to {
+                    bond.bond_order = order;
+                }
+            }
+        }
     }
 }

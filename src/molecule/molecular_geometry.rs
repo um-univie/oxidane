@@ -26,16 +26,16 @@ use std::{
     path::Path,
 };
 
-impl ToSMILES for Molecule3D {}
-impl MoleculeChirality for Molecule3D {}
-impl MoleculeGraph for Molecule3D {}
-impl MoleculeExperimental for Molecule3D {}
-impl MoleculeAromaticity for Molecule3D {}
-impl Molecule for Molecule3D {}
-impl Embed3D for Molecule3D {}
+impl ToSMILES for MolecularGeometry {}
+impl MoleculeChirality for MolecularGeometry {}
+impl MoleculeGraph for MolecularGeometry {}
+impl MoleculeExperimental for MolecularGeometry {}
+impl MoleculeAromaticity for MolecularGeometry {}
+impl Molecule for MolecularGeometry {}
+impl Embed3D for MolecularGeometry {}
 
 #[derive(Debug, Default, Clone)]
-pub struct Molecule3D {
+pub struct MolecularGeometry {
     pub atomic_numbers: Vec<u8>,
     pub atom_classes: Option<Vec<usize>>,
     pub charges: Vec<i8>,
@@ -46,12 +46,12 @@ pub struct Molecule3D {
     pub atom_bonds: Vec<Bonds>,
 }
 
-impl Molecule3D {
+impl MolecularGeometry {
     /// The same molecule without its coordinates.
     ///
     /// Everything that is a property of the constitution comes across; the
     /// positions do not, and neither do partial charges, which a
-    /// [`Molecule3D`] does not carry. Useful wherever an interface asks for a
+    /// [`MolecularGeometry`] does not carry. Useful wherever an interface asks for a
     /// [`MolecularGraph`] -- substructure matching, canonization, every
     /// fingerprint -- while the conformer is kept alongside.
     pub fn to_graph(&self) -> MolecularGraph {
@@ -118,15 +118,15 @@ impl Molecule3D {
     ///
     /// # Examples
     /// ```
-    /// use oxidane::molecule::{Molecule3D,Molecule};
+    /// use oxidane::molecule::{MolecularGeometry,Molecule};
     ///
-    /// let molecules = Molecule3D::from_xyz("tests/ethane.xyz").unwrap();
+    /// let molecules = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap();
     /// assert_eq!(molecules[0].atomic_numbers.len(), 8);
     /// ```
     /// Reads every frame of an XYZ file, perceiving bonds from the
-    /// coordinates. See [`Molecule3D::from_xyz_frames`] for the comment
+    /// coordinates. See [`MolecularGeometry::from_xyz_frames`] for the comment
     /// lines.
-    pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<Molecule3D>, XYZParserError> {
+    pub fn from_xyz<P: AsRef<Path>>(filepath: P) -> Result<Vec<MolecularGeometry>, XYZParserError> {
         Ok(Self::from_xyz_frames(filepath)?
             .into_iter()
             .map(|(_, molecule)| molecule)
@@ -143,7 +143,7 @@ impl Molecule3D {
     /// damaged first line need.
     pub fn from_xyz_frames<P: AsRef<Path>>(
         filepath: P,
-    ) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
+    ) -> Result<Vec<(String, MolecularGeometry)>, XYZParserError> {
         let file = File::open(filepath).map_err(|_| XYZParserError::IOError)?;
         let lines: Vec<String> = io::BufReader::new(file)
             .lines()
@@ -152,20 +152,22 @@ impl Molecule3D {
         Self::xyz_frames_from_lines(&lines)
     }
 
-    /// [`Molecule3D::from_xyz_frames`] for XYZ text already in memory, as a
+    /// [`MolecularGeometry::from_xyz_frames`] for XYZ text already in memory, as a
     /// browser or a network response hands it over.
     ///
     /// # Errors
     ///
-    /// As [`Molecule3D::from_xyz_frames`], without the I/O error.
-    pub fn from_xyz_frames_str(text: &str) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
+    /// As [`MolecularGeometry::from_xyz_frames`], without the I/O error.
+    pub fn from_xyz_frames_str(
+        text: &str,
+    ) -> Result<Vec<(String, MolecularGeometry)>, XYZParserError> {
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
         Self::xyz_frames_from_lines(&lines)
     }
 
     fn xyz_frames_from_lines(
         lines: &[String],
-    ) -> Result<Vec<(String, Molecule3D)>, XYZParserError> {
+    ) -> Result<Vec<(String, MolecularGeometry)>, XYZParserError> {
         let mut molecules = Vec::new();
         let mut at = 0;
         while at < lines.len() {
@@ -186,7 +188,7 @@ impl Molecule3D {
                 .iter()
                 .map(|line| Atom::from_xyz_line(line))
                 .collect::<Result<Vec<_>, _>>()?;
-            molecules.push((comment, Molecule3D::from_atoms(&atoms)));
+            molecules.push((comment, MolecularGeometry::from_atoms(&atoms)));
             at += 2 + count;
         }
         if at >= lines.len() {
@@ -197,7 +199,7 @@ impl Molecule3D {
         let rest = if molecules.is_empty() { 2 } else { at };
         for line in lines.iter().skip(rest) {
             if line.trim().is_empty() && !atoms.is_empty() {
-                molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
+                molecules.push((String::new(), MolecularGeometry::from_atoms(&atoms)));
                 atoms = Vec::new();
                 continue;
             }
@@ -207,7 +209,7 @@ impl Molecule3D {
             atoms.push(atom)
         }
         if !atoms.is_empty() {
-            molecules.push((String::new(), Molecule3D::from_atoms(&atoms)));
+            molecules.push((String::new(), MolecularGeometry::from_atoms(&atoms)));
         }
         Ok(molecules)
     }
@@ -281,7 +283,7 @@ impl Molecule3D {
     /// let atom1 = Atom::new(6).with_position((0.0, 0.0, 0.0));
     /// let atom2 = Atom::new(6).with_position((1.0, 0.0, 0.0));
     /// let atom3 = Atom::new(6).with_position((2.0, 0.0, 0.0));
-    /// let molecule = Molecule3D::from_atoms(&[atom1, atom2, atom3]);
+    /// let molecule = MolecularGeometry::from_atoms(&[atom1, atom2, atom3]);
     /// assert_eq!(molecule.center(), Vector3D::new(1.0, 0.0, 0.0));
     /// ```
     pub fn center(&self) -> Vector3D {
@@ -340,7 +342,7 @@ impl Molecule3D {
     /// ```
     /// use oxidane::prelude::*;
     ///
-    /// let mut molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let mut molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// let dihedrals = molecule.dihedrals();
     /// assert_eq!(dihedrals.len(), 9);
     ///
@@ -380,8 +382,8 @@ impl Molecule3D {
     /// # Examples
     ///
     /// ```
-    /// use oxidane::molecule::{Molecule3D,Molecule};
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// use oxidane::molecule::{MolecularGeometry,Molecule};
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// let dihedral_angle = molecule.dihedral_angle(&(0, 1, 2, 3));
     /// assert_eq!(dihedral_angle, Some(0.5807210503904102));
     /// ```
@@ -417,8 +419,8 @@ impl Molecule3D {
     ///
     /// # Examples
     /// ```
-    /// use oxidane::molecule::{Molecule3D,Molecule};
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// use oxidane::molecule::{MolecularGeometry,Molecule};
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// let degrees = molecule.degrees();
     /// assert_eq!(degrees, vec![0, 0, 0, 0, 0, 0, 0, 0]);
     /// ```
@@ -541,7 +543,7 @@ impl Molecule3D {
         self.radical_states = structure.radical_states().to_vec();
     }
 
-    pub fn split_components(&self) -> Vec<Molecule3D> {
+    pub fn split_components(&self) -> Vec<MolecularGeometry> {
         let mut components = self.get_components();
         if components.len() == 1 {
             return vec![self.clone()];
@@ -583,7 +585,7 @@ impl Molecule3D {
                 new_bonds.push(bonds);
             }
 
-            let molecule = Molecule3D {
+            let molecule = MolecularGeometry {
                 atomic_numbers,
                 atom_classes: self
                     .atom_classes
@@ -618,9 +620,9 @@ impl Molecule3D {
     ///
     /// # Examples
     /// ```
-    /// use oxidane::molecule::{Molecule3D,Molecule};
+    /// use oxidane::molecule::{MolecularGeometry,Molecule};
     ///
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// let mut shortest_path = molecule.find_shortest_path_of_set(&[0, 1, 2]).unwrap();
     /// // The path may come out either way round.
     /// if !(shortest_path[0] < shortest_path[shortest_path.len()-1]) {
@@ -659,9 +661,9 @@ impl Molecule3D {
     ///
     /// # Examples
     /// ```
-    /// use oxidane::molecule::{Molecule3D,Molecule};
+    /// use oxidane::molecule::{MolecularGeometry,Molecule};
     ///
-    /// let molecule = Molecule3D::from_xyz("tests/ethane.xyz").unwrap().remove(0);
+    /// let molecule = MolecularGeometry::from_xyz("tests/ethane.xyz").unwrap().remove(0);
     /// let shortest_path = molecule.shortest_path(0,1).unwrap();
     /// assert_eq!(shortest_path, vec![0,1]);
     /// ```
@@ -690,7 +692,7 @@ impl Molecule3D {
         None
     }
 
-    // Molecule3D specific implementation
+    // MolecularGeometry specific implementation
     fn from_atoms_raw(atoms: &[Atom]) -> Self {
         let atomic_numbers = atoms.iter().map(|atom| atom.atomic_number).collect();
         let charges = atoms.iter().map(|atom| atom.charge).collect();
@@ -722,7 +724,7 @@ impl Molecule3D {
         {
             chirals = Some(atoms.iter().map(|atom| atom.chiral_class).collect());
         }
-        Molecule3D {
+        MolecularGeometry {
             atomic_numbers,
             charges,
             radical_states,
@@ -735,7 +737,7 @@ impl Molecule3D {
     }
 
     pub fn from_atoms_alternate_covalent_radii(atoms: &[Atom], covalent_radii: &[f64]) -> Self {
-        let mut molecule = Molecule3D::from_atoms_raw(atoms);
+        let mut molecule = MolecularGeometry::from_atoms_raw(atoms);
         molecule.identify_bonds_alternate_covalent_radii(covalent_radii, BOND_TOLERANCE);
         molecule
     }
@@ -791,7 +793,7 @@ impl Molecule3D {
     }
 }
 
-impl MoleculeCore for Molecule3D {
+impl MoleculeCore for MolecularGeometry {
     /// `positions` is indexed directly all over this file, so it has to grow
     /// and shrink with the atom count.
     ///
@@ -891,9 +893,9 @@ impl MoleculeCore for Molecule3D {
         }
     }
 
-    // Molecule3D specific implementation
+    // MolecularGeometry specific implementation
     fn from_atoms(atoms: &[Atom]) -> Self {
-        let mut molecule = Molecule3D::from_atoms_raw(atoms);
+        let mut molecule = MolecularGeometry::from_atoms_raw(atoms);
         molecule.identify_bonds(BOND_TOLERANCE);
         molecule
     }
@@ -901,7 +903,7 @@ impl MoleculeCore for Molecule3D {
 
 /// The bonds between atoms at `positions` with covalent radii `radii` (`None`
 /// bonds to nothing): every pair closer than `(r1 + r2) * tolerance`, crowded
-/// atoms handled as [`Molecule3D::identify_bonds`] describes.
+/// atoms handled as [`MolecularGeometry::identify_bonds`] describes.
 fn bonds_within(positions: &[Vector3D], radii: &[Option<f64>], tolerance: f64) -> Vec<Bonds> {
     let largest = radii.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
     let reach = 2.0 * largest * tolerance;

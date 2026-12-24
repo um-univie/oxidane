@@ -31,11 +31,8 @@ pub(super) fn double_bonds<M: Molecule>(
         return vec![];
     };
     let reference = |a: usize, b: usize| {
-        let refs: Vec<_> = m.atom_bonds()[a]
-            .iter()
-            .filter(|e| e.target() != b && e.bond_order() != BondOrder::Double)
-            .map(|e| e.target())
-            .collect();
+        let refs: Vec<_> =
+            crate::molecule::chirality::cis_trans_substituents(&m.atom_bonds()[a], b).collect();
         refs.iter()
             .enumerate()
             .find(|&(_, i)| visible[*i])

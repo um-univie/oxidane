@@ -18,8 +18,8 @@
 //! ```
 
 use crate::io::ToSMILES;
+use crate::molecule::MolecularGeometry;
 use crate::molecule::MolecularGraph;
-use crate::molecule::Molecule3D;
 use crate::molecule::base::{Molecule, MoleculeCore};
 use crate::molecule::fingerprint::{
     BitFingerprint, CircularFingerprint, Fingerprint, MinHash, atom_pair_fingerprint,
@@ -148,7 +148,7 @@ impl MolecularGraph {
     }
 }
 
-impl Molecule3D {
+impl MolecularGeometry {
     /// MMFF94 for this molecule, or UFF where MMFF94 cannot type an atom,
     /// with every pair of atoms interacting, also across fragments, as
     /// MMFF94 defines the energy of a system: [`Field::best_for_with`]. An
@@ -160,12 +160,12 @@ impl Molecule3D {
     }
 
     /// The force-field energy in kcal/mol at the current coordinates, under
-    /// [`Molecule3D::force_field`].
+    /// [`MolecularGeometry::force_field`].
     pub fn energy(&self) -> Result<f64, UntypedAtom> {
         Ok(self.force_field()?.energy(&self.positions))
     }
 
-    /// Minimizes the coordinates in place under [`Molecule3D::force_field`]
+    /// Minimizes the coordinates in place under [`MolecularGeometry::force_field`]
     /// for at most `max_iterations` L-BFGS steps and returns the final energy
     /// in kcal/mol.
     pub fn minimize(&mut self, max_iterations: usize) -> Result<f64, UntypedAtom> {

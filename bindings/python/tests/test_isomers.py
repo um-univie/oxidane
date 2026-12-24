@@ -51,8 +51,8 @@ def test_aromatic_dedup_modes():
     assert ox.count_isomers("C4H4N2", aromatic_dedup=True) == 1005
     assert ox.count_isomers("C4H4N2", aromatic_dedup="carbon") == 1005
     perceived = ox.generate_isomers("C4H4N2", aromatic_dedup="perceived")
-    assert len(perceived) == 1004
+    assert len(perceived) == 999
     assert set(ox.canonical_smiles(perceived)) == set(ox.canonical_smiles(ox.generate_isomers("C4H4N2")))
-    assert ox.count_isomers("C8H8", aromatic_dedup="perceived", threads=4) == 7426
+    assert ox.count_isomers("C8H8", aromatic_dedup="perceived", threads=4) == 7422
     with pytest.raises(ValueError):
         ox.count_isomers("C6H6", aromatic_dedup="huckel")

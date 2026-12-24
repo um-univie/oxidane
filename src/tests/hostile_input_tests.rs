@@ -4,7 +4,7 @@
 use crate::atom::Atom;
 use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
 use crate::io::{InChIError, parse_sdf_file, to_dot_file};
-use crate::molecule::Molecule3D;
+use crate::molecule::MolecularGeometry;
 use crate::molecule::base::MoleculeCore;
 use crate::molecule::molecular_graph::SplitError;
 use crate::molecule::reaction::ReactionSmarts;
@@ -145,14 +145,18 @@ fn a_dot_file_that_cannot_be_written_is_an_error() {
 
 #[test]
 fn a_missing_xyz_file_is_an_error() {
-    assert!(Molecule3D::from_xyz("tests/no-such-file.xyz").is_err());
+    assert!(MolecularGeometry::from_xyz("tests/no-such-file.xyz").is_err());
 }
 
 #[test]
 fn coordinates_past_the_grid_still_bond() {
     let carbon = |x: f64| Atom::new(6).with_position((x, 0.0, 0.0));
-    let molecule =
-        Molecule3D::from_atoms(&[carbon(3e19), carbon(3e19 + 1.0), carbon(0.0), carbon(1.5)]);
+    let molecule = MolecularGeometry::from_atoms(&[
+        carbon(3e19),
+        carbon(3e19 + 1.0),
+        carbon(0.0),
+        carbon(1.5),
+    ]);
     assert_eq!(molecule.atom_bonds()[2].len(), 1);
 }
 
@@ -219,7 +223,7 @@ mod fuzzing_finds {
     fn a_degenerate_octahedron_gets_no_class() {
         let file = std::fs::read("tests/fuzz/degenerate_octahedron.sdf").unwrap();
         if let Ok(entries) = parse_sdf_file(Cursor::new(file))
-            && let Ok(molecules) = Molecule3D::from_sdf_entries(entries)
+            && let Ok(molecules) = MolecularGeometry::from_sdf_entries(entries)
         {
             for molecule in molecules {
                 let _ = molecule.to_smiles();
@@ -289,7 +293,10 @@ mod fuzzing_finds {
 
     #[test]
     fn semipolar_writings_of_one_compound_agree() {
-        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        // Spellings of one semipolar bond: one normalized tautomer.
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let canon =
+            |s: &str| crate::molecule::tautomer::normalized_smiles(s, &rules).expect("parses");
         for group in [
             &["CC[S-](=O)=O", "CCS(=O)[O-]", "CC[S+]([O-])[O-]"][..],
             &["CS(=[18O])(=[18O])[O-]", "CS(=[18O])(=O)[18O-]"][..],
@@ -308,8 +315,64 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn semipolar_bonds_to_substituted_anions_have_one_form() {
+        // A sulfoximine or an iminophosphorane whose nitrogen carries a
+        // substituent: every spelling gives one key, one normalized tautomer
+        // and one parent.
+        use crate::molecule::mass_spec::{ParentOptions, parent_smiles};
+        use crate::molecule::tautomer::{normalized_smiles, tautomer_key_from_smiles};
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let options = ParentOptions::default();
+        let levels = |s: &str| {
+            (
+                tautomer_key_from_smiles(s, &rules).expect("parses"),
+                normalized_smiles(s, &rules).expect("parses").to_string(),
+                parent_smiles(s, &options).expect("parses"),
+            )
+        };
+        for group in [
+            &["CS(C)(=O)=NC", "C[S+](C)(=O)[N-]C", "C[S+2](C)([O-])[N-]C"][..],
+            &["CS(C)(=O)=N", "C[S+](C)(=O)[NH-]"][..],
+            &["CP(C)(C)=NC", "C[P+](C)(C)[N-]C"][..],
+            &["CP(C)(C)=N", "C[P+](C)(C)[NH-]"][..],
+        ] {
+            let first = levels(group[0]);
+            for other in &group[1..] {
+                assert_eq!(levels(other), first, "{other}");
+            }
+            stable(group[0]);
+        }
+    }
+
+    #[test]
+    fn a_polysulfide_chain_keeps_its_key_when_normalized() {
+        // An anionic sulfur inside the chain is no end of a semipolar bond.
+        use crate::molecule::tautomer::{normalized_smiles, tautomer_key_from_smiles};
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        for smiles in [
+            "CO[S-](=S)=S(=S)=S(=S)=S",
+            "CS(=S(=S)=S(=S)=S(=S)=[S-](=S)I)C",
+            "CCCCO[S-](=S)=S(=S)=S(=S)=S=S",
+            "CS[S-](=S)=S(=S)=S(=S)=S",
+            "CCCO[S-](=S)=S(=S)=S(=S)=S",
+        ] {
+            let normalized = normalized_smiles(smiles, &rules)
+                .expect("parses")
+                .to_string();
+            assert_eq!(
+                tautomer_key_from_smiles(&normalized, &rules).expect("parses"),
+                tautomer_key_from_smiles(smiles, &rules).expect("parses"),
+                "{smiles}"
+            );
+        }
+    }
+
+    #[test]
     fn semipolar_bonds_in_rings_and_at_imines_have_one_form() {
-        let canon = |s: &str| canonicalize_and_sort_smiles(s, true).expect("parses");
+        // Spellings of one semipolar bond: one normalized tautomer.
+        let rules = crate::molecule::tautomer::TautomerRules::new();
+        let canon =
+            |s: &str| crate::molecule::tautomer::normalized_smiles(s, &rules).expect("parses");
         for group in [
             &[
                 "O=S1c2ccccc2-c2ccccc12",

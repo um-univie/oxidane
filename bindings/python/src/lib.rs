@@ -24,7 +24,7 @@ use oxidane::molecule::mass_spec::{
 };
 use oxidane::molecule::reaction::ReactionSmarts as RustReaction;
 use oxidane::molecule::tautomer::{TautomerRules, normalized_smiles, tautomer_key_from_smiles};
-use oxidane::molecule::{MolecularGraph, Molecule3D};
+use oxidane::molecule::{MolecularGraph, MolecularGeometry};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyString};
@@ -514,7 +514,7 @@ impl PyMolecule {
                 entries.len()
             )));
         }
-        let mut molecules = Molecule3D::from_sdf_entries(entries)
+        let mut molecules = MolecularGeometry::from_sdf_entries(entries)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
             context: OnceLock::new(),
@@ -1777,10 +1777,10 @@ impl PyMolecule {
     /// >>> conformer.num_atoms(), len(conformer.coordinates())
     /// (9, 9)
     #[pyo3(signature = (*, seed=None, fast=false))]
-    fn embed(&self, py: Python<'_>, seed: Option<u64>, fast: bool) -> PyResult<PyMolecule3D> {
+    fn embed(&self, py: Python<'_>, seed: Option<u64>, fast: bool) -> PyResult<PyMolecularGeometry> {
         let graph = self.inner.clone();
         let inner = py.detach(move || three_d::embed(&graph, seed, fast))?;
-        Ok(PyMolecule3D { inner })
+        Ok(PyMolecularGeometry { inner })
     }
     /// ``n`` conformers, each an independent embedding with its own seed,
     /// derived from ``seed``; embedded in parallel outside the GIL and
@@ -1804,12 +1804,12 @@ impl PyMolecule {
         n: usize,
         seed: Option<u64>,
         fast: bool,
-    ) -> PyResult<Vec<PyMolecule3D>> {
+    ) -> PyResult<Vec<PyMolecularGeometry>> {
         let graph = self.inner.clone();
         let found = py.detach(move || three_d::conformers(&graph, n, seed, fast))?;
         Ok(found
             .into_iter()
-            .map(|inner| PyMolecule3D { inner })
+            .map(|inner| PyMolecularGeometry { inner })
             .collect())
     }
     /// The drug-likeness descriptors of :func:`descriptors` as one dict.
@@ -1992,20 +1992,21 @@ impl PyMolecule {
 
 /// A molecule with 3D coordinates, as :meth:`MolParser.parse_file` returns
 /// them. Convert with :meth:`to_graph` to use the full :class:`Molecule` API.
-/// ``PyMolecule3D`` is the same class under its original name.
+/// ``PyMolecularGeometry`` is the same class. ``Molecule3D`` and
+/// ``PyMolecule3D`` are its former names, kept as deprecated aliases.
 ///
 /// >>> import oxidane as ox, os, tempfile
 /// >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
 /// >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
 /// >>> ox.MolParser().parse_file(path)[0]
-/// Molecule3D("O")
+/// MolecularGeometry("O")
 #[pyclass(module = "oxidane")]
-struct PyMolecule3D {
-    inner: Molecule3D,
+struct PyMolecularGeometry {
+    inner: MolecularGeometry,
 }
 
 #[pymethods]
-impl PyMolecule3D {
+impl PyMolecularGeometry {
     /// A copy with the atoms in canonical order; this molecule is unchanged.
     ///
     /// >>> import oxidane as ox, os, tempfile
@@ -2122,20 +2123,20 @@ impl PyMolecule3D {
     /// Read every frame of an XYZ file, bonds from the distances. Bond
     /// orders, charges and unpaired electrons are then assigned with
     /// :meth:`perceive_bond_orders`; ``charge`` is the total charge of each
-    /// frame. Returns a list of ``(comment, Molecule3D)``.
+    /// frame. Returns a list of ``(comment, MolecularGeometry)``.
     ///
     /// >>> import oxidane as ox, os, tempfile
     /// >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
     /// >>> _ = open(path, "w").write("3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
-    /// >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.Molecule3D.read_xyz(path)]
+    /// >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.MolecularGeometry.read_xyz(path)]
     /// [('carbon dioxide', 'O=C=O')]
     #[staticmethod]
-    fn read_xyz(path: &str) -> PyResult<Vec<(String, PyMolecule3D)>> {
+    fn read_xyz(path: &str) -> PyResult<Vec<(String, PyMolecularGeometry)>> {
         Ok(three_d::read_xyz(path)?
             .into_iter()
             .map(|(comment, mut inner)| {
                 inner.identify_bond_types();
-                (comment, PyMolecule3D { inner })
+                (comment, PyMolecularGeometry { inner })
             })
             .collect())
     }
@@ -2278,7 +2279,7 @@ impl PyMolecule3D {
         three_d::shape(py, &self.inner)
     }
     fn __repr__(&self) -> String {
-        format!("Molecule3D({:?})", self.to_smiles())
+        format!("MolecularGeometry({:?})", self.to_smiles())
     }
 }
 
@@ -2427,7 +2428,7 @@ impl MolParser {
     }
 
     /// Read every structure of an SDF or XYZ file as a list of
-    /// :class:`Molecule3D`.
+    /// :class:`MolecularGeometry`.
     ///
     /// XYZ files may hold several counted frames; bonds are inferred from the
     /// coordinates. I/O errors raise ``OSError`` and malformed input
@@ -2439,7 +2440,7 @@ impl MolParser {
     /// >>> water = ox.MolParser().parse_file(path)[0]
     /// >>> water.to_graph().molecular_formula()
     /// 'H2O'
-    fn parse_file(&self, py: Python<'_>, file_path: PathBuf) -> PyResult<Vec<PyMolecule3D>> {
+    fn parse_file(&self, py: Python<'_>, file_path: PathBuf) -> PyResult<Vec<PyMolecularGeometry>> {
         let extension = file_path
             .extension()
             .and_then(|value| value.to_str())
@@ -2448,7 +2449,7 @@ impl MolParser {
         let molecules = match extension.as_str() {
             "xyz" => parse_xyz(&std::fs::read_to_string(file_path)?)?,
             "sdf" => {
-                py.detach(|| Molecule3D::from_sdf(file_path))
+                py.detach(|| MolecularGeometry::from_sdf(file_path))
                     .map_err(|error| match error {
                         SDFParseError::IoError(error)
                         | SDFParseError::MOLParseError(MOLParseError::IoError(error)) => {
@@ -2465,7 +2466,7 @@ impl MolParser {
         };
         Ok(molecules
             .into_iter()
-            .map(|inner| PyMolecule3D { inner })
+            .map(|inner| PyMolecularGeometry { inner })
             .collect())
     }
 }
@@ -2473,7 +2474,7 @@ impl MolParser {
 // The historical Rust XYZ convenience reader panics on file-open failures and
 // skips malformed rows. Parse counted frames here so Python always gets errors
 // and multi-frame files cannot be silently merged into a single structure.
-fn parse_xyz(input: &str) -> PyResult<Vec<Molecule3D>> {
+fn parse_xyz(input: &str) -> PyResult<Vec<MolecularGeometry>> {
     let mut lines = input.lines().peekable();
     let mut result = Vec::new();
     let mut separator = false;
@@ -2489,7 +2490,7 @@ fn parse_xyz(input: &str) -> PyResult<Vec<Molecule3D>> {
             while lines.peek().is_some_and(|line| !line.trim().is_empty()) {
                 atoms.push(xyz_atom(lines.next().expect("peeked line"))?);
             }
-            result.push(Molecule3D::from_atoms(&atoms));
+            result.push(MolecularGeometry::from_atoms(&atoms));
             separator = false;
             continue;
         }
@@ -2508,7 +2509,7 @@ fn parse_xyz(input: &str) -> PyResult<Vec<Molecule3D>> {
                 .ok_or_else(|| PyValueError::new_err("truncated XYZ frame"))?;
             atoms.push(xyz_atom(line)?);
         }
-        result.push(Molecule3D::from_atoms(&atoms));
+        result.push(MolecularGeometry::from_atoms(&atoms));
     }
     Ok(result)
 }
@@ -3326,7 +3327,7 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(canonical_tautomer, module)?)?;
     module.add_function(wrap_pyfunction!(parent_compound, module)?)?;
     module.add_class::<PyMolecule>()?;
-    module.add_class::<PyMolecule3D>()?;
+    module.add_class::<PyMolecularGeometry>()?;
     module.add_class::<MolParser>()?;
     module.add_class::<PyReactionRecord>()?;
     module.add_class::<Smarts>()?;

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { initSync, Molecule, Molecule3D, canonicalSmiles } from '../pkg/web/oxidane.js';
+import { initSync, Molecule, MolecularGeometry, canonicalSmiles } from '../pkg/web/oxidane.js';
 
 initSync({ module: readFileSync(new URL('../pkg/web/oxidane_bg.wasm', import.meta.url)) });
 
@@ -11,5 +11,5 @@ test('the web build reads, canonicalizes and embeds', () => {
   assert.strictEqual(new Molecule('Oc1ccccn1').tautomerKey(), new Molecule('O=c1[nH]cccc1').tautomerKey());
   const conformer = new Molecule('CCO').embed(1);
   assert.strictEqual(conformer.numAtoms(), 9);
-  assert.strictEqual(Molecule3D.fromXyz(conformer.toXyz())[0].toCanonicalSmiles(), 'OCC');
+  assert.strictEqual(MolecularGeometry.fromXyz(conformer.toXyz())[0].toCanonicalSmiles(), 'OCC');
 });

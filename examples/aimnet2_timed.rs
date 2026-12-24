@@ -14,7 +14,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap();
     let reps: usize = args.next().map(|s| s.parse().unwrap()).unwrap_or(20);
-    let m = &Molecule3D::from_xyz(&path).unwrap()[0];
+    let m = &MolecularGeometry::from_xyz(&path).unwrap()[0];
     let numbers = m.atomic_numbers().to_vec();
     let pos: Vec<[f64; 3]> = (0..numbers.len())
         .map(|i| {

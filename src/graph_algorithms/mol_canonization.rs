@@ -2,6 +2,7 @@ use crate::io::SMILESParseError;
 use crate::io::SmilesInternals;
 use crate::molecule::aromaticity::{Aromatizer, default_aromaticity_model};
 use crate::molecule::chirality::*;
+use crate::molecule::graph::AdjacencyMatrix;
 use crate::molecule::graph::AtomInvariant;
 use crate::prelude::*;
 use std::cell::RefCell;
@@ -56,11 +57,7 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
             continue;
         }
         let bonds = &molecule.atom_bonds()[atom];
-        let Some(partner) = bonds
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target())
-        else {
+        let Some(partner) = cis_trans_partner(molecule, atom) else {
             continue;
         };
         let substituents: Vec<usize> = bonds
@@ -96,84 +93,117 @@ fn clear_tags_on_centres_with_two_hydrogens<T: Molecule>(molecule: &mut T) {
     }
 }
 
-/// Colour-refinement classes of the molecule without its stereo tags.
+/// Whether two canonical molecules are the same labeled graph.
 ///
-/// Atoms start coloured by element, charge, isotope and aromaticity, and each
-/// round recolours an atom by its colour and the sorted colours (with bond
-/// orders) of its neighbours, until the number of classes stops growing. Every
-/// automorphism maps an atom into its own class, so each orbit lies inside one
-/// class; the classes are a cheap, coarser stand-in for the orbits. Hash
-/// collisions can only merge classes, which keeps that true.
-/// Whether two canonically numbered molecules are the same graph, stereo tags
-/// included: equal atoms, equal neighbour lists in the same order, and equal
-/// tags, which are read against that order.
+/// The canonical labeling numbers the skeleton atoms; a hydrogen that hangs
+/// off one atom is not a vertex of the labeled graph, and its index follows the
+/// input. So a hydrogen is compared through the atom it is bonded to: each
+/// skeleton atom's neighbours are compared as a set, with every terminal
+/// hydrogen replaced by its isotope.
 fn same_canonical_graph<T: Molecule>(left: &T, right: &T) -> bool {
-    left.len() == right.len()
-        && left.atomic_numbers() == right.atomic_numbers()
-        && left.charges() == right.charges()
-        && left.isotopes() == right.isotopes()
-        && left.radical_states() == right.radical_states()
-        && (0..left.len()).all(|atom| left.get_chiral_class(atom) == right.get_chiral_class(atom))
-        && left
-            .atom_bonds()
+    if left.len() != right.len() {
+        return false;
+    }
+    let is_terminal_hydrogen = |molecule: &T, atom: usize| {
+        molecule.atomic_numbers()[atom] == 1
+            && molecule.atom_bonds()[atom].len() == 1
+            && molecule.atomic_numbers()[molecule.atom_bonds()[atom][0].target()] != 1
+    };
+    let isotope = |molecule: &T, atom: usize| {
+        molecule
+            .isotopes()
+            .and_then(|isotopes| isotopes.get(atom).copied())
+            .unwrap_or(0)
+    };
+    // Neighbour of an atom: a skeleton atom by index, a terminal hydrogen by
+    // isotope only.
+    let signature = |molecule: &T, atom: usize| -> Vec<(bool, usize, u8)> {
+        let mut list: Vec<(bool, usize, u8)> = molecule.atom_bonds()[atom]
             .iter()
-            .zip(right.atom_bonds())
-            .all(|(l, r)| {
-                l.len() == r.len()
-                    && l.iter()
-                        .zip(r.iter())
-                        .all(|(a, b)| a.target() == b.target() && a.bond_order() == b.bond_order())
-            })
-}
-
-fn refinement_classes<T: Molecule>(molecule: &T) -> Vec<u64> {
-    use std::hash::{Hash, Hasher};
-    let hash = |value: &dyn Fn(&mut rustc_hash::FxHasher)| {
-        let mut hasher = rustc_hash::FxHasher::default();
-        value(&mut hasher);
-        hasher.finish()
-    };
-    let count = molecule.len();
-    let isotopes = molecule.isotopes();
-    let mut colour: Vec<u64> = (0..count)
-        .map(|atom| {
-            hash(&|h| {
-                molecule.atomic_numbers()[atom].hash(h);
-                molecule.charges()[atom].hash(h);
-                isotopes
-                    .and_then(|i| i.get(atom).copied())
-                    .unwrap_or(0)
-                    .hash(h);
-            })
-        })
-        .collect();
-    let classes = |colour: &[u64]| {
-        let mut sorted = colour.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        sorted.len()
-    };
-    let mut number = classes(&colour);
-    loop {
-        let next: Vec<u64> = (0..count)
-            .map(|atom| {
-                let mut around: Vec<(u64, u8)> = molecule.atom_bonds()[atom]
-                    .iter()
-                    .map(|bond| (colour[bond.target()], bond.bond_order() as u8))
-                    .collect();
-                around.sort_unstable();
-                hash(&|h| {
-                    colour[atom].hash(h);
-                    around.hash(h);
-                })
+            .map(|bond| {
+                let target = bond.target();
+                if is_terminal_hydrogen(molecule, target) {
+                    (
+                        true,
+                        isotope(molecule, target) as usize,
+                        bond.bond_order() as u8,
+                    )
+                } else {
+                    (false, target, bond.bond_order() as u8)
+                }
             })
             .collect();
-        let grown = classes(&next);
-        colour = next;
-        if grown <= number {
-            return colour;
+        list.sort_unstable();
+        list
+    };
+    (0..left.len()).all(|atom| {
+        let (l_h, r_h) = (
+            is_terminal_hydrogen(left, atom),
+            is_terminal_hydrogen(right, atom),
+        );
+        if l_h || r_h {
+            // Hydrogens are compared from their atoms.
+            return l_h && r_h;
         }
-        number = grown;
+        left.atomic_numbers()[atom] == right.atomic_numbers()[atom]
+            && left.charges()[atom] == right.charges()[atom]
+            && isotope(left, atom) == isotope(right, atom)
+            && left.radical_states().get(atom) == right.radical_states().get(atom)
+            && left.get_chiral_class(atom) == right.get_chiral_class(atom)
+            && signature(left, atom) == signature(right, atom)
+    })
+}
+
+/// The smallest ring in which a double bond keeps a stated geometry; in a
+/// smaller ring only one geometry fits (InChI Technical Manual, stereo
+/// perception of double bonds in rings).
+const SMALLEST_RING_WITH_DOUBLE_BOND_GEOMETRY: usize = 8;
+
+/// Takes off the cis/trans descriptors that describe no geometry.
+///
+/// A cis/trans class whose double-bond partner has none describes no bond.
+/// Nothing writes it, but left in place it still coloured the labeling:
+/// `=[C@H]` on a five-bonded carbon gave one, and the canonical SMILES of the
+/// canonical SMILES came out numbered apart. And a double bond in a ring of
+/// fewer than eight atoms has no geometry (the ring fixes it), as in InChI.
+fn clear_geometry_without_a_partner_or_in_a_small_ring<T: Molecule>(molecule: &mut T) {
+    let geometry_ends = |molecule: &T| -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        for atom in 0..molecule.len() {
+            if !is_cis_trans(molecule.get_chiral_class(atom)) {
+                continue;
+            }
+            for bond in &molecule.atom_bonds()[atom] {
+                let partner = bond.target();
+                if bond.bond_order() == BondOrder::Double
+                    && atom < partner
+                    && is_cis_trans(molecule.get_chiral_class(partner))
+                {
+                    pairs.push((atom, partner));
+                }
+            }
+        }
+        pairs
+    };
+    let ends = geometry_ends(molecule);
+    let paired: Vec<usize> = ends
+        .iter()
+        .flat_map(|&(left, right)| [left, right])
+        .collect();
+    let small_ring: Vec<usize> = ends
+        .into_iter()
+        .filter(|&(left, right)| {
+            smallest_ring_through_bond(molecule, left, right)
+                .is_some_and(|size| size < SMALLEST_RING_WITH_DOUBLE_BOND_GEOMETRY)
+        })
+        .flat_map(|(left, right)| [left, right])
+        .collect();
+    if let Some(classes) = molecule.chiral_classes_mut() {
+        for (atom, class) in classes.iter_mut().enumerate() {
+            if is_cis_trans(*class) && (!paired.contains(&atom) || small_ring.contains(&atom)) {
+                *class = ChiralClass::None;
+            }
+        }
     }
 }
 
@@ -242,7 +272,7 @@ fn collect_automorphism_generator(
 //     },
 // };
 //use nauty_pet::autom::AutomGroup;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use canonaut::structs::CanonautManager;
 
@@ -256,6 +286,10 @@ pub struct CanonizationScratch {
     sorted_labels: Vec<AtomInvariant>,
     heavy_labeling: Vec<usize>,
     colors: Vec<u32>,
+    /// Whether the last labeling was computed with stereochemistry encoded in
+    /// the graph (`stereo_gadgets`), so that it is already canonical with
+    /// respect to stereochemistry and needs no further stereo pass.
+    stereo_in_graph: bool,
     /// canonaut's own buffers -- labelling, orbits, partition, workspace and
     /// search tree -- which it grows to each graph and reuses across calls.
     manager: CanonautManager,
@@ -265,6 +299,7 @@ impl Default for CanonizationScratch {
     fn default() -> Self {
         Self {
             sorted_labels: Vec::new(),
+            stereo_in_graph: false,
             heavy_labeling: Vec::new(),
             colors: Vec::new(),
             // Sized from the first molecule: `canonize_with_colors` grows every
@@ -326,9 +361,6 @@ pub struct Canonizer {
     scratch: CanonizationScratch,
     automorphisms: Vec<Vec<usize>>,
     graph_automorphisms: Vec<Vec<usize>>,
-    /// Whether the passes colour atoms by their atom class; set only for the
-    /// duration of [`Canonizer::canonize_with_atom_classes`].
-    colour_by_atom_class: bool,
 }
 
 impl Canonizer {
@@ -388,12 +420,10 @@ impl Canonizer {
             &labels,
             &mut self.scratch,
             Some(&mut self.automorphisms),
+            false,
             true,
         );
         self.graph_automorphisms.clone_from(&self.automorphisms);
-        self.colour_by_atom_class = true;
-        self.split_orbits_by_stereo(&mut molecule);
-        self.colour_by_atom_class = false;
         molecule
     }
 
@@ -428,191 +458,94 @@ impl Canonizer {
     /// an error. When in doubt use [`Canonizer::canonize`].
     pub fn canonize_perceived<T: Molecule + Clone + ToSMILES>(&mut self, mut molecule: T) -> T {
         clear_tags_on_centres_with_two_hydrogens(&mut molecule);
-        match self.clear_tags_that_are_not_stereogenic(&mut molecule) {
-            Some(canonical) => canonical,
-            None => self.canonize_settled(molecule),
+        // Each atom carries its original index through the labeling: the π
+        // counts are looked up by it, because the delocalized bonds no longer
+        // show them and an atom can hold two (a cumulated `=C=` in a ring), and
+        // the descriptors the labeling dropped are found by it.
+        let atom_count = molecule.atomic_numbers().len();
+        let classes = molecule
+            .atom_classes_mut()
+            .replace((0..atom_count).collect());
+        let (mut canonical, units) = self.settle_cis_trans_before_resonance(&mut molecule);
+        let origins = canonical.atom_classes().clone().unwrap_or_default();
+        *canonical.atom_classes_mut() =
+            classes.map(|classes| origins.iter().map(|&origin| classes[origin]).collect());
+        if let Some(units) = units {
+            let required: Vec<u8> = origins.iter().map(|&origin| units[origin]).collect();
+            // The one choice left is which Kekulé structure to write for the
+            // bonds marked delocalized. It is made here, in canonical order,
+            // and perception then marks the aromatic rings of that structure.
+            localize_in_canonical_order(&mut canonical, &required);
+            let kekule = canonical.clone();
+            let _ =
+                self.aromatizer
+                    .aromatize(&mut canonical, default_aromaticity_model(), None, false);
+            // An aromatic system holding an element with no aromatic symbol,
+            // such as a hypervalent iodine, is written in Kekulé form, and the
+            // Kekulé structure is the one just chosen: a structure found again
+            // from default valences would miss the hypervalent atom's π bond.
+            let unwritable = (0..canonical.len()).any(|atom| {
+                !crate::io::has_aromatic_symbol(canonical.atomic_numbers()[atom])
+                    && canonical.atom_bonds()[atom]
+                        .iter()
+                        .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+            });
+            if unwritable {
+                canonical = kekule;
+            }
         }
+        canonical
     }
 
-    /// Takes off every stereo tag that does not make a stereoisomer.
+    /// Marks the delocalized resonance and labels the molecule, until no
+    /// cis/trans descriptor is dropped; returns the canonical form (atom
+    /// classes holding the original indices, which `molecule` must carry)
+    /// and the π counts if any bond was marked.
     ///
-    /// A tag is stereogenic when the molecule with that one tag inverted is a
-    /// different molecule -- when its canonical form changes. That is the
-    /// definition, so it needs no list of the ways a tag can fail to be one:
-    /// two identical substituents of any kind, a double bond whose end carries
-    /// two copies of the same group, a centre whose inversion an automorphism
-    /// undoes, all come out of the same comparison. Dependent stereo stays: in
-    /// cis-1,4-dimethylcyclohexane the two ring neighbours of each centre are
-    /// equivalent, but inverting one centre gives the trans isomer, which is
-    /// another molecule.
-    ///
-    /// Kept, such a tag is read against whichever neighbour the input listed
-    /// first, so one molecule written two ways canonized to two strings.
-    ///
-    /// The test runs on the canonical form, which does not depend on how the
-    /// molecule was written, so which tags go does not either. Tags that are
-    /// not stereogenic in one round are taken off together and the test is
-    /// repeated, since a tag can be stereogenic only relative to one that went.
-    ///
-    /// One convention comes first: a double bond in a ring of fewer than eight
-    /// atoms has no geometry (the ring fixes it), as in InChI.
-    ///
-    /// Returns the canonical form when the test computed it for the tags that
-    /// remain, so the caller need not compute it again.
-    fn clear_tags_that_are_not_stereogenic<T: Molecule + Clone + ToSMILES>(
+    /// A stated geometry holds its bond double in every Kekulé structure, so
+    /// it shapes the resonance components, which bonds are marked delocalized
+    /// and which rings are aromatic. A descriptor that the labeling then
+    /// drops, because it carries no information, would have decided those for
+    /// a molecule that no longer states it, and the canonical form, read back
+    /// without it, would come out with other bonds. So the dropped geometries
+    /// are taken off the molecule, which is perceived again without them, and
+    /// it is labeled again, until none is dropped. Descriptors only ever go,
+    /// so this ends.
+    fn settle_cis_trans_before_resonance<T: Molecule + Clone + ToSMILES>(
         &mut self,
         molecule: &mut T,
-    ) -> Option<T> {
-        let geometry_ends = |molecule: &T| -> Vec<(usize, usize)> {
-            let mut pairs = Vec::new();
-            for atom in 0..molecule.len() {
-                if !matches!(
-                    molecule.get_chiral_class(atom),
-                    ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
-                ) {
-                    continue;
-                }
-                for bond in &molecule.atom_bonds()[atom] {
-                    let partner = bond.target();
-                    if bond.bond_order() == BondOrder::Double
-                        && atom < partner
-                        && matches!(
-                            molecule.get_chiral_class(partner),
-                            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
-                        )
-                    {
-                        pairs.push((atom, partner));
-                    }
-                }
-            }
-            pairs
-        };
-        // A cis/trans class whose double-bond partner has none describes no
-        // bond. Nothing writes it, but left in place it still coloured the
-        // labelling: `=[C@H]` on a five-bonded carbon gave one, and the
-        // canonical SMILES of the canonical SMILES came out numbered apart.
-        let paired: Vec<usize> = geometry_ends(molecule)
-            .into_iter()
-            .flat_map(|(left, right)| [left, right])
-            .collect();
-        if let Some(classes) = molecule.chiral_classes_mut() {
-            for (atom, class) in classes.iter_mut().enumerate() {
-                if matches!(
-                    class,
-                    ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
-                ) && !paired.contains(&atom)
-                {
-                    *class = ChiralClass::None;
-                }
-            }
-        }
-        // The ring convention.
-        let small_ring: Vec<usize> = geometry_ends(molecule)
-            .into_iter()
-            .filter(|&(left, right)| {
-                smallest_ring_through_bond(molecule, left, right).is_some_and(|size| size < 8)
-            })
-            .flat_map(|(left, right)| [left, right])
-            .collect();
-        if let Some(classes) = molecule.chiral_classes_mut() {
-            for atom in small_ring {
-                classes[atom] = ChiralClass::None;
-            }
-        }
+    ) -> (T, Option<Vec<u8>>) {
         loop {
-            let centres: Vec<usize> = (0..molecule.len())
+            let mut trial = molecule.clone();
+            let units = mark_delocalized_resonance(&mut trial);
+            clear_geometry_without_a_partner_or_in_a_small_ring(&mut trial);
+            let canonical = self.canonize_settled(trial);
+            let origins = canonical.atom_classes().clone().unwrap_or_default();
+            let mut place = vec![usize::MAX; molecule.len()];
+            for (position, &origin) in origins.iter().enumerate() {
+                if let Some(slot) = place.get_mut(origin) {
+                    *slot = position;
+                }
+            }
+            let dropped: Vec<usize> = (0..molecule.len())
+                .filter(|&atom| is_cis_trans(molecule.get_chiral_class(atom)))
                 .filter(|&atom| {
-                    matches!(
-                        molecule.get_chiral_class(atom),
-                        ChiralClass::TH(_) | ChiralClass::Clockwise | ChiralClass::Counterclockwise
-                    )
+                    place[atom] == usize::MAX
+                        || !is_cis_trans(canonical.get_chiral_class(place[atom]))
                 })
                 .collect();
-            let bonds = geometry_ends(molecule);
-            if centres.is_empty() && bonds.is_empty() {
-                return None;
-            }
-            // An element whose centre (or both of whose ends) is alone in its
-            // class, with its neighbours in distinct classes, is stereogenic
-            // without testing: an isomorphism undoing its inversion would be an
-            // automorphism, which fixes such a centre and each of its
-            // neighbours, and so keeps its parity. Only the rest are tested.
-            let class = refinement_classes(molecule);
-            let mut population: FxHashMap<u64, usize> = FxHashMap::default();
-            for &c in &class {
-                *population.entry(c).or_default() += 1;
-            }
-            let clearly_stereogenic = |ends: &[usize]| -> bool {
-                ends.iter().all(|&end| {
-                    if population[&class[end]] != 1 {
-                        return false;
-                    }
-                    let mut seen: Vec<u64> = molecule.atom_bonds()[end]
-                        .iter()
-                        .map(|bond| bond.target())
-                        .filter(|neighbour| !ends.contains(neighbour))
-                        .map(|neighbour| class[neighbour])
-                        .collect();
-                    let all = seen.len();
-                    seen.sort_unstable();
-                    seen.dedup();
-                    seen.len() == all
-                })
-            };
-            let centres: Vec<usize> = centres
-                .into_iter()
-                .filter(|&centre| !clearly_stereogenic(&[centre]))
-                .collect();
-            let bonds: Vec<(usize, usize)> = bonds
-                .into_iter()
-                .filter(|&(left, right)| !clearly_stereogenic(&[left, right]))
-                .collect();
-            if centres.is_empty() && bonds.is_empty() {
-                return None;
-            }
-            // Compared as canonical graphs, tags included, not as SMILES:
-            // the writer cannot spell every double-bond geometry of a fully
-            // conjugated ring, and wrote a [16]annulene with one bond inverted
-            // as the annulene itself, so the inversion test took a stereogenic
-            // bond for one that is not and dropped it.
-            let reference = self.canonize_settled(molecule.clone());
-            // The canonizer reports the automorphisms of its last call, and
-            // the inversion tests below replace them with those of an
-            // inverted copy; they are put back when the reference is returned.
-            let reference_automorphisms =
-                (self.automorphisms.clone(), self.graph_automorphisms.clone());
-            let mut doomed: Vec<usize> = Vec::new();
-            let inverted_is_the_same = |this: &mut Self, flip: usize| -> bool {
-                let mut inverted = molecule.clone();
-                if let Some(classes) = inverted.chiral_classes_mut() {
-                    classes[flip] = classes[flip].invert();
-                }
-                // The canonical graph fixes the canonical SMILES (both copies
-                // carry the same atom classes), so comparing graphs suffices.
-                let inverted = this.canonize_settled(inverted);
-                same_canonical_graph(&inverted, &reference)
-            };
-            for centre in centres {
-                if inverted_is_the_same(self, centre) {
-                    doomed.push(centre);
-                }
-            }
-            for (left, right) in bonds {
-                if inverted_is_the_same(self, left) {
-                    doomed.push(left);
-                    doomed.push(right);
-                }
-            }
-            if doomed.is_empty() {
-                // Every tag stays, so the reference is the canonical form of
-                // the molecule as it now stands.
-                (self.automorphisms, self.graph_automorphisms) = reference_automorphisms;
-                return Some(reference);
+            if dropped.is_empty() {
+                return (canonical, units);
             }
             if let Some(classes) = molecule.chiral_classes_mut() {
-                for atom in doomed {
+                for atom in dropped {
                     classes[atom] = ChiralClass::None;
                 }
+            }
+            if molecule.localize_aromatic_bonds().is_ok() {
+                let _ =
+                    self.aromatizer
+                        .aromatize(molecule, default_aromaticity_model(), None, false);
             }
         }
     }
@@ -620,78 +553,7 @@ impl Canonizer {
     /// The canonical form of a perceived molecule whose stereo tags are all
     /// stereogenic.
     fn canonize_settled<T: Molecule + Clone + ToSMILES>(&mut self, molecule: T) -> T {
-        // Perception reads the atoms in the order they arrive in, and the
-        // canonical order is not that order: a graphene flake's carbonyl ring
-        // comes out Kekule from the molecule as written and aromatic from the
-        // same molecule renumbered, so the canonical form of the canonical form
-        // was not the canonical form. Perceiving again on the order this pass
-        // settled on, and canonizing again where that changed anything, is a
-        // fixed point of both -- and it costs one perception on a molecule
-        // whose perception was already stable, which is nearly all of them.
-        let answer = self.canonize_in_the_order_given(molecule);
-        if !perception_had_a_choice_to_make(&answer) {
-            return answer;
-        }
-        let mut again = answer.clone();
-        let _ = self
-            .aromatizer
-            .aromatize(&mut again, default_aromaticity_model(), None, false);
-        // Atom sets miss a changed ring bond between already-aromatic atoms.
-        // Compare aromatic membership per edge in this unchanged numbering.
-        if again
-            .atom_bonds()
-            .iter()
-            .zip(answer.atom_bonds())
-            .all(|(left, right)| {
-                left.iter().zip(right).all(|(a, b)| {
-                    (a.bond_order() == BondOrder::Aromatic)
-                        == (b.bond_order() == BondOrder::Aromatic)
-                })
-            })
-        {
-            return answer;
-        }
-        // Perception disagrees with itself about this molecule, so the answer
-        // would depend on the order the atoms arrived in. Settle it on an order
-        // that perception cannot have influenced: the canonical order of the
-        // molecule with its bond orders taken away, which every way of writing
-        // it shares.
-        let order = self.order_of_the_sigma_skeleton(&again);
-        let mut settled = again;
-        reorder_molecule(&mut settled, &order);
-        let _ = self
-            .aromatizer
-            .aromatize(&mut settled, default_aromaticity_model(), None, false);
-        self.canonize_in_the_order_given(settled)
-    }
-
-    /// The canonical order of the molecule with every bond order the same.
-    ///
-    /// Aromatic perception reads the atoms in the order they are stored in, and
-    /// a molecule written aromatic and the same molecule written Kekule are
-    /// stored differently -- so a fused polycyclic where perception has a
-    /// choice to make can make it two ways, and the canonical form of the
-    /// canonical form is not the canonical form. Ordering by the sigma skeleton
-    /// breaks the circle: bond orders are what the two writings disagree about,
-    /// so an order that ignores them is one they agree on.
-    fn order_of_the_sigma_skeleton<T: Molecule + Clone + ToSMILES>(
-        &mut self,
-        molecule: &T,
-    ) -> Vec<usize> {
-        let count = molecule.atomic_numbers().len();
-        let mut skeleton = molecule.clone();
-        for bonds in skeleton.atom_bonds_mut() {
-            for bond in bonds.iter_mut() {
-                bond.bond_order = BondOrder::Single;
-            }
-        }
-        *skeleton.atom_classes_mut() = Some((0..count).collect());
-        let ordered = self.canonize_in_the_order_given(skeleton);
-        ordered
-            .atom_classes()
-            .clone()
-            .filter(|origins| origins.len() == count)
-            .unwrap_or_else(|| (0..count).collect())
+        self.canonize_in_the_order_given(molecule)
     }
 
     /// One canonization pass: the labelling, then the stereo colouring that
@@ -714,11 +576,11 @@ impl Canonizer {
             &mut self.scratch,
             Some(&mut self.automorphisms),
             true,
+            false,
         );
         // Kept before the stereo colouring refines them away, and carried into
         // each later pass's order. See `last_graph_automorphisms`.
         self.graph_automorphisms.clone_from(&self.automorphisms);
-        self.split_orbits_by_stereo(&mut molecule);
         molecule
     }
 
@@ -884,60 +746,6 @@ impl Canonizer {
             self.graph_automorphisms.push(swap);
         }
         record
-    }
-
-    /// Recolours the graph by each stereocentre's orbit-relative tag and
-    /// canonizes again, for as long as that tells two orbit-mates apart.
-    ///
-    /// A canonical labelling is unique as a labelling only up to the graph's
-    /// automorphisms, and a chirality tag is not part of the graph nauty sees.
-    /// So a molecule carrying several copies of one arm -- a tryptophan
-    /// dendrimer is the case the corpus found -- has nothing to say which copy
-    /// belongs at which canonical position, and the tags land in whatever order
-    /// the input held them. [`canonicalize_chirality_under_automorphisms`]
-    /// settles that by taking the smallest tag vector the group can produce,
-    /// but it has to walk the group to do it, and a dendrimer's group is far
-    /// past the bound it walks; a truncated walk is not a canonical choice.
-    ///
-    /// Colouring by the tag removes the choice instead of deciding it: an arm
-    /// written `R` and an arm written `S` stop being interchangeable, so the
-    /// automorphism relating them is gone and the labelling that remains is
-    /// unique. The colour is Aut-invariant by construction -- it reads the tag
-    /// against the orbits, which every way of writing the molecule agrees on --
-    /// so each pass is as canonical as the one before it. Passes strictly
-    /// refine, hence terminate; the bound is there only to keep the cost of a
-    /// pathological case finite.
-    fn split_orbits_by_stereo<T: Molecule + Clone + ToSMILES>(&mut self, molecule: &mut T) {
-        const MAX_PASSES: usize = 4;
-        for _ in 0..MAX_PASSES {
-            if self.automorphisms.is_empty() || !molecule.is_chiral() {
-                return;
-            }
-            let (parities, orbit_of) = orbit_relative_tags(molecule, &self.automorphisms);
-            if !splits_an_orbit(&parities, &orbit_of) {
-                return;
-            }
-            let (indices, labels) =
-                prepare_and_sort_indices_and_labels(molecule, &parities, self.colour_by_atom_class);
-            // The pass is about to renumber the atoms twice -- once by
-            // `indices`, once by the labelling nauty returns -- and the graph's
-            // own symmetries are written in the numbering it starts from, so
-            // they are carried through both.
-            self.graph_automorphisms =
-                carry_permutations_through(&self.graph_automorphisms, &indices);
-            self.automorphisms.clear();
-            let _ = run_canonization(
-                molecule,
-                &indices,
-                &labels,
-                &mut self.scratch,
-                Some(&mut self.automorphisms),
-                true,
-            );
-            let labeling = self.scratch.heavy_labeling.clone();
-            self.graph_automorphisms =
-                carry_permutations_through(&self.graph_automorphisms, &labeling);
-        }
     }
 
     /// The automorphisms of the molecule this canonizer last canonized, as
@@ -1270,14 +1078,602 @@ enum CanonizationError {
     InvalidInput,
 }
 
-fn run_canonization<T: Molecule + ToSMILES + Clone>(
+/// The largest group of configuration symmetries that is listed element by
+/// element. Listing costs the group order times the number of moving stereo
+/// elements; above this the configuration is labelled with gadgets
+/// ([`stereo_gadgets`]), whose cost does not grow with the group order. A
+/// gadget labelling of a drug-sized molecule costs about as much as listing a
+/// thousand group elements (ChEMBL timings, `docs/CANONICAL_STEREO.md` §6.3).
+const LARGEST_ENUMERATED_STEREO_GROUP: u128 = 1 << 10;
+
+/// A stereo element: a centre (tetrahedral, allene, square-planar,
+/// trigonal-bipyramidal or octahedral, by the class on the atom) or a double
+/// bond with a stated geometry, its ends in ascending order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum StereoElement {
+    Centre(usize),
+    Bond(usize, usize),
+}
+
+impl StereoElement {
+    /// The atoms that carry the element's class.
+    fn atoms(self) -> impl Iterator<Item = usize> {
+        let (first, second) = match self {
+            StereoElement::Centre(centre) => (centre, None),
+            StereoElement::Bond(left, right) => (left, Some(right)),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+fn is_cis_trans(class: ChiralClass) -> bool {
+    matches!(
+        class,
+        ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+    )
+}
+
+/// The stereo elements among the first `heavy` atoms, centres before bonds.
+fn stereo_elements<T: Molecule>(molecule: &T, heavy: usize) -> Vec<StereoElement> {
+    let mut elements = Vec::new();
+    for atom in 0..heavy {
+        match molecule.get_chiral_class(atom) {
+            ChiralClass::None => {}
+            class if is_cis_trans(class) => {
+                for bond in &molecule.atom_bonds()[atom] {
+                    let partner = bond.target();
+                    if bond.bond_order() == BondOrder::Double
+                        && atom < partner
+                        && partner < heavy
+                        && is_cis_trans(molecule.get_chiral_class(partner))
+                    {
+                        elements.push(StereoElement::Bond(atom, partner));
+                    }
+                }
+            }
+            _ => elements.push(StereoElement::Centre(atom)),
+        }
+    }
+    elements
+}
+
+/// How many configurations the element has: two for a tetrahedral centre, an
+/// allene and a double bond, and one per SMILES class number for the
+/// polyhedral centres.
+fn configuration_count<T: Molecule>(molecule: &T, element: StereoElement) -> u8 {
+    match element {
+        StereoElement::Bond(..) => 2,
+        StereoElement::Centre(centre) => match molecule.get_chiral_class(centre) {
+            ChiralClass::SP(_) => SP_VERTEX_TABLE.len() as u8,
+            ChiralClass::TB(_) => TB_VERTEX_TABLE.len() as u8,
+            ChiralClass::OH(_) => OH_VERTEX_TABLE.len() as u8,
+            _ => 2,
+        },
+    }
+}
+
+/// The element's configuration as a number below [`configuration_count`],
+/// read against the current numbering. A double bond's is the parity of its
+/// two ends' classes, since inverting either end inverts the geometry.
+fn read_configuration<T: Molecule>(molecule: &T, element: StereoElement) -> u8 {
+    match element {
+        StereoElement::Bond(left, right) => {
+            let clockwise =
+                |atom| molecule.get_chiral_class(atom) == ChiralClass::CisTransClockwise;
+            u8::from(clockwise(left) != clockwise(right))
+        }
+        StereoElement::Centre(centre) => match molecule.get_chiral_class(centre) {
+            ChiralClass::TH(n)
+            | ChiralClass::AL(n)
+            | ChiralClass::SP(n)
+            | ChiralClass::TB(n)
+            | ChiralClass::OH(n) => n.saturating_sub(1),
+            ChiralClass::Clockwise => 1,
+            _ => 0,
+        },
+    }
+}
+
+/// Sets the element's configuration, keeping the kind of class it has.
+fn write_configuration<T: Molecule>(molecule: &mut T, element: StereoElement, value: u8) {
+    let current = |atom| molecule.get_chiral_class(atom);
+    let (atom, class) = match element {
+        StereoElement::Bond(left, right) => {
+            let right_clockwise = current(right) == ChiralClass::CisTransClockwise;
+            let left_clockwise = (value == 1) != right_clockwise;
+            let class = if left_clockwise {
+                ChiralClass::CisTransClockwise
+            } else {
+                ChiralClass::CisTransCounterclockwise
+            };
+            (left, class)
+        }
+        StereoElement::Centre(centre) => {
+            let class = match current(centre) {
+                ChiralClass::TH(_) => ChiralClass::TH(value + 1),
+                ChiralClass::AL(_) => ChiralClass::AL(value + 1),
+                ChiralClass::SP(_) => ChiralClass::SP(value + 1),
+                ChiralClass::TB(_) => ChiralClass::TB(value + 1),
+                ChiralClass::OH(_) => ChiralClass::OH(value + 1),
+                _ if value == 1 => ChiralClass::Clockwise,
+                _ => ChiralClass::Counterclockwise,
+            };
+            (centre, class)
+        }
+    };
+    if let Some(classes) = molecule.chiral_classes_mut() {
+        classes[atom] = class;
+    }
+}
+
+/// The skeleton atoms whose places decide the element's configuration: the
+/// centre and its neighbours; for an allene also the four atoms on its ends;
+/// for a double bond both ends and their neighbours.
+fn configuration_support<T: Molecule>(
+    molecule: &T,
+    element: StereoElement,
+    heavy: usize,
+) -> Vec<usize> {
+    let neighbours = |atom: usize| molecule.atom_bonds()[atom].iter().map(|bond| bond.target());
+    let mut support: Vec<usize> = element.atoms().collect();
+    for atom in element.atoms() {
+        support.extend(neighbours(atom));
+    }
+    if let StereoElement::Centre(centre) = element
+        && matches!(molecule.get_chiral_class(centre), ChiralClass::AL(_))
+    {
+        for end in neighbours(centre).collect::<Vec<_>>() {
+            support.extend(neighbours(end));
+        }
+    }
+    support.retain(|&atom| atom < heavy);
+    support.sort_unstable();
+    support.dedup();
+    support
+}
+
+/// `a · b`: apply `a`, then `b`.
+fn compose(first: &[usize], then: &[usize]) -> Vec<usize> {
+    first.iter().map(|&x| then[x]).collect()
+}
+
+fn invert_permutation(permutation: &[usize]) -> Vec<usize> {
+    let mut inverse = vec![0; permutation.len()];
+    for (x, &y) in permutation.iter().enumerate() {
+        inverse[y] = x;
+    }
+    inverse
+}
+
+/// Extends a permutation of the skeleton atoms that is a symmetry of the
+/// labelled graph to all atoms: the hydrogens of an atom go to those of its
+/// image, matched in order of isotope and index. `None` if an atom and its
+/// image differ in their hydrogens, which a symmetry of the coloured graph
+/// rules out.
+fn extend_to_hydrogens<T: Molecule>(
+    molecule: &T,
+    skeleton: &[usize],
+    hydrogens: &[Vec<usize>],
+) -> Option<Vec<usize>> {
+    let mut full: Vec<usize> = (0..molecule.len()).collect();
+    full[..skeleton.len()].copy_from_slice(skeleton);
+    for (atom, own) in hydrogens.iter().enumerate() {
+        let image = &hydrogens[skeleton[atom]];
+        if own.len() != image.len() {
+            return None;
+        }
+        for (&from, &to) in own.iter().zip(image) {
+            full[from] = to;
+        }
+    }
+    Some(full)
+}
+
+/// The terminal hydrogens of each skeleton atom, by isotope and then index.
+fn hydrogens_by_atom<T: Molecule>(molecule: &T, heavy: usize) -> Vec<Vec<usize>> {
+    let isotope = |atom: usize| {
+        molecule
+            .isotopes()
+            .and_then(|isotopes| isotopes.get(atom).copied())
+            .unwrap_or(0)
+    };
+    (0..heavy)
+        .map(|atom| {
+            let mut own: Vec<usize> = molecule.atom_bonds()[atom]
+                .iter()
+                .map(|bond| bond.target())
+                .filter(|&neighbour| neighbour >= heavy)
+                .collect();
+            own.sort_unstable_by_key(|&hydrogen| (isotope(hydrogen), hydrogen));
+            own
+        })
+        .collect()
+}
+
+/// The molecule renumbered by `full`: atom `x` moves to `full[x]`.
+fn renumbered<T: Molecule + Clone + ToSMILES>(molecule: &T, full: &[usize]) -> T {
+    let mut copy = molecule.clone();
+    reorder_molecule(&mut copy, &invert_permutation(full));
+    copy
+}
+
+/// How the symmetries of the labelled graph act on the configurations of the
+/// stereo elements they move.
+///
+/// A point is an element with one of its configurations. Renumbering the
+/// molecule by a symmetry σ leaves the graph as it is and gives each element
+/// σ(e) the configuration that e had, read against the new numbering; that
+/// maps the points of e onto those of σ(e). It is computed by renumbering
+/// with [`reorder_molecule`], the routine that writes the canonical form, so no
+/// parity rule is stated twice.
+struct ConfigurationAction {
+    /// The elements some symmetry moves or changes, in canonical order.
+    elements: Vec<StereoElement>,
+    /// The first point of each element, and the number of points after the
+    /// last.
+    offsets: Vec<usize>,
+    /// Each symmetry on all atoms, and on the points.
+    generators: Vec<(Vec<usize>, Vec<u32>)>,
+}
+
+impl ConfigurationAction {
+    fn degree(&self) -> usize {
+        self.offsets[self.elements.len()]
+    }
+
+    /// The element and configuration of a point.
+    fn element_of(&self, point: usize) -> (usize, u8) {
+        let element = self.offsets.partition_point(|&offset| offset <= point) - 1;
+        (element, (point - self.offsets[element]) as u8)
+    }
+
+    /// The configuration vector that a group element, as a point permutation,
+    /// makes of `current`.
+    fn image(&self, permutation: &[u32], current: &[u8]) -> Vec<u8> {
+        let mut image = vec![0; current.len()];
+        for (element, &value) in current.iter().enumerate() {
+            let (target, configuration) =
+                self.element_of(permutation[self.offsets[element] + value as usize] as usize);
+            image[target] = configuration;
+        }
+        image
+    }
+
+    fn fixes(&self, permutation: &[u32], element: usize) -> bool {
+        let point = permutation[self.offsets[element]] as usize;
+        (self.offsets[element]..self.offsets[element + 1]).contains(&point)
+    }
+}
+
+/// The action of `symmetries` (permutations of the skeleton atoms of a
+/// molecule in canonical order) on its stereo configurations, or `None` when
+/// it cannot be read off consistently, in which case the caller falls back to
+/// gadgets.
+fn configuration_action<T: Molecule + Clone + ToSMILES>(
+    molecule: &T,
+    symmetries: &[Vec<usize>],
+    heavy: usize,
+) -> Option<ConfigurationAction> {
+    let all = stereo_elements(molecule, heavy);
+    let hydrogens = hydrogens_by_atom(molecule, heavy);
+    let supports: Vec<Vec<usize>> = all
+        .iter()
+        .map(|&element| configuration_support(molecule, element, heavy))
+        .collect();
+    let counts: Vec<u8> = all
+        .iter()
+        .map(|&element| configuration_count(molecule, element))
+        .collect();
+    let index: FxHashMap<StereoElement, usize> =
+        all.iter().enumerate().map(|(i, &e)| (e, i)).collect();
+    let map_element = |element: StereoElement, permutation: &[usize]| match element {
+        StereoElement::Centre(centre) => StereoElement::Centre(permutation[centre]),
+        StereoElement::Bond(left, right) => {
+            let (a, b) = (permutation[left], permutation[right]);
+            StereoElement::Bond(a.min(b), a.max(b))
+        }
+    };
+    // For each symmetry: the point map of every element whose support it
+    // moves, as (element, configuration) -> (element, configuration).
+    let mut actions = Vec::with_capacity(symmetries.len());
+    let mut moving = vec![false; all.len()];
+    for symmetry in symmetries {
+        let full = extend_to_hydrogens(molecule, symmetry, &hydrogens)?;
+        let touched: Vec<usize> = (0..all.len())
+            .filter(|&i| supports[i].iter().any(|&atom| symmetry[atom] != atom))
+            .collect();
+        let mut map: FxHashMap<(usize, u8), (usize, u8)> = FxHashMap::default();
+        let widest = touched.iter().map(|&i| counts[i]).max().unwrap_or(0);
+        for round in 0..widest {
+            let mut configured = molecule.clone();
+            for &i in &touched {
+                write_configuration(&mut configured, all[i], round % counts[i]);
+            }
+            let moved = renumbered(&configured, &full);
+            for &i in &touched {
+                let target = *index.get(&map_element(all[i], symmetry))?;
+                let value = read_configuration(&moved, all[target]);
+                let from = (i, round % counts[i]);
+                if from != (target, value) {
+                    moving[i] = true;
+                }
+                map.insert(from, (target, value));
+            }
+        }
+        actions.push((full, map));
+    }
+    let elements: Vec<usize> = (0..all.len()).filter(|&i| moving[i]).collect();
+    let mut position = vec![usize::MAX; all.len()];
+    let mut offsets = Vec::with_capacity(elements.len() + 1);
+    let mut degree = 0;
+    for (place, &i) in elements.iter().enumerate() {
+        position[i] = place;
+        offsets.push(degree);
+        degree += counts[i] as usize;
+    }
+    offsets.push(degree);
+    let mut generators = Vec::with_capacity(actions.len());
+    for (full, map) in actions {
+        let mut points: Vec<u32> = (0..degree as u32).collect();
+        let mut hit = vec![false; degree];
+        for (place, &i) in elements.iter().enumerate() {
+            for value in 0..counts[i] {
+                let (target, image) = map.get(&(i, value)).copied().unwrap_or((i, value));
+                if position[target] == usize::MAX || image >= counts[target] {
+                    return None;
+                }
+                let point = offsets[position[target]] + image as usize;
+                if std::mem::replace(&mut hit[point], true) {
+                    return None;
+                }
+                points[offsets[place] + value as usize] = point as u32;
+            }
+        }
+        generators.push((full, points));
+    }
+    Some(ConfigurationAction {
+        elements: elements.iter().map(|&i| all[i]).collect(),
+        offsets,
+        generators,
+    })
+}
+
+/// What the configuration symmetries decide for a molecule in plain canonical
+/// order.
+enum StereoChoice {
+    /// The configuration is settled and the molecule is in canonical order;
+    /// these are the symmetries that keep the configuration, on skeleton
+    /// atoms.
+    Chosen(Vec<Vec<usize>>),
+    /// These descriptors carry no information and go; label again.
+    Remove(Vec<StereoElement>),
+}
+
+/// The elements whose descriptors can go together without losing
+/// information, given which configurations of each element are reached from
+/// the current one by group elements, and which elements those fix.
+///
+/// An element is a candidate when every other configuration of it is reached
+/// with the rest unchanged; a candidate goes when each such configuration is
+/// reached by a group element that maps every other candidate to itself
+/// (`docs/CANONICAL_STEREO.md` §7.2).
+fn removable(
+    counts: &[u8],
+    current: &[u8],
+    mut reaches: impl FnMut(usize, u8, &dyn Fn(usize) -> bool) -> bool,
+) -> Vec<usize> {
+    let elements = current.len();
+    let others = |element: usize| (0..counts[element]).filter(move |&c| c != current[element]);
+    let candidates: Vec<usize> = (0..elements)
+        .filter(|&element| others(element).all(|c| reaches(element, c, &|_| false)))
+        .collect();
+    candidates
+        .iter()
+        .copied()
+        .filter(|&element| {
+            others(element).all(|c| {
+                reaches(element, c, &|other| {
+                    other != element && candidates.contains(&other)
+                })
+            })
+        })
+        .collect()
+}
+
+/// Settles the stereo configuration of a molecule in plain canonical order
+/// whose graph has the symmetries `symmetries`; see
+/// `docs/CANONICAL_STEREO.md` §7.
+///
+/// The canonical configuration is the lexicographically smallest image of
+/// the current one under the group, elements in canonical order. When
+/// `settle` is set, descriptors whose removal loses no information are
+/// reported first.
+fn choose_configuration<T: Molecule + Clone + ToSMILES>(
+    molecule: &mut T,
+    symmetries: &[Vec<usize>],
+    heavy: usize,
+    scratch: &mut CanonizationScratch,
+    settle: bool,
+    atom_classes: bool,
+) -> Result<StereoChoice, CanonizationError> {
+    let Some(action) = configuration_action(molecule, symmetries, heavy) else {
+        let elements = stereo_elements(molecule, heavy);
+        return choose_configuration_with_gadgets(
+            molecule,
+            &elements,
+            scratch,
+            settle,
+            atom_classes,
+        );
+    };
+    if action.elements.is_empty() {
+        return Ok(StereoChoice::Chosen(symmetries.to_vec()));
+    }
+    let degree = action.degree();
+    let point_generators: Vec<Vec<u32>> = action
+        .generators
+        .iter()
+        .map(|(_, points)| points.clone())
+        .collect();
+    let order = canonaut::group::PermutationGroup::from_generators(degree, &point_generators)
+        .order()
+        .unwrap_or(u128::MAX);
+    if order > LARGEST_ENUMERATED_STEREO_GROUP {
+        return choose_configuration_with_gadgets(
+            molecule,
+            &action.elements,
+            scratch,
+            settle,
+            atom_classes,
+        );
+    }
+
+    // Every element of the group on the points, each with one symmetry of
+    // the graph that induces it.
+    let identity_points: Vec<u32> = (0..degree as u32).collect();
+    let identity_atoms: Vec<usize> = (0..molecule.len()).collect();
+    let mut group: Vec<(Vec<u32>, Vec<usize>)> = vec![(identity_points.clone(), identity_atoms)];
+    let mut seen: FxHashMap<Vec<u32>, usize> = FxHashMap::default();
+    seen.insert(identity_points, 0);
+    let mut next = 0;
+    while next < group.len() {
+        for (full, points) in &action.generators {
+            let composed: Vec<u32> = group[next].0.iter().map(|&x| points[x as usize]).collect();
+            if !seen.contains_key(&composed) {
+                let atoms = compose(&group[next].1, full);
+                seen.insert(composed.clone(), group.len());
+                group.push((composed, atoms));
+            }
+        }
+        next += 1;
+    }
+
+    let current: Vec<u8> = action
+        .elements
+        .iter()
+        .map(|&element| read_configuration(molecule, element))
+        .collect();
+    let images: Vec<Vec<u8>> = group
+        .iter()
+        .map(|(points, _)| action.image(points, &current))
+        .collect();
+
+    if settle {
+        let counts: Vec<u8> = action
+            .elements
+            .iter()
+            .map(|&element| configuration_count(molecule, element))
+            .collect();
+        // The group elements that change exactly one element, by element and
+        // the configuration they give it.
+        let mut changing: FxHashMap<(usize, u8), Vec<usize>> = FxHashMap::default();
+        for (member, image) in images.iter().enumerate() {
+            let mut changed = (0..current.len()).filter(|&e| image[e] != current[e]);
+            if let (Some(element), None) = (changed.next(), changed.next()) {
+                changing
+                    .entry((element, image[element]))
+                    .or_default()
+                    .push(member);
+            }
+        }
+        let removed = removable(&counts, &current, |element, value, must_fix| {
+            changing.get(&(element, value)).is_some_and(|members| {
+                members.iter().any(|&member| {
+                    (0..current.len())
+                        .all(|other| !must_fix(other) || action.fixes(&group[member].0, other))
+                })
+            })
+        });
+        if !removed.is_empty() {
+            return Ok(StereoChoice::Remove(
+                removed.iter().map(|&e| action.elements[e]).collect(),
+            ));
+        }
+    }
+
+    let best = (0..group.len())
+        .min_by(|&a, &b| images[a].cmp(&images[b]).then(a.cmp(&b)))
+        .unwrap_or(0);
+
+    // The symmetries of the graph that keep the chosen configuration
+    // (Schreier's lemma over the orbit of the current configuration), moved
+    // into the order the renumbering gives.
+    let mut transversal: FxHashMap<&[u8], usize> = FxHashMap::default();
+    let mut representatives = Vec::new();
+    for (member, image) in images.iter().enumerate() {
+        transversal.entry(image.as_slice()).or_insert_with(|| {
+            representatives.push(member);
+            member
+        });
+    }
+    let into_chosen = &group[best].1;
+    let back = invert_permutation(into_chosen);
+    let mut stabilizer: Vec<Vec<u32>> = Vec::new();
+    let mut held = canonaut::group::PermutationGroup::from_generators(heavy, &[]);
+    for &member in &representatives {
+        let (points, atoms) = &group[member];
+        for (full, generator_points) in &action.generators {
+            let composed: Vec<u32> = points
+                .iter()
+                .map(|&x| generator_points[x as usize])
+                .collect();
+            let landing = action.image(&composed, &current);
+            let Some(&representative) = transversal.get(landing.as_slice()) else {
+                continue;
+            };
+            let keeps_current = compose(
+                &compose(atoms, full),
+                &invert_permutation(&group[representative].1),
+            );
+            let keeps_chosen = compose(&compose(&back, &keeps_current), into_chosen);
+            let skeleton: Vec<u32> = keeps_chosen[..heavy].iter().map(|&x| x as u32).collect();
+            if held.contains(&skeleton) {
+                continue;
+            }
+            stabilizer.push(skeleton);
+            held = canonaut::group::PermutationGroup::from_generators(heavy, &stabilizer);
+        }
+    }
+    let stabilizer = stabilizer
+        .into_iter()
+        .map(|p| p.into_iter().map(|x| x as usize).collect())
+        .collect();
+    if best != 0 {
+        reorder_molecule(molecule, &back);
+    }
+    Ok(StereoChoice::Chosen(stabilizer))
+}
+
+/// Takes the descriptors of `elements` off the molecule.
+fn clear_descriptors<T: Molecule>(molecule: &mut T, elements: &[StereoElement]) {
+    if let Some(classes) = molecule.chiral_classes_mut() {
+        for element in elements {
+            for atom in element.atoms() {
+                classes[atom] = ChiralClass::None;
+            }
+        }
+    }
+}
+
+/// The plain labelling: the molecule is put in the order `indices` and
+/// canonaut labels its coloured graph. The labelling (skeleton atoms only) is
+/// left in `scratch.heavy_labeling`, the colouring in `scratch.colors`.
+struct PlainLabelling {
+    matrix: Vec<usize>,
+    words_per_vertex: usize,
+    number_of_vertices: usize,
+    number_of_heavy_atoms: usize,
+    /// Generators of the automorphism group, on the vertices in the order
+    /// `indices` gave.
+    generators: Vec<Vec<u32>>,
+}
+
+fn label_plain<T: Molecule + ToSMILES + Clone>(
     molecule: &mut T,
     indices: &[usize],
     labels: &[AtomInvariant],
     scratch: &mut CanonizationScratch,
-    report_automorphisms: Option<&mut Vec<Vec<usize>>>,
-    choose_stereo: bool,
-) -> Result<(), CanonizationError> {
+) -> Result<PlainLabelling, CanonizationError> {
     reorder_molecule(molecule, indices);
 
     // `labels` is in the original atom order, but the molecule has just been
@@ -1294,6 +1690,7 @@ fn run_canonization<T: Molecule + ToSMILES + Clone>(
     };
 
     let number_of_vertices = adjacency_matrix.number_of_vertices;
+    let words_per_vertex = adjacency_matrix.words_per_vertex;
     let matrix = adjacency_matrix.matrix;
 
     // canonaut takes a colouring as one colour per vertex and derives the cell
@@ -1338,214 +1735,216 @@ fn run_canonization<T: Molecule + ToSMILES + Clone>(
             .filter(|&x| x < number_of_heavy_atoms),
     );
     scratch.heavy_labeling = heavy_labeling;
-    let labeling = &scratch.heavy_labeling;
 
-    // Collect the automorphism generators nauty found (on the pre-canonical
-    // graph) before reordering, so we can later pick a canonical chirality tag
-    // assignment among symmetry-equivalent ones.
     let generators = AUTOMORPHISM_GENERATORS.with(|g| std::mem::take(&mut *g.borrow_mut()));
-
-    reorder_molecule(molecule, labeling);
-
-    // A graph automorphism can flip stereocentre tags (e.g. the bridge swap of a
-    // symmetric ring), yielding several equally valid tag assignments for the
-    // same molecule. Pick the canonical one deterministically.
-    if choose_stereo && molecule.is_chiral() && !generators.is_empty() {
-        canonicalize_chirality_under_automorphisms(
-            molecule,
-            &generators,
-            labeling,
-            number_of_heavy_atoms,
-        );
-    }
-    if let Some(report) = report_automorphisms {
-        report.extend(conjugate_into_canonical_order(
-            &generators,
-            labeling,
-            number_of_heavy_atoms,
-        ));
-    }
-    Ok(())
+    Ok(PlainLabelling {
+        matrix,
+        words_per_vertex,
+        number_of_vertices,
+        number_of_heavy_atoms,
+        generators,
+    })
 }
 
-/// Each atom's orbit under the automorphisms, and each stereocentre's tag read
-/// against those orbits.
-///
-/// The tag a tetrahedral centre stores is a winding, and a winding only means
-/// something against an ordering of the centre's neighbours. The one it is
-/// stored against -- the neighbours by atom index -- says nothing outside the
-/// numbering that produced it. Sorting them by orbit instead gives an ordering
-/// every way of writing the molecule agrees on, so the tag re-read against it
-/// is a property of the molecule: `1` and `2` are the two windings, `0` means
-/// the atom carries no tag, and `5` that it carries one no orbit can read --
-/// two of its neighbours share an orbit and cannot be put in an order. That
-/// is still worth a colour of its own: a record holding ten copies of an
-/// amino diol, eight tagged and two not, had the eight interchangeable with
-/// the two, and which copies came out tagged fell to the input.
-///
-/// Hydrogens are not vertices of the graph nauty saw, so they are in no orbit
-/// of their own; each takes the orbit of the atom it hangs off, which is what
-/// the automorphism would do with it. Two hydrogens on one centre then collide,
-/// which is the right answer -- a centre with two of them is not stereogenic.
-///
-/// A double bond's geometry is read the same way, against the substituent of
-/// each end that sorts first by orbit, and written on both ends: `3` is cis,
-/// `4` trans, apart from the windings so that the two never share a colour.
-/// Without it a record holding `C/C=C/C` beside `C/C=C\C` had nothing to tell
-/// the two butenes apart but their tags, so which was written first fell to
-/// the input; and a mixture of a dozen isomers has a group too large to walk.
-fn orbit_relative_tags<T: Molecule>(
-    molecule: &T,
-    automorphisms: &[Vec<usize>],
-) -> (Vec<u8>, Vec<u32>) {
-    let atom_count = molecule.len();
-    let mut parent: Vec<u32> = (0..atom_count as u32).collect();
-    fn root(parent: &mut [u32], mut atom: u32) -> u32 {
-        while parent[atom as usize] != atom {
-            parent[atom as usize] = parent[parent[atom as usize] as usize];
-            atom = parent[atom as usize];
-        }
-        atom
-    }
-    for generator in automorphisms {
-        for (atom, &image) in generator.iter().enumerate() {
-            if atom >= atom_count || image >= atom_count {
-                continue;
-            }
-            let (a, b) = (
-                root(&mut parent, atom as u32),
-                root(&mut parent, image as u32),
-            );
-            if a != b {
-                parent[b.max(a) as usize] = a.min(b);
-            }
-        }
-    }
-    let orbit_of: Vec<u32> = (0..atom_count as u32)
-        .map(|atom| root(&mut parent, atom))
-        .collect();
-
-    // A neighbour's sort key: which orbit it is in, whether it is a hydrogen,
-    // and -- so that a deuterium and a protium are not interchangeable -- its
-    // isotope. A hydrogen borrows the orbit of the centre it is attached to.
-    let key_of = |neighbour: usize, centre: usize| -> (u32, u8, u16) {
-        let hydrogen = molecule.atomic_numbers()[neighbour] == 1;
-        let orbit = if hydrogen {
-            orbit_of[centre]
-        } else {
-            orbit_of[neighbour]
-        };
-        let isotope = molecule
-            .isotopes()
-            .and_then(|isotopes| isotopes.get(neighbour).copied())
-            .unwrap_or(0);
-        (orbit, u8::from(hydrogen), isotope)
-    };
-
-    let mut parities = vec![0u8; atom_count];
-    for atom in 0..atom_count {
-        let ChiralClass::TH(stored) = molecule.get_chiral_class(atom) else {
-            continue;
-        };
-        let by_index = index_sorted_neighbors(molecule, atom);
-        if by_index.len() < 3 || by_index.len() > 4 {
-            continue;
-        }
-        let mut distinct: Vec<(u32, u8, u16)> = by_index.iter().map(|&n| key_of(n, atom)).collect();
-        let neighbour_count = distinct.len();
-        distinct.sort_unstable();
-        distinct.dedup();
-        if distinct.len() != neighbour_count {
-            continue;
-        }
-        let mut by_orbit = by_index.clone();
-        by_orbit.sort_by_key(|&n| key_of(n, atom));
-        parities[atom] = tetrahedral_tag_for_order(stored, &by_index, &by_orbit);
-    }
-
-    // The stored geometry is read against the first substituent each end
-    // lists; see `compute_cistrans_sides`, whose reading this follows.
-    let is_cis_trans = |class: ChiralClass| {
-        matches!(
-            class,
-            ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
-        )
-    };
-    let substituents = |atom: usize| -> Vec<usize> {
-        molecule
-            .get_atom_bonds(atom)
-            .unwrap_or_default()
-            .iter()
-            .filter(|bond| bond.bond_order() != BondOrder::Double)
-            .map(|bond| bond.target())
-            .collect()
-    };
-    for first in 0..atom_count {
-        if !is_cis_trans(molecule.get_chiral_class(first)) {
-            continue;
-        }
-        let Some(second) = molecule
-            .get_atom_bonds(first)
-            .unwrap_or_default()
-            .iter()
-            .filter(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target())
-            .find(|&target| is_cis_trans(molecule.get_chiral_class(target)))
-        else {
-            continue;
-        };
-        if second < first {
-            continue;
-        }
-        // The substituent an end's geometry is read against, or `None` when
-        // it has two that no orbit tells apart.
-        let reference = |end: usize, listed: &[usize]| -> Option<usize> {
-            let first_by_orbit = *listed.iter().min_by_key(|&&n| key_of(n, end))?;
-            let ties = listed
-                .iter()
-                .filter(|&&n| key_of(n, end) == key_of(first_by_orbit, end))
-                .count();
-            (ties == 1).then_some(first_by_orbit)
-        };
-        let (listed_first, listed_second) = (substituents(first), substituents(second));
-        let (Some(by_orbit_first), Some(by_orbit_second)) = (
-            reference(first, &listed_first),
-            reference(second, &listed_second),
-        ) else {
-            continue;
-        };
-        let mut trans = molecule.get_chiral_class(first) != molecule.get_chiral_class(second);
-        trans ^= by_orbit_first != listed_first[0];
-        trans ^= by_orbit_second != listed_second[0];
-        let geometry = if trans { 4 } else { 3 };
-        parities[first] = geometry;
-        parities[second] = geometry;
-    }
-    for (atom, parity) in parities.iter_mut().enumerate() {
-        if *parity == 0 && molecule.get_chiral_class(atom) != ChiralClass::None {
-            *parity = 5;
-        }
-    }
-    (parities, orbit_of)
-}
-
-/// Whether any orbit holds two atoms whose orbit-relative tags disagree, which
-/// is what makes recolouring by them worth another pass.
-fn splits_an_orbit(parities: &[u8], orbit_of: &[u32]) -> bool {
-    let mut seen: FxHashMap<u32, u8> = FxHashMap::default();
-    for (atom, &parity) in parities.iter().enumerate() {
-        match seen.entry(orbit_of[atom]) {
-            std::collections::hash_map::Entry::Occupied(slot) => {
-                if *slot.get() != parity {
-                    return true;
+/// Labels the molecule with the descriptors of `elements` built into the
+/// graph ([`stereo_gadgets`]), and the atoms of the `k`-th element of
+/// `individual` given a colour of their own, so that only isomorphisms that
+/// map each of those elements to itself count. Elements are given in the
+/// molecule's numbering on entry; the molecule is left in canonical order and
+/// the symmetries of the extended graph are returned in that order.
+fn label_with_gadgets<T: Molecule + ToSMILES + Clone>(
+    molecule: &mut T,
+    elements: &[StereoElement],
+    individual: &[StereoElement],
+    scratch: &mut CanonizationScratch,
+    atom_classes: bool,
+) -> Result<Vec<Vec<usize>>, CanonizationError> {
+    let (indices, labels) = prepare_and_sort_indices_and_labels(molecule, &[], atom_classes);
+    let place = invert_permutation(&indices);
+    let plain = label_plain(molecule, &indices, &labels, scratch)?;
+    let heavy = plain.number_of_heavy_atoms;
+    let mut generators = plain.generators;
+    if !generators.is_empty() {
+        let mut encoded = molecule.clone();
+        if let Some(classes) = encoded.chiral_classes_mut() {
+            let mut keep = vec![false; classes.len()];
+            for element in elements {
+                for atom in element.atoms() {
+                    keep[place[atom]] = true;
                 }
             }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(parity);
+            for (class, keep) in classes.iter_mut().zip(keep) {
+                if !keep {
+                    *class = ChiralClass::None;
+                }
             }
         }
+        if let Some(gadgets) = stereo_gadgets(&encoded, heavy, plain.number_of_vertices) {
+            let number_of_vertices = plain.number_of_vertices;
+            let extended_count = number_of_vertices + gadgets.colours.len();
+            let bits = usize::BITS as usize;
+            let old_words = plain.words_per_vertex;
+            let words = extended_count.div_ceil(bits);
+            let mut extended =
+                AdjacencyMatrix::new(vec![0; words * extended_count], words, extended_count);
+            for row in 0..number_of_vertices {
+                extended.matrix[row * words..row * words + old_words]
+                    .copy_from_slice(&plain.matrix[row * old_words..(row + 1) * old_words]);
+            }
+            for &(a, b) in &gadgets.edges {
+                extended.set(a, b);
+                extended.set(b, a);
+            }
+            let colors = &scratch.colors;
+            let first_gadget_cell = colors.iter().copied().max().unwrap_or(0) + 1;
+            let mut kinds: Vec<(u8, u16)> = gadgets
+                .colours
+                .iter()
+                .map(|&(kind, isotope)| (kind as u8, isotope))
+                .collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            let mut extended_colours = colors.clone();
+            extended_colours.extend(gadgets.colours.iter().map(|&(kind, isotope)| {
+                first_gadget_cell + kinds.binary_search(&(kind as u8, isotope)).unwrap_or(0) as u32
+            }));
+            let first_individual_cell = first_gadget_cell + kinds.len() as u32;
+            for (k, element) in individual.iter().enumerate() {
+                for atom in element.atoms() {
+                    extended_colours[place[atom]] = first_individual_cell + k as u32;
+                }
+            }
+            AUTOMORPHISM_GENERATORS.with(|g| g.borrow_mut().clear());
+            scratch
+                .manager
+                .canonize_with_colors(&extended.matrix, &extended_colours);
+            scratch.heavy_labeling = scratch
+                .manager
+                .labeling()
+                .iter()
+                .map(|x| *x as usize)
+                .filter(|&x| x < heavy)
+                .collect();
+            generators = AUTOMORPHISM_GENERATORS.with(|g| std::mem::take(&mut *g.borrow_mut()));
+            scratch.stereo_in_graph = true;
+        }
     }
-    false
+    let labeling = std::mem::take(&mut scratch.heavy_labeling);
+    reorder_molecule(molecule, &labeling);
+    let symmetries = conjugate_into_canonical_order(&generators, &labeling, heavy);
+    scratch.heavy_labeling = labeling;
+    Ok(symmetries)
+}
+
+/// [`choose_configuration`] for a group too large to list: the canonical
+/// form comes from a gadget labelling of the moving elements, and each test
+/// of the removal rule is a comparison of two such labellings, with the
+/// elements that must stay in place coloured apart. Leaves the molecule in
+/// canonical order unless descriptors are to go.
+fn choose_configuration_with_gadgets<T: Molecule + ToSMILES + Clone>(
+    molecule: &mut T,
+    elements: &[StereoElement],
+    scratch: &mut CanonizationScratch,
+    settle: bool,
+    atom_classes: bool,
+) -> Result<StereoChoice, CanonizationError> {
+    let mut reference = molecule.clone();
+    let symmetries = label_with_gadgets(&mut reference, elements, &[], scratch, atom_classes)?;
+    if settle {
+        let counts: Vec<u8> = elements
+            .iter()
+            .map(|&element| configuration_count(molecule, element))
+            .collect();
+        let current: Vec<u8> = elements
+            .iter()
+            .map(|&element| read_configuration(molecule, element))
+            .collect();
+        let mut base: Option<(Vec<StereoElement>, T)> = None;
+        let removed = removable(&counts, &current, |element, value, must_fix| {
+            let individual: Vec<StereoElement> = (0..elements.len())
+                .filter(|&other| must_fix(other))
+                .map(|other| elements[other])
+                .collect();
+            let unchanged = match &base {
+                Some((fixed, form)) if *fixed == individual => form.clone(),
+                _ if individual.is_empty() => reference.clone(),
+                _ => {
+                    let mut form = molecule.clone();
+                    if label_with_gadgets(&mut form, elements, &individual, scratch, atom_classes)
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    base = Some((individual.clone(), form.clone()));
+                    form
+                }
+            };
+            let mut changed = molecule.clone();
+            write_configuration(&mut changed, elements[element], value);
+            label_with_gadgets(&mut changed, elements, &individual, scratch, atom_classes).is_ok()
+                && same_canonical_graph(&changed, &unchanged)
+        });
+        if !removed.is_empty() {
+            return Ok(StereoChoice::Remove(
+                removed.iter().map(|&e| elements[e]).collect(),
+            ));
+        }
+    }
+    *molecule = reference;
+    Ok(StereoChoice::Chosen(symmetries))
+}
+
+/// One labelling of a molecule: the plain canonical numbering of its graph,
+/// then its stereo configuration settled on that numbering
+/// (`docs/CANONICAL_STEREO.md` §7). With `settle`, descriptors whose removal
+/// loses no information are taken off first; each removal is followed by a
+/// new plain labelling, since descriptor types colour the graph. Descriptors
+/// only go, so this ends.
+///
+/// The symmetries reported are those of the graph that keep the
+/// configuration, on the skeleton atoms in canonical order.
+fn run_canonization<T: Molecule + ToSMILES + Clone>(
+    molecule: &mut T,
+    indices: &[usize],
+    labels: &[AtomInvariant],
+    scratch: &mut CanonizationScratch,
+    report_automorphisms: Option<&mut Vec<Vec<usize>>>,
+    settle: bool,
+    atom_classes: bool,
+) -> Result<(), CanonizationError> {
+    let mut indices = indices.to_vec();
+    let mut labels = labels.to_vec();
+    scratch.stereo_in_graph = false;
+    let kept = loop {
+        let plain = label_plain(molecule, &indices, &labels, scratch)?;
+        let heavy = plain.number_of_heavy_atoms;
+        let labeling = std::mem::take(&mut scratch.heavy_labeling);
+        reorder_molecule(molecule, &labeling);
+        let symmetries = conjugate_into_canonical_order(&plain.generators, &labeling, heavy);
+        scratch.heavy_labeling = labeling;
+        let choice = if !molecule.is_chiral() || plain.generators.is_empty() {
+            StereoChoice::Chosen(symmetries)
+        } else if symmetries.len() != plain.generators.len() {
+            // A symmetry that could not be written on the atoms alone: the
+            // group read off the atoms would be incomplete.
+            let elements = stereo_elements(molecule, heavy);
+            choose_configuration_with_gadgets(molecule, &elements, scratch, settle, atom_classes)?
+        } else {
+            choose_configuration(molecule, &symmetries, heavy, scratch, settle, atom_classes)?
+        };
+        match choice {
+            StereoChoice::Chosen(kept) => break kept,
+            StereoChoice::Remove(elements) => {
+                clear_descriptors(molecule, &elements);
+                (indices, labels) =
+                    prepare_and_sort_indices_and_labels(molecule, &[], atom_classes);
+            }
+        }
+    };
+    if let Some(report) = report_automorphisms {
+        report.extend(kept);
+    }
+    Ok(())
 }
 
 /// Rewrites nauty's generators, which permute the pre-canonical vertices, as
@@ -1640,41 +2039,6 @@ fn perception_had_a_choice_to_make<T: Molecule>(molecule: &T) -> bool {
         })
 }
 
-/// Rewrites permutations of the heavy atoms into the order `labeling` puts
-/// them in, where `labeling[i]` is the atom that ends up at position `i`.
-///
-/// [`conjugate_into_canonical_order`] does the same for what nauty reports,
-/// which is indexed over the vertices of the graph it saw; this one is for
-/// permutations already indexed over heavy atoms, so that a symmetry found in
-/// one pass can be read in the next pass's numbering.
-fn carry_permutations_through(permutations: &[Vec<usize>], labeling: &[usize]) -> Vec<Vec<usize>> {
-    let width = permutations.first().map_or(0, Vec::len);
-    if width == 0 {
-        return Vec::new();
-    }
-    let mut inverse = vec![usize::MAX; width];
-    for (position, &atom) in labeling.iter().take(width).enumerate() {
-        if atom < width {
-            inverse[atom] = position;
-        }
-    }
-    permutations
-        .iter()
-        .filter_map(|permutation| {
-            (0..width)
-                .map(|position| {
-                    let atom = *labeling.get(position)?;
-                    let image = *permutation.get(atom)?;
-                    inverse
-                        .get(image)
-                        .copied()
-                        .filter(|&slot| slot != usize::MAX)
-                })
-                .collect::<Option<Vec<usize>>>()
-        })
-        .collect()
-}
-
 fn conjugate_into_canonical_order(
     generators: &[Vec<u32>],
     labeling: &[usize],
@@ -1704,357 +2068,6 @@ fn conjugate_into_canonical_order(
         }
     }
     conjugated
-}
-
-/// Chooses a canonical chirality tag assignment among those related by graph
-/// automorphisms.
-///
-/// `generators` are nauty automorphism generators over the pre-canonical vertices
-/// (heavy atoms + bond vertices); `labeling[i]` is the pre-canonical heavy atom
-/// placed at canonical position `i`. Each automorphism is conjugated into the
-/// canonical atom order, extended over hydrogens, then applied to the molecule via
-/// `reorder_molecule` (which updates every chirality class). The lexicographically
-/// smallest resulting tag vector is adopted, making the result independent of which
-/// symmetric input produced it.
-fn canonicalize_chirality_under_automorphisms<T: Molecule + ToSMILES + Clone>(
-    molecule: &mut T,
-    generators: &[Vec<u32>],
-    labeling: &[usize],
-    number_of_heavy_atoms: usize,
-) {
-    // Canonical position of each pre-canonical heavy atom.
-    let mut inverse_labeling = vec![0usize; number_of_heavy_atoms];
-    for (canonical_pos, &precanonical) in labeling.iter().enumerate() {
-        inverse_labeling[precanonical] = canonical_pos;
-    }
-
-    // Conjugate each generator into the canonical heavy-atom order and extend it
-    // over hydrogens to a full-atom permutation.
-    let mut full_generators: Vec<Vec<usize>> = Vec::new();
-    for generator in generators {
-        let mut heavy_perm = vec![0usize; number_of_heavy_atoms];
-        let mut valid = true;
-        for canonical_pos in 0..number_of_heavy_atoms {
-            let pre = labeling[canonical_pos];
-            let image_pre = generator[pre] as usize;
-            if image_pre >= number_of_heavy_atoms {
-                valid = false;
-                break;
-            }
-            heavy_perm[canonical_pos] = inverse_labeling[image_pre];
-        }
-        if !valid {
-            continue;
-        }
-        if let Some(full) = extend_permutation_over_hydrogens(molecule, &heavy_perm) {
-            full_generators.push(full);
-        }
-    }
-    let watched = atoms_a_tag_depends_on(molecule);
-    let moves_a_tag = |generator: &Vec<usize>| {
-        watched
-            .iter()
-            .any(|&atom| generator.get(atom) != Some(&atom))
-    };
-    if full_generators.is_empty() || !full_generators.iter().any(moves_a_tag) {
-        return;
-    }
-
-    // Only the tags the orbits leave open are the walk's to decide, and only
-    // the group's action on the atoms those tags read can decide them.
-    let open = open_tags(molecule, &full_generators);
-    let turn_over = |classes: &mut [ChiralClass]| {
-        for &centre in &open.free {
-            classes[centre] = ChiralClass::TH(1);
-        }
-    };
-    let current = molecule.chiral_classes().unwrap().to_vec();
-    let mut best = current.clone();
-    turn_over(&mut best);
-    let generators: Vec<&Vec<usize>> = full_generators
-        .iter()
-        .filter(|generator| open.read.iter().any(|&atom| generator[atom] != atom))
-        .collect();
-
-    // Walk the group's action on those atoms -- each element of it once, by a
-    // full automorphism that acts so -- and keep the smallest tag vector any
-    // of them produces. Two automorphisms that agree there rewrite the tags
-    // the same way, and a record's group is mostly made of ones that do not
-    // touch them at all: the phenyls of four triphenylphosphines turn through
-    // 48^4 * 4! elements, every one of which leaves a tartrate's centres where
-    // they were. Walking the whole group, bounded, spent the bound on those and
-    // reached the tartrate's own symmetry in some atom orders and not others.
-    // The bound now holds only for a group whose action on open tags is itself
-    // that large.
-    const MAX_GROUP: usize = 4096;
-    let identity: Vec<usize> = (0..molecule.len()).collect();
-    let restriction =
-        |element: &[usize]| -> Vec<usize> { open.read.iter().map(|&atom| element[atom]).collect() };
-    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-    seen.insert(restriction(&identity));
-    let mut frontier = vec![identity];
-    while let Some(element) = frontier.pop() {
-        if seen.len() > MAX_GROUP {
-            break;
-        }
-        for generator in &generators {
-            let composed: Vec<usize> = element.iter().map(|&i| generator[i]).collect();
-            if seen.insert(restriction(&composed)) {
-                let mut candidate = molecule.clone();
-                reorder_molecule(&mut candidate, &composed);
-                if let Some(classes) = candidate.chiral_classes_mut() {
-                    turn_over(classes);
-                    if *classes < best {
-                        best = classes.to_vec();
-                    }
-                }
-                frontier.push(composed);
-            }
-        }
-    }
-
-    if best != current
-        && let Some(classes) = molecule.chiral_classes_mut()
-    {
-        classes.copy_from_slice(&best);
-    }
-}
-
-/// What is left for [`canonicalize_chirality_under_automorphisms`] to decide.
-struct OpenTags {
-    /// The atoms whose images decide every tag an automorphism can change and
-    /// no other automorphism can change back, closed under the automorphisms.
-    read: Vec<usize>,
-    /// Tetrahedral centres whose tag some automorphism turns over and leaves
-    /// everything else open alone. Each is written `TH(1)`.
-    free: Vec<usize>,
-}
-
-/// Which tags an automorphism can change, and which of those it can change
-/// freely.
-///
-/// A tag the orbits settle cannot be changed by any automorphism: read against
-/// its neighbours sorted by orbit it says the same thing wherever the
-/// automorphism carries it, and when every atom of its orbit says the same,
-/// the tag that lands on each is the one already there. That is the case
-/// [`Canonizer::split_orbits_by_stereo`] leaves behind -- it recolours until no
-/// orbit disagrees. What is left open is a tag whose centre has two
-/// neighbours in one orbit, which no orbit can read, and any tag in an orbit
-/// that still disagrees, or that holds an untagged atom it could be carried
-/// onto.
-///
-/// Of those, a centre one automorphism turns over while fixing every other
-/// open tag has no configuration to speak of: COOH and COO⁻ on one carbon are
-/// one group once the key has pooled the proton, and the swap of the two
-/// turns the carbon's tag and nothing else. Conjugating that swap gives the
-/// same for every centre of its orbit, so the whole orbit is free, and each of
-/// its tags can be written the smaller way without a walk to find the element
-/// that does it -- which seven copies of such a centre in one record made
-/// 7! * 2^7, far past the bound. Only an orbit tagged throughout counts; one
-/// that mixes tagged and untagged centres still has to be walked to decide
-/// where the tags go.
-///
-/// An open tag reads its centre and the centre's neighbours, and an allene's
-/// its carriers one bond further out. Every orbit holding one of those is
-/// returned whole, so that each automorphism permutes the set.
-fn open_tags<T: Molecule>(molecule: &T, generators: &[Vec<usize>]) -> OpenTags {
-    let Some(classes) = molecule.chiral_classes() else {
-        return OpenTags {
-            read: Vec::new(),
-            free: Vec::new(),
-        };
-    };
-    let (readings, orbit_of) = orbit_relative_tags(molecule, generators);
-    let mut reading_of_orbit: FxHashMap<u32, Option<u8>> = FxHashMap::default();
-    for (atom, &reading) in readings.iter().enumerate() {
-        reading_of_orbit
-            .entry(orbit_of[atom])
-            .and_modify(|shared| {
-                if *shared != Some(reading) {
-                    *shared = None;
-                }
-            })
-            .or_insert(Some(reading));
-    }
-    let settled = |atom: usize| {
-        (1..=4).contains(&readings[atom])
-            && reading_of_orbit[&orbit_of[atom]] == Some(readings[atom])
-    };
-    let reads = |atom: usize| -> Vec<usize> {
-        let mut read = vec![atom];
-        for bond in &molecule.atom_bonds()[atom] {
-            read.push(bond.target());
-            if matches!(classes[atom], ChiralClass::AL(_)) {
-                read.extend(
-                    molecule.atom_bonds()[bond.target()]
-                        .iter()
-                        .map(|further| further.target()),
-                );
-            }
-        }
-        read
-    };
-    let open: Vec<usize> = (0..molecule.len())
-        .filter(|&atom| classes[atom] != ChiralClass::None && !settled(atom))
-        .collect();
-    // How many open tags read each atom.
-    let mut readers = vec![0u32; molecule.len()];
-    for &atom in &open {
-        let mut read = reads(atom);
-        read.sort_unstable();
-        read.dedup();
-        for other in read {
-            readers[other] += 1;
-        }
-    }
-
-    // An orbit is free once a generator turns one of its centres over alone.
-    let mut free_orbits: FxHashSet<u32> = FxHashSet::default();
-    for &centre in &open {
-        if !matches!(classes[centre], ChiralClass::TH(_))
-            || readings[centre] != 5
-            || reading_of_orbit[&orbit_of[centre]] != Some(5)
-            || free_orbits.contains(&orbit_of[centre])
-        {
-            continue;
-        }
-        let neighbours = index_sorted_neighbors(molecule, centre);
-        let own = reads(centre);
-        let turns_it_alone = |generator: &Vec<usize>| {
-            if generator[centre] != centre {
-                return false;
-            }
-            let images: Vec<usize> = neighbours.iter().map(|&n| generator[n]).collect();
-            // A generator that fixes the centre maps its neighbours among
-            // themselves -- unless the centre is not a vertex of the graph the
-            // generators act on. A hydrogen written as a three-bonded
-            // stereocentre, `C[H@](C)C`, is such a centre, and comparing its
-            // neighbours with images that were not its neighbours panicked.
-            images.iter().all(|image| neighbours.contains(image))
-                && neighbor_permutation_is_odd(&neighbours, &images)
-                && (0..molecule.len()).all(|atom| {
-                    generator[atom] == atom || readers[atom] <= u32::from(own.contains(&atom))
-                })
-        };
-        if generators.iter().any(turns_it_alone) {
-            free_orbits.insert(orbit_of[centre]);
-        }
-    }
-    let free: Vec<usize> = open
-        .iter()
-        .copied()
-        .filter(|&atom| free_orbits.contains(&orbit_of[atom]))
-        .collect();
-
-    let mut read = vec![false; molecule.len()];
-    for &atom in &open {
-        if free_orbits.contains(&orbit_of[atom]) {
-            continue;
-        }
-        for other in reads(atom) {
-            read[other] = true;
-        }
-    }
-    let orbits: FxHashSet<u32> = (0..molecule.len())
-        .filter(|&atom| read[atom])
-        .map(|atom| orbit_of[atom])
-        .collect();
-    OpenTags {
-        read: (0..molecule.len())
-            .filter(|&atom| orbits.contains(&orbit_of[atom]))
-            .collect(),
-        free,
-    }
-}
-
-/// The atoms a chirality tag reads: every atom carrying one, and every
-/// neighbour of such an atom.
-///
-/// A tag is a winding against an ordering of its centre's neighbours, so it
-/// changes under a permutation only if the centre moves or its neighbours are
-/// permuted among themselves. Everything else in the molecule can be permuted
-/// freely without a tag noticing -- and a molecule carries a large automorphism
-/// group mostly for such reasons: a peptide's methyls, its amide `NH2`s, the
-/// flip of a tyrosine ring. Walking the group is the dominant cost of
-/// canonizing a large molecule, so knowing which atoms matter is what makes the
-/// walk affordable.
-fn atoms_a_tag_depends_on<T: Molecule>(molecule: &T) -> Vec<usize> {
-    let Some(classes) = molecule.chiral_classes() else {
-        return Vec::new();
-    };
-    let mut watched = vec![false; molecule.len()];
-    for (atom, class) in classes.iter().enumerate() {
-        if *class == ChiralClass::None {
-            continue;
-        }
-        watched[atom] = true;
-        for bond in &molecule.atom_bonds()[atom] {
-            watched[bond.target()] = true;
-        }
-    }
-    watched
-        .iter()
-        .enumerate()
-        .filter_map(|(atom, &watched)| watched.then_some(atom))
-        .collect()
-}
-
-/// Extends a heavy-atom permutation to a full-atom permutation by mapping each
-/// atom's hydrogens onto the hydrogens of its image (ascending index order).
-/// A hydrogen on no heavy atom maps to itself. Returns `None` if the mapping is
-/// not a bijection (mismatched hydrogen counts).
-fn extend_permutation_over_hydrogens<T: Molecule>(
-    molecule: &T,
-    heavy_perm: &[usize],
-) -> Option<Vec<usize>> {
-    let n = molecule.len();
-    let number_of_heavy_atoms = heavy_perm.len();
-    let mut full = vec![usize::MAX; n];
-    for (atom, &image) in heavy_perm.iter().enumerate() {
-        full[atom] = image;
-    }
-
-    let hydrogens_of = |center: usize| -> Vec<usize> {
-        let mut hs: Vec<usize> = molecule.atom_bonds()[center]
-            .iter()
-            .map(|bond| bond.target())
-            .filter(|&t| molecule.atomic_numbers()[t] == 1)
-            .collect();
-        hs.sort_unstable();
-        hs
-    };
-
-    for atom in 0..number_of_heavy_atoms {
-        let source_hydrogens = hydrogens_of(atom);
-        let image_hydrogens = hydrogens_of(heavy_perm[atom]);
-        if source_hydrogens.len() != image_hydrogens.len() {
-            return None;
-        }
-        for (h, image_h) in source_hydrogens.into_iter().zip(image_hydrogens) {
-            full[h] = image_h;
-        }
-    }
-    // A hydrogen on no heavy atom -- a bare proton, a hydride, either end of
-    // `[H][H]` -- is no part of the graph nauty saw, and every automorphism
-    // fixes it. Left unmapped it failed the bijection test below and took the
-    // generator with it, so a record holding `[H+]` beside the E and Z forms
-    // of one alkene never had its tags canonized, and the two came out in
-    // whichever order the input gave them.
-    for (atom, image) in full.iter_mut().enumerate() {
-        if *image == usize::MAX
-            && molecule.atomic_numbers()[atom] == 1
-            && molecule.atom_bonds()[atom]
-                .iter()
-                .all(|bond| molecule.atomic_numbers()[bond.target()] == 1)
-        {
-            *image = atom;
-        }
-    }
-
-    if full.contains(&usize::MAX) {
-        return None;
-    }
-    Some(full)
 }
 
 /// The atom invariants, and the order they put the atoms in.
@@ -2302,18 +2315,13 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
         }
 
         // Recompute cis/trans classes for each double bond from the captured
-        // sides, so `class(a) != class(b)` still means the new first single-bond
-        // neighbors are trans.
+        // sides, so `class(a) != class(b)` still means the new reference
+        // substituents are trans.
         for &(old_a, old_b) in &cistrans_bonds {
             let a = inverse_mapping[old_a];
             let b = inverse_mapping[old_b];
             let side_of_first = |carbon: usize, partner: usize| -> Option<bool> {
-                let sub0 = mol
-                    .get_atom_bonds(carbon)?
-                    .iter()
-                    .filter(|bo| bo.bond_order() != BondOrder::Double && bo.target() != partner)
-                    .map(|bo| bo.target())
-                    .next()?;
+                let sub0 = cis_trans_reference(mol.get_atom_bonds(carbon)?, partner)?;
                 // The side was captured per (carbon, sub) under the old indexing,
                 // because a linker atom is a substituent of two double bonds.
                 cistrans_sides
@@ -2353,8 +2361,9 @@ pub fn reorder_molecule<T: Molecule + ToSMILES>(mol: &mut T, labeling: &[usize])
 /// The two atoms of a bond, as atom indices.
 type AtomPair = (usize, usize);
 
-/// For a double bond `a=b`, the first single neighbor of `a` defines the down
-/// side; the first single neighbor of `b` is on the same side iff the classes are
+/// For a double bond `a=b`, the reference substituent of `a`
+/// ([`cis_trans_reference`]) defines the down side; that of `b` is on the same
+/// side iff the classes are
 /// equal (cis). The second neighbor on each carbon takes the opposite side. These
 /// sides are invariant under relabeling, so classes can be rebuilt from them.
 pub(crate) fn compute_cistrans_sides<T: Molecule>(
@@ -2398,18 +2407,9 @@ pub(crate) fn compute_cistrans_sides<T: Molecule>(
             continue;
         }
 
-        let subs_a: Vec<usize> = bonds_a
-            .iter()
-            .filter(|bo| bo.bond_order() != BondOrder::Double)
-            .map(|bo| bo.target())
-            .collect();
-        let subs_b: Vec<usize> = mol
-            .get_atom_bonds(b)
-            .unwrap_or_default()
-            .iter()
-            .filter(|bo| bo.bond_order() != BondOrder::Double && bo.target() != a)
-            .map(|bo| bo.target())
-            .collect();
+        let subs_a: Vec<usize> = cis_trans_substituents(bonds_a, b).collect();
+        let subs_b: Vec<usize> =
+            cis_trans_substituents(mol.get_atom_bonds(b).unwrap_or_default(), a).collect();
         if subs_a.is_empty() || subs_b.is_empty() {
             continue;
         }
@@ -2644,7 +2644,7 @@ mod tests {
 
     // #[test]
     // fn test_mol_canonization() {
-    //     let mol = Molecule3D::from_sdf("tests/cis_2_butene.sdf").unwrap()[0].clone();
+    //     let mol = MolecularGeometry::from_sdf("tests/cis_2_butene.sdf").unwrap()[0].clone();
     //     let labeling = mol_canonization(&mol);
     //     println!("{:?}", labeling);
     // }
@@ -3066,5 +3066,594 @@ mod tests {
             wrong,
             KNOWN_ACCEPTABLE_FAILURES
         );
+    }
+}
+
+/// Marks every bond of a resonance component that holds an aromatic atom as
+/// aromatic, for the canonical labeling, and says whether any bond outside the
+/// aromatic rings was marked.
+///
+/// Such a component's Kekulé structures are one molecule written different
+/// ways, and the bonds of it that lie outside the aromatic rings (the bridges
+/// of a [2.2]paracyclophane-diene, the exocyclic bonds of a quinoid writing)
+/// change between them. Giving all of them one colour makes the labeled graph
+/// the same for every structure; the structure to write is chosen after the
+/// labeling (`Canonizer::canonize_perceived`). The components come from
+/// [`crate::molecule::pi_system::kekule_classes`], which depends on the set of
+/// Kekulé structures only.
+///
+/// Returns each atom's π count ([`crate::molecule::pi_system::pi_units`]) when
+/// any bond was marked, and `None` otherwise.
+pub(crate) fn mark_delocalized_resonance<T: Molecule + Clone>(molecule: &mut T) -> Option<Vec<u8>> {
+    let n = molecule.atomic_numbers().len();
+    let aromatic: Vec<bool> = (0..n)
+        .map(|atom| {
+            molecule
+                .get_atom_bonds(atom)
+                .unwrap_or_default()
+                .iter()
+                .any(|bond| bond.bond_order() == BondOrder::Aromatic)
+        })
+        .collect();
+    if !aromatic.iter().any(|&a| a) {
+        return None;
+    }
+    let mut kekule = molecule.clone();
+    if kekule.kekulize().is_err() {
+        return None;
+    }
+    let classes = crate::molecule::pi_system::kekule_classes(&kekule);
+    let mut holds_aromatic = rustc_hash::FxHashSet::default();
+    for atom in 0..n {
+        let component = classes.component[atom];
+        if component != usize::MAX && aromatic[atom] {
+            holds_aromatic.insert(component);
+        }
+    }
+    let mut marked = false;
+    for &(a, b) in &classes.alternating {
+        if !holds_aromatic.contains(&classes.component[a]) {
+            continue;
+        }
+        for (from, to) in [(a, b), (b, a)] {
+            if let Some(bonds) = molecule.get_atom_bonds_mut(from) {
+                for bond in bonds.iter_mut() {
+                    if bond.target() == to && bond.bond_order() != BondOrder::Aromatic {
+                        bond.bond_order = BondOrder::Aromatic;
+                        marked = true;
+                    }
+                }
+            }
+        }
+    }
+    marked.then(|| crate::molecule::pi_system::pi_units(&kekule))
+}
+
+/// Gives the aromatic bonds of a canonically ordered molecule the Kekulé
+/// structure that is lexicographically first in canonical bond order: each
+/// bond, lowest atoms first, takes as many π units as the rest still allows.
+///
+/// Each atom needs the π bonds it had before marking (`units`, in canonical
+/// order), less those on its other bonds. The structure is an
+/// exact-degree subgraph ([`crate::molecule::matching::lexicographic_degree_constrained_subgraph`]),
+/// so atoms with two π bonds and triple bonds are placed too. Where no
+/// structure exists the bonds stay aromatic for perception to localize.
+fn localize_in_canonical_order<T: Molecule>(molecule: &mut T, units: &[u8]) {
+    let n = molecule.atomic_numbers().len();
+    if units.len() != n {
+        return;
+    }
+    let mut required: Vec<usize> = units.iter().map(|&u| usize::from(u)).collect();
+    let mut bonds: Vec<(usize, usize)> = Vec::new();
+    for atom in 0..n {
+        for bond in molecule.get_atom_bonds(atom).unwrap_or_default() {
+            match bond.bond_order() {
+                BondOrder::Aromatic => {
+                    if atom < bond.target() {
+                        bonds.push((atom, bond.target()));
+                    }
+                }
+                BondOrder::Double => required[atom] = required[atom].saturating_sub(1),
+                BondOrder::Triple => required[atom] = required[atom].saturating_sub(2),
+                _ => (),
+            }
+        }
+    }
+    if bonds.is_empty() {
+        return;
+    }
+    bonds.sort_unstable();
+    let mut edges = Vec::new();
+    let mut owner = Vec::new();
+    for (index, &(a, b)) in bonds.iter().enumerate() {
+        let capacity = 2.min(required[a]).min(required[b]);
+        for _ in 0..capacity {
+            edges.push((a, b));
+            owner.push(index);
+        }
+    }
+    let priority: Vec<(usize, bool)> = (0..edges.len()).map(|edge| (edge, true)).collect();
+    let Some(selection) = crate::molecule::matching::lexicographic_degree_constrained_subgraph(
+        n, &edges, &required, &priority,
+    ) else {
+        return;
+    };
+    let mut order = vec![0usize; bonds.len()];
+    for (edge, &taken) in selection.iter().enumerate() {
+        if taken {
+            order[owner[edge]] += 1;
+        }
+    }
+    for (index, &(a, b)) in bonds.iter().enumerate() {
+        let bond_order = match order[index] {
+            0 => BondOrder::Single,
+            1 => BondOrder::Double,
+            _ => BondOrder::Triple,
+        };
+        for (from, to) in [(a, b), (b, a)] {
+            if let Some(atom_bonds) = molecule.get_atom_bonds_mut(from) {
+                for bond in atom_bonds.iter_mut().filter(|bond| bond.target() == to) {
+                    bond.bond_order = bond_order;
+                }
+            }
+        }
+    }
+}
+
+/// Vertex kinds of the stereo gadgets, in the order their colours follow the
+/// molecule's own colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GadgetKind {
+    Hydrogen = 0,
+    LonePair = 1,
+    Face = 2,
+    ArcTail = 3,
+    ArcHead = 4,
+    Cis = 5,
+    Trans = 6,
+    Slot = 7,
+    SquareEdge = 8,
+}
+
+/// Vertices and edges that build a molecule's stereochemistry into the graph
+/// that is labeled.
+struct StereoGadgets {
+    first_free_vertex: usize,
+    /// The kind of each new vertex, numbered from the first free vertex, with
+    /// the isotope for a hydrogen (0 where none is stated).
+    colours: Vec<(GadgetKind, u16)>,
+    /// Undirected edges, by vertex number.
+    edges: Vec<(usize, usize)>,
+}
+
+impl StereoGadgets {
+    fn add(&mut self, kind: GadgetKind) -> usize {
+        self.add_with_isotope(kind, 0)
+    }
+
+    fn add_with_isotope(&mut self, kind: GadgetKind, isotope: u16) -> usize {
+        self.colours.push((kind, isotope));
+        self.first_free_vertex + self.colours.len() - 1
+    }
+
+    /// The vertex of a ligand: a skeleton atom is its own vertex; a hydrogen,
+    /// which is not a vertex of the labeled graph, and a lone pair get one of
+    /// their own joined to the centre.
+    fn ligand(
+        &mut self,
+        ligand: usize,
+        centre: usize,
+        number_of_heavy_atoms: usize,
+        isotope: u16,
+    ) -> usize {
+        if ligand == LONE_PAIR || ligand >= number_of_heavy_atoms {
+            // A hydrogen keeps its isotope, so that protium, deuterium and
+            // tritium on one centre are told apart.
+            let v = if ligand == LONE_PAIR {
+                self.add(GadgetKind::LonePair)
+            } else {
+                self.add_with_isotope(GadgetKind::Hydrogen, isotope)
+            };
+            self.edges.push((v, centre));
+            v
+        } else {
+            ligand
+        }
+    }
+
+    /// A face vertex joined to `anchors` carrying the cyclic order
+    /// `cycle[0] -> cycle[1] -> cycle[2]` of three vertices, each arc a tail
+    /// vertex joined to its first vertex and a head vertex joined to its second.
+    fn oriented_triangle(&mut self, anchors: &[usize], cycle: [usize; 3]) {
+        let face = self.add(GadgetKind::Face);
+        for &anchor in anchors {
+            self.edges.push((face, anchor));
+        }
+        for step in 0..3 {
+            let (from, to) = (cycle[step], cycle[(step + 1) % 3]);
+            let tail = self.add(GadgetKind::ArcTail);
+            let head = self.add(GadgetKind::ArcHead);
+            self.edges.extend([
+                (tail, from),
+                (head, to),
+                (tail, head),
+                (tail, face),
+                (head, face),
+            ]);
+        }
+    }
+
+    /// A tetrahedral arrangement of four ligand vertices, listed in the order
+    /// `stored` is kept against: for each ligand as viewpoint, the cyclic order
+    /// of the other three seen from it. A permutation of the ligands preserves
+    /// this set of oriented faces exactly when it is even.
+    fn tetrahedron(
+        &mut self,
+        centre: usize,
+        ligands: &[usize; 4],
+        vertices: &[usize; 4],
+        stored: u8,
+    ) {
+        for viewpoint in 0..4 {
+            let rest: Vec<usize> = (0..4).filter(|&i| i != viewpoint).collect();
+            let order: Vec<usize> = std::iter::once(viewpoint)
+                .chain(rest.iter().copied())
+                .map(|i| ligands[i])
+                .collect();
+            // `@` (1): seen from the viewpoint, the others in this order turn
+            // counterclockwise.
+            let tag = tetrahedral_tag_for_order(stored, ligands, &order);
+            let cycle = if tag == 1 {
+                [rest[0], rest[1], rest[2]]
+            } else {
+                [rest[0], rest[2], rest[1]]
+            };
+            self.oriented_triangle(
+                &[centre, vertices[viewpoint]],
+                [vertices[cycle[0]], vertices[cycle[1]], vertices[cycle[2]]],
+            );
+        }
+    }
+
+    /// A polyhedral arrangement: one slot vertex per position, joined to the
+    /// centre and to the ligand there, and the shape's structure on the slots.
+    fn polyhedron(&mut self, centre: usize, shape: Shape, positions: &[u8], vertices: &[usize]) {
+        let slots: Vec<usize> = (0..positions.len())
+            .map(|_| self.add(GadgetKind::Slot))
+            .collect();
+        for (index, &position) in positions.iter().enumerate() {
+            self.edges.push((slots[position as usize], centre));
+            self.edges.push((slots[position as usize], vertices[index]));
+        }
+        match shape {
+            Shape::Square => {
+                for corner in 0..4 {
+                    let edge = self.add(GadgetKind::SquareEdge);
+                    self.edges.extend([
+                        (edge, slots[corner]),
+                        (edge, slots[(corner + 1) % 4]),
+                        (edge, centre),
+                    ]);
+                }
+            }
+            Shape::Bipyramid | Shape::Octahedron => {
+                for face in oriented_faces(shape) {
+                    self.oriented_triangle(
+                        &[centre],
+                        [slots[face[0]], slots[face[1]], slots[face[2]]],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The ligand of a three-coordinate centre that is its lone pair.
+const LONE_PAIR: usize = usize::MAX;
+
+/// The polyhedra of the higher stereo classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Square,
+    Bipyramid,
+    Octahedron,
+}
+
+/// Vertex coordinates of a shape, in the vertex labels of the chirality tables:
+/// octahedron 0 = +z, 1 = +x, 2 = +y, 3 = -x, 4 = -y, 5 = -z; bipyramid axial
+/// 0 = +z and 4 = -z, equatorial 1, 2, 3 at 0, 120 and 240 degrees.
+fn shape_coordinates(shape: Shape) -> Vec<[f64; 3]> {
+    let (c, s) = (-0.5, 3f64.sqrt() / 2.0);
+    match shape {
+        Shape::Octahedron => vec![
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ],
+        Shape::Bipyramid => vec![
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [c, s, 0.0],
+            [c, -s, 0.0],
+            [0.0, 0.0, -1.0],
+        ],
+        Shape::Square => vec![
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ],
+    }
+}
+
+/// The triangular faces of a bipyramid or octahedron, each listed so that it
+/// turns counterclockwise seen from outside. A face is a triple of vertices no
+/// two of which are opposite (octahedron), or an axial vertex with two
+/// equatorial ones (bipyramid); the outward orientation is the one whose normal
+/// points away from the centre.
+fn oriented_faces(shape: Shape) -> Vec<[usize; 3]> {
+    let points = shape_coordinates(shape);
+    let n = points.len();
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // Two vertices are opposite when they point in opposite directions.
+    let opposite = |i: usize, j: usize| dot(points[i], points[j]) < -0.99;
+    let mut faces = Vec::new();
+    for i in 0..n {
+        for j in i + 1..n {
+            for k in j + 1..n {
+                if opposite(i, j) || opposite(i, k) || opposite(j, k) {
+                    continue;
+                }
+                let normal = cross(sub(points[j], points[i]), sub(points[k], points[i]));
+                let centroid = [
+                    points[i][0] + points[j][0] + points[k][0],
+                    points[i][1] + points[j][1] + points[k][1],
+                    points[i][2] + points[j][2] + points[k][2],
+                ];
+                // A triple through the centre (three equatorial bipyramid
+                // vertices) is no face.
+                if dot(normal, centroid).abs() < 1e-9 {
+                    continue;
+                }
+                faces.push(if dot(normal, centroid) > 0.0 {
+                    [i, j, k]
+                } else {
+                    [i, k, j]
+                });
+            }
+        }
+    }
+    faces
+}
+
+/// The stereochemistry of a molecule as coloured graph structure, so that graph
+/// isomorphisms of the extended graph are exactly the stereo-preserving ones.
+///
+/// *Tetrahedral centre and allene axis.* The four ligands (a tetrahedral
+/// centre's index-sorted neighbours, the lone pair of a three-coordinate centre
+/// last; an allene's index-sorted end substituents) get the oriented faces of
+/// their tetrahedron, see [`StereoGadgets::tetrahedron`].
+///
+/// *Square-planar, trigonal-bipyramidal and octahedral centres.* The tag places
+/// each index-sorted neighbour at a vertex of the shape (the chirality tables);
+/// a slot vertex per position is joined to the centre and to its ligand, and
+/// the slots carry the shape's structure: the 4-cycle of the square, whose
+/// automorphisms are the dihedral group D4 of the square-planar descriptor; the
+/// outward-oriented faces of the bipyramid and the octahedron, whose
+/// orientation-preserving symmetries are the rotation groups D3 and O of those
+/// descriptors. So an isomorphism of the extended graph maps a centre onto one
+/// with an equivalent arrangement, and only then.
+///
+/// *Double bond with a stated geometry.* For every pair of heavy substituents
+/// across it, a vertex coloured cis or trans is joined to both substituents and
+/// to both atoms of the bond.
+///
+/// Returns `None` when there is no stereochemistry to encode.
+fn stereo_gadgets<T: Molecule>(
+    molecule: &T,
+    number_of_heavy_atoms: usize,
+    first_free_vertex: usize,
+) -> Option<StereoGadgets> {
+    let classes = molecule.chiral_classes()?;
+    let mut gadgets = StereoGadgets {
+        first_free_vertex,
+        colours: Vec::new(),
+        edges: Vec::new(),
+    };
+    for (centre, &class) in classes.iter().enumerate() {
+        if centre >= number_of_heavy_atoms {
+            continue;
+        }
+        match class {
+            ChiralClass::TH(stored) => {
+                let mut ligands = index_sorted_neighbors(molecule, centre);
+                if ligands.len() == 3 {
+                    ligands.push(LONE_PAIR);
+                }
+                let Ok(ligands) = <[usize; 4]>::try_from(ligands) else {
+                    continue;
+                };
+                let vertices = ligands.map(|ligand| {
+                    let isotope = if ligand == LONE_PAIR {
+                        0
+                    } else {
+                        molecule
+                            .isotopes()
+                            .and_then(|isotopes| isotopes.get(ligand).copied())
+                            .unwrap_or(0)
+                    };
+                    gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
+                });
+                gadgets.tetrahedron(centre, &ligands, &vertices, stored);
+            }
+            ChiralClass::AL(stored) => {
+                let Some(ligands) = index_sorted_allene_carriers(molecule, centre) else {
+                    continue;
+                };
+                let vertices = ligands.map(|ligand| {
+                    if ligand >= number_of_heavy_atoms {
+                        // A hydrogen on an end of the allene: its vertex hangs
+                        // off that end, not off the centre.
+                        let end = molecule.atom_bonds()[ligand][0].target();
+                        gadgets.ligand(
+                            ligand,
+                            end,
+                            number_of_heavy_atoms,
+                            molecule
+                                .isotopes()
+                                .and_then(|isotopes| isotopes.get(ligand).copied())
+                                .unwrap_or(0),
+                        )
+                    } else {
+                        ligand
+                    }
+                });
+                gadgets.tetrahedron(centre, &ligands, &vertices, stored);
+            }
+            ChiralClass::SP(config) | ChiralClass::TB(config) | ChiralClass::OH(config) => {
+                let ligands = index_sorted_neighbors(molecule, centre);
+                let (shape, positions): (Shape, &[u8]) = match class {
+                    ChiralClass::SP(_) if ligands.len() == 4 => (
+                        Shape::Square,
+                        SP_VERTEX_TABLE.get(config as usize - 1)?.as_slice(),
+                    ),
+                    ChiralClass::TB(_) if ligands.len() == 5 => (
+                        Shape::Bipyramid,
+                        TB_VERTEX_TABLE.get(config as usize - 1)?.as_slice(),
+                    ),
+                    ChiralClass::OH(_) if ligands.len() == 6 => (
+                        Shape::Octahedron,
+                        OH_VERTEX_TABLE.get(config as usize - 1)?.as_slice(),
+                    ),
+                    _ => continue,
+                };
+                let vertices: Vec<usize> = ligands
+                    .iter()
+                    .map(|&ligand| {
+                        let isotope = molecule
+                            .isotopes()
+                            .and_then(|isotopes| isotopes.get(ligand).copied())
+                            .unwrap_or(0);
+                        gadgets.ligand(ligand, centre, number_of_heavy_atoms, isotope)
+                    })
+                    .collect();
+                gadgets.polyhedron(centre, shape, positions, &vertices);
+            }
+            _ => {}
+        }
+    }
+    let (sides, bonds) = compute_cistrans_sides(molecule);
+    for (a, b) in bonds {
+        let heavy_sides = |end: usize| -> Vec<(usize, bool)> {
+            let mut list: Vec<(usize, bool)> = sides
+                .iter()
+                .filter(|&(&(atom, substituent), _)| {
+                    atom == end && substituent < number_of_heavy_atoms
+                })
+                .map(|(&(_, substituent), &side)| (substituent, side))
+                .collect();
+            list.sort_unstable();
+            list
+        };
+        let (on_a, on_b) = (heavy_sides(a), heavy_sides(b));
+        for &(x, side_x) in &on_a {
+            for &(y, side_y) in &on_b {
+                let kind = if side_x == side_y {
+                    GadgetKind::Cis
+                } else {
+                    GadgetKind::Trans
+                };
+                let v = gadgets.add(kind);
+                gadgets.edges.extend([(v, x), (v, y), (v, a), (v, b)]);
+            }
+        }
+    }
+    if gadgets.colours.is_empty() {
+        return None;
+    }
+    Some(gadgets)
+}
+
+#[cfg(test)]
+mod gadget_tests {
+    use super::*;
+
+    /// Applies a vertex permutation to oriented faces and normalizes each face
+    /// to start at its smallest vertex, keeping its orientation.
+    fn mapped(faces: &[[usize; 3]], permutation: &[u8]) -> Vec<[usize; 3]> {
+        let mut out: Vec<[usize; 3]> = faces
+            .iter()
+            .map(|f| {
+                let g = [
+                    permutation[f[0]] as usize,
+                    permutation[f[1]] as usize,
+                    permutation[f[2]] as usize,
+                ];
+                let start = (0..3).min_by_key(|&i| g[i]).unwrap();
+                [g[start], g[(start + 1) % 3], g[(start + 2) % 3]]
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn rotation_tables_preserve_the_oriented_faces_and_a_reflection_does_not() {
+        for (shape, rotations, reflection, count) in [
+            (
+                Shape::Octahedron,
+                OCT_ROTATIONS.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+                vec![5u8, 1, 2, 3, 4, 0],
+                8,
+            ),
+            (
+                Shape::Bipyramid,
+                TB_ROTATIONS.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+                vec![4u8, 1, 2, 3, 0],
+                6,
+            ),
+        ] {
+            let faces = oriented_faces(shape);
+            assert_eq!(faces.len(), count);
+            let identity = mapped(&faces, &(0..faces.len().max(6) as u8).collect::<Vec<_>>());
+            for rotation in rotations {
+                assert_eq!(
+                    mapped(&faces, &rotation),
+                    identity,
+                    "{shape:?} {rotation:?}"
+                );
+            }
+            assert_ne!(mapped(&faces, &reflection), identity, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn square_rotation_table_is_the_symmetry_group_of_the_cycle() {
+        let edges = |p: &[u8]| {
+            let mut e: Vec<(u8, u8)> = (0..4)
+                .map(|i| {
+                    let (a, b) = (p[i], p[(i + 1) % 4]);
+                    (a.min(b), a.max(b))
+                })
+                .collect();
+            e.sort_unstable();
+            e
+        };
+        let identity = edges(&[0, 1, 2, 3]);
+        for rotation in SP_ROTATIONS {
+            let image: Vec<u8> = (0..4).map(|i| rotation[i]).collect();
+            assert_eq!(edges(&image), identity);
+        }
     }
 }

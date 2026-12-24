@@ -181,7 +181,7 @@ Molecules can be rendered as SVG:
 ## Molecular representations
 
 oxidane has two molecule types. `MolecularGraph` holds connectivity only and
-is what SMILES parsing produces. `Molecule3D` adds atomic coordinates, as read
+is what SMILES parsing produces. `MolecularGeometry` adds atomic coordinates, as read
 from XYZ or 3D SDF files or produced by the embedder. Most functionality is
 defined on shared traits and behaves identically for both.
 
@@ -203,11 +203,11 @@ use oxidane::prelude::*;
 use oxidane::io::SdfParseOptions;
 
 // Hydrogens, stereochemistry and aromaticity are all perceived by default.
-let molecules = Molecule3D::from_sdf("tests/pentene.sdf").unwrap();
+let molecules = MolecularGeometry::from_sdf("tests/pentene.sdf").unwrap();
 assert_eq!(molecules.len(), 1);
 
 // Or ask for exactly the atoms the file listed, and nothing else.
-let literal = Molecule3D::from_sdf_with(
+let literal = MolecularGeometry::from_sdf_with(
     "tests/pentene.sdf",
     SdfParseOptions { hydrogens: false, stereochemistry: false, aromaticity: None },
 ).unwrap();

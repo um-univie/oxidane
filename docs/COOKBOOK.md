@@ -138,7 +138,7 @@ every query atom and bond maps onto a distinct molecule atom and bond, and the
 molecule may have more. `contains_smarts` parses and matches in one call. When
 one molecule meets many queries, parse the queries once and share a
 `MoleculeMatchContext`, which computes ring membership and aromaticity a single
-time. The same methods work on a `Molecule3D` through its stored topology.
+time. The same methods work on a `MolecularGeometry` through its stored topology.
 Convert it with `to_graph()` once before a loop of queries.
 
 ```rust

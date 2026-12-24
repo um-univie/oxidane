@@ -62,7 +62,7 @@ fn an_sdf_atom_with_more_bonds_than_it_holds_is_an_error() {
     let bonds: Vec<(usize, usize)> = (2..=BOND_CAPACITY + 2).map(|f| (1, f)).collect();
     let entries = parse_sdf_file(Cursor::new(molfile(&atoms, &bonds))).unwrap();
     assert!(matches!(
-        Molecule3D::from_sdf_entries(entries),
+        MolecularGeometry::from_sdf_entries(entries),
         Err(SDFParseError::MOLParseError(MOLParseError::TooManyBonds(0)))
     ));
 }
@@ -72,7 +72,9 @@ fn an_sdf_atom_with_more_bonds_than_it_holds_is_an_error() {
 #[test]
 fn a_stated_valence_past_what_an_atom_holds_fills_it_and_no_further() {
     let entries = parse_sdf_file(Cursor::new(molfile(&[("C", 14)], &[]))).unwrap();
-    let molecule = Molecule3D::from_sdf_entries(entries).unwrap().remove(0);
+    let molecule = MolecularGeometry::from_sdf_entries(entries)
+        .unwrap()
+        .remove(0);
     assert_eq!(molecule.atom_bonds()[0].len(), BOND_CAPACITY);
     assert_eq!(molecule.len(), 1 + BOND_CAPACITY);
 }
@@ -89,17 +91,17 @@ fn scatter(count: usize, side: f64, seed: u64) -> Vec<(f64, f64, f64)> {
     (0..count).map(|_| (next(), next(), next())).collect()
 }
 
-fn molecule_at(elements: &[u8], points: &[(f64, f64, f64)]) -> Molecule3D {
+fn molecule_at(elements: &[u8], points: &[(f64, f64, f64)]) -> MolecularGeometry {
     let atoms: Vec<Atom> = elements
         .iter()
         .cycle()
         .zip(points)
         .map(|(&element, &point)| Atom::new(element).with_position(point))
         .collect();
-    Molecule3D::from_atoms(&atoms)
+    MolecularGeometry::from_atoms(&atoms)
 }
 
-fn bonded(molecule: &Molecule3D, a: usize, b: usize) -> bool {
+fn bonded(molecule: &MolecularGeometry, a: usize, b: usize) -> bool {
     molecule.atom_bonds()[a]
         .iter()
         .any(|bond| bond.target() == b)

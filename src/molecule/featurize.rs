@@ -339,7 +339,7 @@ pub fn graph_features_heavy<M: MoleculeCore + ?Sized>(molecule: &M) -> GraphFeat
 ///
 /// `positions` is indexed exactly like `molecule`'s own atoms: what
 /// [`crate::molecule::embed::Embed3D::embed_3d`] gives back as the `positions`
-/// field of the [`crate::molecule::molecule3d::Molecule3D`] it returns. Its
+/// field of the [`crate::molecule::molecular_geometry::MolecularGeometry`] it returns. Its
 /// own `add_hydrogens()` call is a no-op on a molecule from this crate's own
 /// parsers, which already carry explicit hydrogens as real atoms, so the
 /// indices already line up with no remapping.

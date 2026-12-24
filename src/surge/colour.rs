@@ -14,6 +14,7 @@ use super::elements::{Element, Formula, MAX_FORMULA_TYPES};
 use super::output::{Edge, Isomer, SmilesItem, atom_token};
 use super::rings::{AromaticCycle, EdgeNumbers, aromatic_cycles, induced_cycles};
 use super::{IsomerError, IsomerStats, Settings};
+use crate::graph_algorithms::mol_canonization::mark_delocalized_resonance;
 use crate::io::{SMILESParser, SmilesParseOptions};
 use crate::molecule::aromaticity::default_aromaticity_model;
 use crate::molecule::base::MoleculeCore;
@@ -759,10 +760,13 @@ impl<'a> Phase<'a> {
     /// under this colouring.
     ///
     /// Two molecules of one colouring have the same canonical SMILES exactly
-    /// when an automorphism of the coloured graph maps one's perceived bonds
-    /// (aromatic, or single/double/triple) and hydrogen counts onto the
-    /// other's. So the key is that labelling, maximized over the
-    /// automorphisms, and no canonical form is needed. Most molecules are
+    /// when an automorphism of the coloured graph maps one's bonds (delocalized,
+    /// or single/double/triple) and hydrogen counts onto the other's. The
+    /// delocalized bonds are those the canonical labelling gives one colour
+    /// ([`mark_delocalized_resonance`]): the aromatic ones and the bonds outside
+    /// the aromatic rings that alternate with them, such as the shared bond of
+    /// two fused rings with an aromatic perimeter. So the key is that labelling,
+    /// maximized over the automorphisms, and no canonical form is needed. Most molecules are
     /// settled before perception, by [`Self::may_have_partner`].
     fn perceived_duplicate(&mut self) -> bool {
         if !self.may_have_partner() {
@@ -782,9 +786,10 @@ impl<'a> Phase<'a> {
             .and_then(|text| SMILESParser::parse_smiles_single_with(text, options).ok());
         self.smiles = smiles;
         // A molecule oxidane cannot read is kept rather than lost.
-        let Some(molecule) = molecule else {
+        let Some(mut molecule) = molecule else {
             return false;
         };
+        mark_delocalized_resonance(&mut molecule);
         let mut at = [0usize; 64];
         for (index, v) in (Isomer { phase: self }).smiles_atom_order().enumerate() {
             at[v] = index;

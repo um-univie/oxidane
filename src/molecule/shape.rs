@@ -30,7 +30,7 @@
 //! use oxidane::prelude::*;
 //! use oxidane::molecule::shape::{usr, usr_score};
 //!
-//! let molecule = Molecule3D::from_sdf("tests/pentene.sdf").unwrap().remove(0);
+//! let molecule = MolecularGeometry::from_sdf("tests/pentene.sdf").unwrap().remove(0);
 //! let descriptor = usr(&molecule.positions);
 //! assert_eq!(descriptor.len(), 12);
 //! // A molecule is the same shape as itself.

@@ -693,7 +693,7 @@ fn radical_code_from_electrons(electrons: u8) -> Option<u8> {
     }
 }
 
-impl crate::molecule::Molecule3D {
+impl crate::molecule::MolecularGeometry {
     /// The molecule as a V2000 MOL block, which is what an SDF entry holds.
     ///
     /// Aromatic bonds are written in Kekulé form, since that is what the

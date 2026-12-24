@@ -524,7 +524,7 @@ class PyMolecule:
         >>> ox.Molecule("Cc1ccccc1").scaffold_key() == ox.Molecule("c1ccccc1O").scaffold_key()
         True
         """
-    def embed(self, *, seed: Optional[int] = None, fast: bool = False) -> PyMolecule3D:
+    def embed(self, *, seed: Optional[int] = None, fast: bool = False) -> PyMolecularGeometry:
         r"""One conformer by distance-geometry embedding, minimized with MMFF94
         (UFF where MMFF94 cannot type an atom), with explicit hydrogens.
         ``seed`` fixes the random start; ``fast=True`` trades quality for speed.
@@ -534,7 +534,7 @@ class PyMolecule:
         >>> conformer.num_atoms(), len(conformer.coordinates())
         (9, 9)
         """
-    def conformers(self, n: int = 10, *, seed: Optional[int] = None, fast: bool = True) -> List[PyMolecule3D]:
+    def conformers(self, n: int = 10, *, seed: Optional[int] = None, fast: bool = True) -> List[PyMolecularGeometry]:
         r"""``n`` conformers, each an independent embedding with its own seed,
         derived from ``seed``; embedded in parallel outside the GIL and
         returned in a fixed order, so the same ``seed`` gives the same list.
@@ -853,16 +853,17 @@ class PyMolecule:
         """
     def _repr_svg_(self) -> str: ...
 
-class PyMolecule3D:
+class PyMolecularGeometry:
     r"""A molecule with 3D coordinates, as :meth:`MolParser.parse_file` returns
     them. Convert with :meth:`to_graph` to use the full :class:`Molecule` API.
-    ``PyMolecule3D`` is the same class under its original name.
+    ``PyMolecularGeometry`` is the same class. ``Molecule3D`` and
+    ``PyMolecule3D`` are its former names, kept as deprecated aliases.
 
     >>> import oxidane as ox, os, tempfile
     >>> path = os.path.join(tempfile.mkdtemp(), "water.xyz")
     >>> _ = open(path, "w").write("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
     >>> ox.MolParser().parse_file(path)[0]
-    Molecule3D("O")
+    MolecularGeometry("O")
     """
     def to_smiles(self) -> str:
         r"""SMILES of the stored topology in atom order, not canonical.
@@ -874,7 +875,7 @@ class PyMolecule3D:
         >>> water.to_smiles()
         'O'
         """
-    def canonize_mol(self) -> PyMolecule3D:
+    def canonize_mol(self) -> PyMolecularGeometry:
         r"""A copy with the atoms in canonical order; this molecule is unchanged.
 
         >>> import oxidane as ox, os, tempfile
@@ -959,16 +960,16 @@ class PyMolecule3D:
         >>> water.plot()  # doctest: +SKIP
         """
     @staticmethod
-    def read_xyz(path: str) -> List[tuple[str, PyMolecule3D]]:
+    def read_xyz(path: str) -> List[tuple[str, PyMolecularGeometry]]:
         r"""Read every frame of an XYZ file, bonds from the distances. Bond
         orders, charges and unpaired electrons are then assigned with
         :meth:`perceive_bond_orders`; ``charge`` is the total charge of each
-        frame. Returns a list of ``(comment, Molecule3D)``.
+        frame. Returns a list of ``(comment, MolecularGeometry)``.
 
         >>> import oxidane as ox, os, tempfile
         >>> path = os.path.join(tempfile.mkdtemp(), "co2.xyz")
         >>> _ = open(path, "w").write("3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n")
-        >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.Molecule3D.read_xyz(path)]
+        >>> [(comment, m.to_canonical_smiles()) for comment, m in ox.MolecularGeometry.read_xyz(path)]
         [('carbon dioxide', 'O=C=O')]
         """
     def perceive_bond_orders(self, charge: Optional[int] = None) -> None:
@@ -1220,8 +1221,8 @@ class Aimnet2:
         >>> round(sum(model.evaluate([6, 1, 1, 1], methyl, multiplicity=2)["spin_charges"]), 3)  # doctest: +SKIP
         1.0
         """
-    def evaluate_molecule(self, molecule: PyMolecule3D, charge: float = 0.0, multiplicity: float = 1.0) -> Aimnet2Result:
-        r""":meth:`evaluate` for the atoms and coordinates of a ``Molecule3D``.
+    def evaluate_molecule(self, molecule: PyMolecularGeometry, charge: float = 0.0, multiplicity: float = 1.0) -> Aimnet2Result:
+        r""":meth:`evaluate` for the atoms and coordinates of a ``MolecularGeometry``.
 
         >>> import oxidane as ox
         >>> conformer = ox.Molecule("CCO").embed(seed=1)
@@ -1490,9 +1491,9 @@ class MolParser:
         >>> [m.to_smiles() for m in ox.MolParser().parse_file(path)]
         ['O']
         """
-    def parse_file(self, file_path: Union[str, PathLike[str]]) -> List[PyMolecule3D]:
+    def parse_file(self, file_path: Union[str, PathLike[str]]) -> List[PyMolecularGeometry]:
         r"""Read every structure of an SDF or XYZ file as a list of
-        :class:`Molecule3D`.
+        :class:`MolecularGeometry`.
 
         XYZ files may hold several counted frames; bonds are inferred from the
         coordinates. I/O errors raise ``OSError`` and malformed input

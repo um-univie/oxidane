@@ -573,8 +573,10 @@ fn perceived_dedup_keeps_one_per_canonical_smiles() {
         assert_eq!(carbon_kept, all, "{formula}");
         assert!(count <= carbon_count, "{formula}");
     }
-    // Pyridazine's two Kekule structures are one molecule.
+    // Pyridazine's two Kekule structures are one molecule, and so are those of
+    // five fused bicycles with an aromatic perimeter, whose shared bond
+    // alternates with the ring (CN1C2=CN=C12 and CN1C=2C=NC12).
     let (count, _) = canonical_set("C4H4N2", &perceived);
-    assert_eq!(count, 1004);
+    assert_eq!(count, 999);
     assert_eq!(canonical_set("C4H4N2", &carbon).0, 1005);
 }

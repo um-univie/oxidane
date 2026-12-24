@@ -60,7 +60,7 @@ use crate::molecule::base::MoleculeCore;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::forcefield::Field;
 use crate::molecule::minimize::{Energy, minimize};
-use crate::molecule::molecule3d::Molecule3D;
+use crate::molecule::molecular_geometry::MolecularGeometry;
 use crate::portable_math::PortableMath;
 use crate::vector::Vector3D;
 
@@ -203,7 +203,7 @@ const RIGID_ALLOWANCE: f64 = 25.0;
 /// subtree about a bond axis cannot change a centre, but the relaxation after
 /// it can, and a turn that costs a centre is rejected like any other.
 pub(super) fn refine_torsions(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     positions: &mut Vec<Vector3D>,
     field: &Field,
     stereo: &StereoConstraints,
@@ -714,7 +714,7 @@ struct Move {
 impl Move {
     /// Whether this move swings nothing but hydrogens, which decides where
     /// it sits in the order the search tries them.
-    fn turns_hydrogens_only(&self, molecule: &Molecule3D) -> bool {
+    fn turns_hydrogens_only(&self, molecule: &MolecularGeometry) -> bool {
         self.side
             .iter()
             .all(|&atom| molecule.get_atomic_number(atom) == 1)
@@ -878,7 +878,7 @@ fn rotate(positions: &mut [Vector3D], first: usize, second: usize, side: &[usize
 /// was a missing move rather than a sampling property. It gets the full
 /// [`TURNS`], since an acid's syn and anti O-H are a half turn apart and
 /// the two gauche positions a third.
-fn hydrogen_rotor(molecule: &Molecule3D, first: usize, second: usize) -> Option<Move> {
+fn hydrogen_rotor(molecule: &MolecularGeometry, first: usize, second: usize) -> Option<Move> {
     const SIXTH_TURN: &[f64] = &[60.0];
     let hydrogens_of = |atom: usize| -> Vec<usize> {
         molecule
@@ -934,7 +934,7 @@ fn hydrogen_rotor(molecule: &Molecule3D, first: usize, second: usize) -> Option<
 /// and *trans* are different conformers, and the force field is what decides
 /// between them -- while a terminal or one-heavy-neighbour end drops out,
 /// since what it would swing is hydrogens.
-fn torsion_moves(molecule: &Molecule3D) -> Vec<Move> {
+fn torsion_moves(molecule: &MolecularGeometry) -> Vec<Move> {
     let (_, cyclic) = molecule.find_cyclic_bonds_and_atoms();
     let mut bonds: Vec<Move> = Vec::new();
     for first in 0..molecule.len() {
@@ -1007,7 +1007,7 @@ fn torsion_moves(molecule: &Molecule3D) -> Vec<Move> {
 /// it does not need to be: [`refine_torsions`] rejects any move that leaves
 /// more stereo mismatches than it found, so a centre that cannot invert in
 /// reality has its inversion thrown out on the same test as everything else.
-fn inversion_moves(molecule: &Molecule3D) -> Vec<Move> {
+fn inversion_moves(molecule: &MolecularGeometry) -> Vec<Move> {
     const ONCE: &[f64] = &[0.0];
     let mut moves = Vec::new();
     for centre in 0..molecule.len() {
@@ -1093,7 +1093,7 @@ fn inversion_moves(molecule: &Molecule3D) -> Vec<Move> {
 /// this is for: measured against a 200-conformer MMFF reference, galactose
 /// was 1.76 kcal/mol short, glucose 1.25 and a nucleotide's ribose 1.17,
 /// every one of them on which chair or pucker the ring took.
-fn ring_inversion_moves(molecule: &Molecule3D) -> Vec<Move> {
+fn ring_inversion_moves(molecule: &MolecularGeometry) -> Vec<Move> {
     const ONCE: &[f64] = &[0.0];
     /// A puckered ring needs as long to settle as a flipped macrocycle: the
     /// move distorts every angle at the ring and the substituents have to
@@ -1172,7 +1172,7 @@ fn ring_inversion_moves(molecule: &Molecule3D) -> Vec<Move> {
 }
 
 /// Whether every bond of `ring` is a single bond between its own atoms.
-fn saturated(molecule: &Molecule3D, ring: &[usize]) -> bool {
+fn saturated(molecule: &MolecularGeometry, ring: &[usize]) -> bool {
     ring.iter().all(|&atom| {
         molecule
             .get_atom_bonds(atom)
@@ -1182,7 +1182,7 @@ fn saturated(molecule: &Molecule3D, ring: &[usize]) -> bool {
     })
 }
 
-fn heavy_degree(molecule: &Molecule3D, atom: usize) -> usize {
+fn heavy_degree(molecule: &MolecularGeometry, atom: usize) -> usize {
     molecule
         .get_atom_bonds(atom)
         .unwrap_or_default()
@@ -1193,7 +1193,7 @@ fn heavy_degree(molecule: &Molecule3D, atom: usize) -> usize {
 
 /// Every atom reachable from `second` without crossing the `first-second`
 /// bond -- the half of the molecule that turning that bond moves.
-fn far_side(molecule: &Molecule3D, first: usize, second: usize) -> Vec<usize> {
+fn far_side(molecule: &MolecularGeometry, first: usize, second: usize) -> Vec<usize> {
     let mut seen = vec![false; molecule.len()];
     seen[first] = true;
     seen[second] = true;
@@ -1230,7 +1230,7 @@ fn far_side(molecule: &Molecule3D, first: usize, second: usize) -> Vec<usize> {
 /// out 3.3 kcal/mol above RDKit's with the whole difference in the MMFF
 /// torsion term -- eight of its thirteen ring torsions in different
 /// positions, not a clash.
-fn corner_flip_moves(molecule: &Molecule3D) -> Vec<Move> {
+fn corner_flip_moves(molecule: &MolecularGeometry) -> Vec<Move> {
     /// Rings smaller than this have essentially one or two conformations
     /// that the touch-up's planarity and angle terms already find, and
     /// flipping a corner of one only ever makes a worse structure that costs
@@ -1284,7 +1284,7 @@ fn corner_flip_moves(molecule: &Molecule3D) -> Vec<Move> {
 /// a corner would then take most of the molecule with it. Half the atoms is
 /// the cutoff, which no genuine substituent on a ring atom reaches.
 fn branch_between(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     corner: usize,
     before: usize,
     after: usize,
@@ -1314,10 +1314,10 @@ mod tests {
     use crate::molecule::embed::Embed3D;
     use crate::molecule::molecular_graph::MolecularGraph;
 
-    fn molecule(smiles: &str) -> Molecule3D {
+    fn molecule(smiles: &str) -> MolecularGeometry {
         let mut graph = MolecularGraph::from_smiles_single(smiles).expect("should parse");
         graph.add_hydrogens();
-        super::super::to_molecule3d_topology(&graph)
+        super::super::to_geometry_topology(&graph)
     }
 
     /// A hydroxyl's hydrogen is a conformational degree of freedom, not a
@@ -1500,7 +1500,7 @@ mod tests {
         assert!(moved > 0.2, "no ring atom moved more than {moved:.2} A");
     }
 
-    fn chair_or_envelope(topology: &Molecule3D) -> Option<Move> {
+    fn chair_or_envelope(topology: &MolecularGeometry) -> Option<Move> {
         ring_inversion_moves(topology).into_iter().next()
     }
 

@@ -130,9 +130,9 @@ fn xyz_text_reads_as_the_same_file_reads() {
     let text = "3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
     let path = std::env::temp_dir().join(format!("xyz_text_{}.xyz", std::process::id()));
     std::fs::write(&path, text).unwrap();
-    let from_file = Molecule3D::from_xyz_frames(&path).unwrap();
+    let from_file = MolecularGeometry::from_xyz_frames(&path).unwrap();
     std::fs::remove_file(&path).ok();
-    let from_text = Molecule3D::from_xyz_frames_str(text).unwrap();
+    let from_text = MolecularGeometry::from_xyz_frames_str(text).unwrap();
     assert_eq!(from_text.len(), 2);
     for ((comment_a, a), (comment_b, b)) in from_file.iter().zip(&from_text) {
         assert_eq!(comment_a, comment_b);

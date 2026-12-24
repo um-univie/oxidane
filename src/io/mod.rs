@@ -9,6 +9,7 @@ mod sdf;
 pub(crate) mod smarts_stereo;
 mod smarts_write;
 mod smiles;
+pub(crate) use smiles::has_aromatic_symbol;
 pub(crate) mod subgraph_matching;
 
 pub use cxsmarts::*;

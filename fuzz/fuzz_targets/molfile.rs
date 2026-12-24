@@ -9,7 +9,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let Ok(entries) = parse_sdf_file(std::io::Cursor::new(data)) else { return };
-    if let Ok(molecules) = Molecule3D::from_sdf_entries(entries) {
+    if let Ok(molecules) = MolecularGeometry::from_sdf_entries(entries) {
         for molecule in molecules {
             let _ = molecule.to_smiles();
         }

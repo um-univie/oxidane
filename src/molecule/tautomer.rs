@@ -308,7 +308,7 @@ impl TautomerRules {
     fn is_endpoint_element(&self, atomic_number: u8) -> bool {
         matches!(atomic_number, 7 | 8 | 16 | 34 | 52)
             || (self.carbon_endpoints && atomic_number == 6)
-            || (self.bare_ions() && is_halogen(atomic_number))
+            || (self.bare_ions() && crate::molecule::utils::is_halogen(atomic_number))
     }
 
     /// Whether `atom` can carry a mobile hydrogen. A sulfonyl or sulfinyl
@@ -341,10 +341,6 @@ fn sigma_components<M: Molecule + ?Sized>(molecule: &M) -> Vec<usize> {
         }
     }
     component
-}
-
-fn is_halogen(atomic_number: u8) -> bool {
-    matches!(atomic_number, 9 | 17 | 35 | 53)
 }
 
 /// One set of atoms across which hydrogens and negative charges move.
@@ -1130,7 +1126,7 @@ fn perceive_for<M: Molecule + ?Sized>(
         .map(|atom| {
             is_conjugatable_under(molecule, atom, rules.carbon_endpoints)
                 || (rules.bare_ions()
-                    && is_halogen(molecule.atomic_numbers()[atom])
+                    && crate::molecule::utils::is_halogen(molecule.atomic_numbers()[atom])
                     && heavy_degree(molecule, atom) == 0)
         })
         .collect();
@@ -1610,6 +1606,10 @@ fn erase<M: Molecule + Clone + ToSMILES>(
     rules: &TautomerRules,
     for_a_structure: bool,
 ) -> (M, TautomericGroups) {
+    // The key and the normalized tautomer merge the spellings of a semipolar
+    // bond, which canonical SMILES keep apart.
+    let normal = semipolar_normal_form(molecule);
+    let molecule = &normal;
     // Each atom's valence as the input actually uses it, measured before
     // anything is erased. For an atom that is not an endpoint this is fixed by
     // its element and charge -- a neutral carbon spends four however its π bond
@@ -2025,8 +2025,10 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
             .iter()
             .any(|group| group.endpoints.contains(&atom))
     };
-    // A cumulene centre ends two double bonds and carries one class, and which
-    // of them it is about is not a question this needs to answer.
+    // An atom carries one class, so it can state the geometry of one double
+    // bond: the one whose other end carries a class too. A phosphorus with
+    // `P=S` beside a marked `P=C` qualifies; a cumulene centre whose two
+    // double bonds both lead to classed atoms does not.
     let cumulene_free = |molecule: &M, fixed: &BondSet, atom: usize| {
         molecule
             .get_atom_bonds(atom)
@@ -2034,7 +2036,11 @@ fn settle_geometries<M: Molecule + Clone + ToSMILES>(
             .iter()
             .filter(|bond| {
                 let edge = (atom.min(bond.target()), atom.max(bond.target()));
-                fixed.contains(&edge) || bond.bond_order() == BondOrder::Double
+                (fixed.contains(&edge) || bond.bond_order() == BondOrder::Double)
+                    && matches!(
+                        molecule.get_chiral_class(bond.target()),
+                        ChiralClass::CisTransClockwise | ChiralClass::CisTransCounterclockwise
+                    )
             })
             .count()
             == 1
@@ -2212,6 +2218,32 @@ fn remap(mut groups: TautomericGroups, removed: &[usize]) -> TautomericGroups {
 /// ```
 pub fn tautomer_key<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &TautomerRules) -> String {
     with_canonizer(|canonizer| tautomer_key_with(canonizer, molecule, rules))
+}
+
+/// `molecule` with every semipolar bond written one way
+/// ([`crate::molecule::base::CoreInternals::normalize_semipolar_bonds`]):
+/// `CS(C)=O` and `C[S+](C)[O-]` give one structure. The bonds of aromatic rings
+/// are localized for the rule and perceived again afterwards, because a
+/// centre in a ring, as in `[O-][s+]1cccc1`, has whole bonds only in a Kekulé
+/// structure. A molecule whose aromatic bonds have no Kekulé structure is
+/// returned as it is.
+pub(crate) fn semipolar_normal_form<M: Molecule + Clone>(molecule: &M) -> M {
+    use crate::molecule::aromaticity::default_aromaticity_model;
+    use crate::molecule::base::CoreInternals;
+    let mut normal = molecule.clone();
+    let aromatic = normal
+        .atom_bonds()
+        .iter()
+        .flatten()
+        .any(|bond| bond.bond_order() == BondOrder::Aromatic);
+    if aromatic && normal.localize_aromatic_bonds().is_err() {
+        return molecule.clone();
+    }
+    normal.normalize_semipolar_bonds();
+    if aromatic {
+        let _ = normal.aromatize(default_aromaticity_model(), None, false);
+    }
+    normal
 }
 
 /// Puts back the order of every bond whose geometry survived erasure.
@@ -2607,7 +2639,6 @@ pub fn normalize<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &TautomerR
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormalizationError {
     NoAssignment,
-    DidNotConverge,
     /// The named atom's bonds exceed every valence its element and charge have,
     /// so the structure is not one this can be asked about. See
     /// [`impossible_valence`].
@@ -2618,7 +2649,6 @@ impl std::fmt::Display for NormalizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoAssignment => f.write_str("no feasible tautomer assignment"),
-            Self::DidNotConverge => f.write_str("normalization did not reach a repeated state"),
             Self::ImpossibleValence(atom) => write!(
                 f,
                 "atom {atom} spends more valence than its element and charge allow"
@@ -2735,6 +2765,65 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
     molecule: &M,
     rules: &TautomerRules,
 ) -> Result<M, NormalizationError> {
+    // One pass need not be a fixed point: a pass that falls back to its input
+    // in semipolar normal form can hand the next pass a spelling from which
+    // the solver's answer passes the checks (`C1=CN=P(=O)N=C1` came back as
+    // `[O-][p+]1ncccn1`, and that as `O=[p+]1nccc[n-]1`). Passes are repeated
+    // until one changes nothing, or around a cycle, whose smallest member every
+    // member leads to, so the answer is its own normalized tautomer.
+    // Every pass keeps the key of its input, so the key asked of each answer
+    // is the key of the molecule given.
+    let key = tautomer_key_with(canonizer, molecule, rules);
+    let (first, mut answered) = normalize_once(canonizer, molecule, rules, &key, None)?;
+    smallest_on_the_cycle(first, |smiles, previous| {
+        let checked = answered.then_some(smiles);
+        let (next, next_answered) = normalize_once(canonizer, previous, rules, &key, checked)?;
+        answered = next_answered;
+        Ok(next)
+    })
+}
+
+/// Applies `step` from `first` until a structure comes up a second time, and
+/// returns the member of the cycle so reached whose SMILES is smallest. Every
+/// member of the cycle leads to the same answer.
+///
+/// `step` keeps the atoms of the molecule, over which there are finitely many
+/// structures, and every round but the last finds one not seen before, so the
+/// walk ends.
+fn smallest_on_the_cycle<M: Clone + ToSMILES>(
+    first: M,
+    mut step: impl FnMut(&str, &M) -> Result<M, NormalizationError>,
+) -> Result<M, NormalizationError> {
+    let mut walked: Vec<(String, M)> = Vec::new();
+    let mut smiles = first.to_smiles();
+    let mut current = first;
+    loop {
+        if let Some(start) = walked.iter().position(|(seen, _)| *seen == smiles) {
+            let (_, smallest) = walked
+                .drain(start..)
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .unwrap_or((smiles, current));
+            return Ok(smallest);
+        }
+        let next = step(&smiles, &current)?;
+        walked.push((smiles, current));
+        smiles = next.to_smiles();
+        current = next;
+    }
+}
+
+/// One normalization pass: the solver's answer when it reads back as itself,
+/// in semipolar normal form and with the key `key` of its input, and the input
+/// in semipolar normal form otherwise, with whether the solver's answer was
+/// kept. `checked` names an answer of an earlier pass that was kept; an
+/// identical answer is not read back again.
+fn normalize_once<M: Molecule + Clone + ToSMILES>(
+    canonizer: &mut Canonizer,
+    molecule: &M,
+    rules: &TautomerRules,
+    key: &str,
+    checked: Option<&str>,
+) -> Result<(M, bool), NormalizationError> {
     // The model has no rules for dative bonds: a molecule with one is left
     // as it was given.
     let dative = (0..molecule.atomic_numbers().len()).any(|atom| {
@@ -2743,22 +2832,33 @@ pub fn try_normalize_with<M: Molecule + Clone + ToSMILES>(
             .is_some_and(|bonds| bonds.iter().any(|bond| bond.bond_order().is_dative()))
     });
     if dative {
-        return Ok(canonizer.canonize(molecule));
+        return Ok((canonizer.canonize(&semipolar_normal_form(molecule)), false));
     }
     let normalized = place_and_settle(canonizer, molecule, rules)?;
-    // The answer must be a structure the SMILES reader keeps as it is. The
-    // reader folds charge-separated bonds at hypervalent centres (`P=[NH+]C`
-    // is read as `[P+]NC`, an aromatic `[s+]` beside a `[c-]` as `S=C` once
-    // the ring is localized), and where the solver chose such a form the
-    // string it wrote read back as another tautomer, with another key. Such a
-    // molecule is left as it was given, which every writing of it reads to.
+    // The answer must be a structure that reads back, in semipolar normal
+    // form, as itself. The solver can leave a charge-separated bond at a
+    // hypervalent centre (`P=[NH+]C`, an aromatic `[s+]` beside a `[c-]`)
+    // that the semipolar rule folds (`[P+]NC`, `S=C` once the ring is
+    // localized), and normalizing that string again gave another tautomer
+    // with another key. Such a molecule is left as it was given, in semipolar
+    // normal form, which every writing of it reaches.
+    // It must also have the key of its input. The key keeps some spellings
+    // of a charge apart that the solver moves between (`P=[N+]=P` and
+    // `[P+]-N=P`), and an answer in the other spelling had another key.
     let written = normalized.to_smiles();
-    let stable = MolecularGraph::from_smiles(&written)
-        .is_ok_and(|read| read.len() == 1 && canonizer.canonize(&read[0]).to_smiles() == written);
+    let stable = checked == Some(written.as_str())
+        || MolecularGraph::from_smiles(&written).is_ok_and(|read| {
+            read.len() == 1
+                && canonizer
+                    .canonize(&semipolar_normal_form(&read[0]))
+                    .to_smiles()
+                    == written
+                && tautomer_key_with(canonizer, &read[0], rules) == key
+        });
     if !stable {
-        return Ok(canonizer.canonize(molecule));
+        return Ok((canonizer.canonize(&semipolar_normal_form(molecule)), false));
     }
-    Ok(normalized)
+    Ok((normalized, true))
 }
 
 fn place_and_settle<M: Molecule + Clone + ToSMILES>(
@@ -2791,25 +2891,12 @@ fn place_and_settle<M: Molecule + Clone + ToSMILES>(
     // through the mirror images of one answer. Following it to the cycle and
     // taking the smallest member is a choice every member of the cycle makes
     // the same way, which is what makes the answer a fixed point.
-    const MOST_PASSES: usize = 4;
-    let mut walked: Vec<(String, M)> = vec![(settled.to_smiles(), settled)];
-    for _ in 0..MOST_PASSES {
-        let Some((next, _)) = place_the_totals(canonizer, &walked[walked.len() - 1].1, rules)
-        else {
-            return Err(NormalizationError::NoAssignment);
-        };
-        let smiles = next.to_smiles();
-        if let Some(first) = walked.iter().position(|(seen, _)| *seen == smiles) {
-            let smallest = walked[first..]
-                .iter()
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .unwrap();
-            return Ok(with_hub_charges_written_back(canonizer, smallest.1.clone()));
-        }
-        walked.push((smiles, next));
-    }
-    // An unfinished walk is not a canonical answer.
-    Err(NormalizationError::DidNotConverge)
+    let smallest = smallest_on_the_cycle(settled, |_, previous| {
+        place_the_totals(canonizer, previous, rules)
+            .map(|(next, _)| next)
+            .ok_or(NormalizationError::NoAssignment)
+    })?;
+    Ok(with_hub_charges_written_back(canonizer, smallest))
 }
 
 /// The half of [`normalize_with`] that puts the erased hydrogens, charges and
@@ -3505,7 +3592,7 @@ fn takes_negative_charge(atomic_number: u8) -> bool {
 fn holds_negative_charge<M: Molecule + ?Sized>(molecule: &M, atom: usize) -> bool {
     let atomic_number = molecule.atomic_numbers()[atom];
     takes_negative_charge(atomic_number)
-        || (is_halogen(atomic_number) && heavy_degree(molecule, atom) == 0)
+        || (crate::molecule::utils::is_halogen(atomic_number) && heavy_degree(molecule, atom) == 0)
 }
 
 /// Selenium and tellurium belong here for the same reason sulfur does, and
@@ -5164,7 +5251,7 @@ fn pair_off_salt_protons(components: &mut [MolecularGraph]) {
             {
                 cations.push((index, atom));
             } else if charge == -1
-                && (endpoint || is_halogen(element))
+                && (endpoint || crate::molecule::utils::is_halogen(element))
                 && !beside_charge(molecule, atom, 1)
             {
                 anions.push((index, atom));

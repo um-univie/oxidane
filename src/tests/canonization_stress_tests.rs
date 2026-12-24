@@ -756,17 +756,13 @@ mod canonization_stress_tests {
 #[test]
 fn semipolar_bonds_canonize_one_way() {
     use crate::graph_algorithms::mol_canonization::canonicalize_and_sort_smiles;
+    use crate::molecule::tautomer::{TautomerRules, normalized_smiles};
+    // A pentavalent nitrogen has one reading, and the reader gives it; a ring
+    // the centre is conjugated through can be written aromatic or Kekulé.
+    // Canonical SMILES merge these.
     for writings in [
-        &["[O-]Cl(=O)(=O)=O", "[O-][Cl+3]([O-])([O-])[O-]"][..],
-        &["OCl(=O)=O", "O[Cl+2]([O-])[O-]"][..],
-        &["CS(C)=O", "C[S+](C)[O-]"][..],
-        &["CS(=O)(=O)C", "C[S+2]([O-])([O-])C"][..],
-        &["CP(C)(C)=O", "C[P+](C)(C)[O-]"][..],
-        &["C[Se](C)=O", "C[Se+](C)[O-]"][..],
         &["CN(=O)=O", "C[N+](=O)[O-]"][..],
         &["CN=N#N", "CN=[N+]=[N-]"][..],
-        // A ring the centre is conjugated through is left to the ring, written
-        // aromatic or Kekule.
         &["[O-][S+]1C=CC=C1", "[s+]1([O-])cccc1"][..],
     ] {
         let first = canonicalize_and_sort_smiles(writings[0], true).expect("reads");
@@ -777,6 +773,29 @@ fn semipolar_bonds_canonize_one_way() {
                 "{smiles}"
             );
         }
+    }
+    // The valid spellings of a semipolar bond at a hypervalent centre are
+    // different graphs: canonical SMILES keep them apart, and the normalized
+    // tautomer merges them.
+    let rules = TautomerRules::new();
+    for [folded, separated] in [
+        ["[O-]Cl(=O)(=O)=O", "[O-][Cl+3]([O-])([O-])[O-]"],
+        ["OCl(=O)=O", "O[Cl+2]([O-])[O-]"],
+        ["CS(C)=O", "C[S+](C)[O-]"],
+        ["CS(=O)(=O)C", "C[S+2]([O-])([O-])C"],
+        ["CP(C)(C)=O", "C[P+](C)(C)[O-]"],
+        ["C[Se](C)=O", "C[Se+](C)[O-]"],
+    ] {
+        assert_ne!(
+            canonicalize_and_sort_smiles(folded, true).unwrap(),
+            canonicalize_and_sort_smiles(separated, true).unwrap(),
+            "{folded}"
+        );
+        assert_eq!(
+            normalized_smiles(folded, &rules).unwrap(),
+            normalized_smiles(separated, &rules).unwrap(),
+            "{folded}"
+        );
     }
 }
 

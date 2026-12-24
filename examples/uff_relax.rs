@@ -39,7 +39,7 @@ fn main() {
     print(&molecule);
 }
 
-fn print(molecule: &oxidane::molecule::molecule3d::Molecule3D) {
+fn print(molecule: &oxidane::molecule::molecular_geometry::MolecularGeometry) {
     for atom in 0..molecule.len() {
         let position = molecule.get_atom_position(atom).unwrap();
         let symbol = molecule.atomic_numbers()[atom]

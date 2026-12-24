@@ -266,10 +266,11 @@ pub(super) fn bonds_match(
         let valid = [false, true].into_iter().any(|flip| {
             [a, b].into_iter().enumerate().all(|(side, center)| {
                 let target = assignment[center];
-                let first = molecule.atom_bonds()[target]
-                    .iter()
-                    .find(|bond| bond.bond_order() != BondOrder::Double)
-                    .map(|bond| bond.target());
+                let partner = assignment[if side == 0 { b } else { a }];
+                let first = crate::molecule::chirality::cis_trans_reference(
+                    &molecule.atom_bonds()[target],
+                    partner,
+                );
                 sides[side].iter().all(|&&(x, y, ref expr)| {
                     let other = if x == center { y } else { x };
                     let direction = if specified {

@@ -1,5 +1,5 @@
 from typing import Literal, Optional, Sequence, Union
-from ._oxidane import PyMolecule, PyMolecule3D
+from ._oxidane import PyMolecule, PyMolecularGeometry
 
 class Reaction:
     r"""A reaction scheme for drawing: sequences of reactants and products, and a
@@ -16,8 +16,8 @@ class Reaction:
     reactants: tuple[PyMolecule, ...]
     products: tuple[PyMolecule, ...]
     name: str
-    def __init__(self, reactants: Sequence[Union[str, PyMolecule, PyMolecule3D]],
-                 products: Sequence[Union[str, PyMolecule, PyMolecule3D]], *, name: str = "Reaction") -> None:
+    def __init__(self, reactants: Sequence[Union[str, PyMolecule, PyMolecularGeometry]],
+                 products: Sequence[Union[str, PyMolecule, PyMolecularGeometry]], *, name: str = "Reaction") -> None:
         r"""A reaction scheme for drawing: sequences of reactants and products, and a
         ``name`` for the SVG title.
 

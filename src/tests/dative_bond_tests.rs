@@ -118,7 +118,7 @@ fn malformed_arrows_are_refused() {
 fn a_molfile_dative_bond_points_from_the_first_atom() {
     let block = "\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 N   0  0  0  0  0  0  0  0  0  0  0  0\n    1.0000    0.0000    0.0000 B   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  9  0  0  0  0\nM  END\n";
     let entries = crate::io::parse_sdf_file(std::io::Cursor::new(block.as_bytes())).unwrap();
-    let mol = crate::molecule::Molecule3D::from_sdf_entries(entries).unwrap()[0].to_graph();
+    let mol = crate::molecule::MolecularGeometry::from_sdf_entries(entries).unwrap()[0].to_graph();
     assert_eq!(order(&mol, 0, 1), BondOrder::Coordinate);
     assert_eq!(order(&mol, 1, 0), BondOrder::CoordinateIn);
 }

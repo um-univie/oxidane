@@ -18,7 +18,7 @@ def test_embed_minimize_and_write():
     path = os.path.join(tempfile.mkdtemp(), "acid.xyz")
     with open(path, "w") as handle:
         handle.write(conformer.to_xyz("acetic acid"))
-    [(comment, read)] = ox.Molecule3D.read_xyz(path)
+    [(comment, read)] = ox.MolecularGeometry.read_xyz(path)
     assert comment == "acetic acid"
     assert read.to_canonical_smiles() == conformer.to_canonical_smiles()
     assert len(conformer.usr()) == 12 and len(conformer.usrcat()) == 60
@@ -39,3 +39,16 @@ def test_scaffolds_and_fingerprints():
     assert len(mol.topological_torsion_fingerprint(n_bits=256)) == 32
     assert mol.mhfp_fingerprint(permutations=64) == ox.Molecule("Oc1ccc(NC(C)=O)cc1").mhfp_fingerprint(permutations=64)
     assert len(mol.map4_fingerprint(permutations=32)) == 32
+
+
+def test_former_names_of_molecular_geometry_warn_and_resolve():
+    import pytest
+
+    for name in ("Molecule3D", "PyMolecule3D"):
+        with pytest.warns(DeprecationWarning, match="MolecularGeometry"):
+            assert getattr(ox, name) is ox.MolecularGeometry
+    with pytest.raises(AttributeError):
+        ox.NoSuchClass
+    geometry = ox.Molecule("CCO").embed(seed=1)
+    assert isinstance(geometry, ox.MolecularGeometry)
+    assert repr(geometry).startswith("MolecularGeometry(")

@@ -337,7 +337,7 @@ fn the_strongest_acid_balances_the_cation() {
 #[test]
 fn review_regressions_read_back_and_stay_put() {
     for smiles in [
-        // A phosphorus ylide keeps its oxide separated and its E/Z.
+        // A phosphaalkene oxide keeps its E/Z in either spelling of the oxide.
         "C/C=[P+](/C)[O-]",
         // A phosphinine oxide stays readable.
         "C1=CC=CC=[P+]1[O-]",
@@ -359,8 +359,9 @@ fn review_regressions_read_back_and_stay_put() {
         assert_eq!(parent(&once), once, "{smiles}");
         assert_eq!(canonical(&once), once, "{smiles} -> {once}");
     }
-    let ylide = parent("C/C=[P+](/C)[O-]");
-    assert!(ylide.contains('/') && ylide.contains("[O-]"), "{ylide}");
+    let oxide = parent("C/C=[P+](/C)[O-]");
+    assert!(oxide.contains('/'), "{oxide}");
+    assert_eq!(oxide, parent("C/C=P(/C)=O"));
 }
 
 /// What decides is the molecule, not how it was written down: every record

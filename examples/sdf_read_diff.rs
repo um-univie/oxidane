@@ -13,7 +13,7 @@
 //! ```
 
 use oxidane::io::{SdfParseOptions, ToSMILES};
-use oxidane::prelude::Molecule3D;
+use oxidane::prelude::MolecularGeometry;
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
@@ -32,7 +32,7 @@ fn main() {
         },
     };
 
-    match Molecule3D::from_sdf_with(&path, options) {
+    match MolecularGeometry::from_sdf_with(&path, options) {
         Ok(molecules) => {
             for molecule in &molecules {
                 println!("{}", molecule.to_smiles());

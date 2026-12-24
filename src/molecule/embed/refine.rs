@@ -7,7 +7,7 @@
 //! chirality-consistency term exists to escape into it (the ETKDG "4D
 //! flatten" trick, Stage 2) - without that term the 4th coordinate has
 //! nothing driving it to zero, so keeping it around and then silently
-//! dropping it before returning `Molecule3D` would leave the 3D projection
+//! dropping it before returning `MolecularGeometry` would leave the 3D projection
 //! satisfying bounds only in 4D, not in 3D. The `w` component from MDS is
 //! discarded by the caller before refinement starts.
 //!

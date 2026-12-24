@@ -1,5 +1,5 @@
 use oxidane::io::{matches_cxsmarts, parse_cxsmarts};
-use oxidane::molecule::{MolecularGraph, Molecule3D};
+use oxidane::molecule::{MolecularGeometry, MolecularGraph};
 
 #[test]
 fn inline_and_reusable_queries_are_inherent_methods() {
@@ -51,7 +51,7 @@ fn disconnected_queries_match_a_combined_graph() {
 #[test]
 fn invalid_queries_are_errors_not_absent_patterns() {
     let graph = MolecularGraph::from_smiles_single("CCO").unwrap();
-    let spatial = Molecule3D::default();
+    let spatial = MolecularGeometry::default();
     for query in ["", " ", "[", "C1CC", "C(C", "C=", "[C@TB21]"] {
         let expected = parse_cxsmarts(query).unwrap_err().to_string();
         assert_eq!(
@@ -74,7 +74,7 @@ fn spatial_queries_preserve_metadata_and_ignore_coordinates() {
     use oxidane::vector::Vector3D;
 
     let graph = MolecularGraph::from_smiles_single("[13CH3:7][C@H](F)[NH3+]").unwrap();
-    let mut spatial = Molecule3D {
+    let mut spatial = MolecularGeometry {
         atomic_numbers: graph.atomic_numbers.clone(),
         atom_classes: graph.atom_classes.clone(),
         charges: graph.charges.clone(),

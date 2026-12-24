@@ -3,7 +3,7 @@ import operator
 import textwrap
 import xml.etree.ElementTree as ET
 
-from ._oxidane import PyMolecule, PyMolecule3D, _reaction_to_svg
+from ._oxidane import PyMolecule, PyMolecularGeometry, _reaction_to_svg
 
 _NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", _NS)
@@ -67,7 +67,7 @@ def plot_svg(svg):
 def _molecule(value):
     if isinstance(value, PyMolecule):
         return value
-    if isinstance(value, PyMolecule3D):
+    if isinstance(value, PyMolecularGeometry):
         return value.to_graph()
     if isinstance(value, str):
         return PyMolecule(value)

@@ -62,3 +62,8 @@ pub fn rename_ring_numbers_in_place(smiles: &mut String) -> Result<(), String> {
 pub fn is_hueckel_satisfied(number_of_pi_electrons: usize) -> bool {
     number_of_pi_electrons & 3 == 2
 }
+
+/// Whether an element is a halogen (group 17: F, Cl, Br, I, At).
+pub(crate) fn is_halogen(atomic_number: u8) -> bool {
+    matches!(atomic_number, 9 | 17 | 35 | 53 | 85)
+}

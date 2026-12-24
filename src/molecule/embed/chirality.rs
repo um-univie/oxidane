@@ -337,8 +337,8 @@ fn repair_mismatches(positions: &mut [Vector3D], centers: &[StereoCenter]) -> bo
 // ---------------------------------------------------------------------
 
 /// A double bond `a=b` tagged with `CisTransClockwise`/`CisTransCounterclockwise`
-/// on both ends, plus each end's first non-double-bond neighbor (`sub_a0`,
-/// `sub_b0`) in bond-list order - matching exactly the substituents that
+/// on both ends, plus each end's reference substituent (`sub_a0`, `sub_b0`,
+/// see [`crate::molecule::chirality::cis_trans_reference`]) - matching exactly the substituents that
 /// [`crate::molecule::chirality::MoleculeChirality::convert_directional_bonds_to_chiral`]
 /// used to derive the tags from `/`/`\` notation in the first place. Per that
 /// function's invariant, `class(a) == class(b)` means `sub_a0`/`sub_b0` are
@@ -362,10 +362,7 @@ fn first_non_double_neighbor<T: MoleculeCore>(
     atom: usize,
     exclude: usize,
 ) -> Option<usize> {
-    mol.atom_bonds()[atom]
-        .iter()
-        .find(|b| b.bond_order() != BondOrder::Double && b.target() != exclude)
-        .map(|b| b.target())
+    crate::molecule::chirality::cis_trans_reference(&mol.atom_bonds()[atom], exclude)
 }
 
 /// Which substituents a stereo double bond's tags are stated relative to,
@@ -416,11 +413,7 @@ fn collect_cis_trans_bonds<T: MoleculeCore>(mol: &T) -> Vec<CisTransBond> {
         if !is_cis_trans_tag(chiral_classes[a]) {
             continue;
         }
-        let Some(b) = mol.atom_bonds()[a]
-            .iter()
-            .find(|bd| bd.bond_order() == BondOrder::Double)
-            .map(|bd| bd.target())
-        else {
+        let Some(b) = crate::molecule::chirality::cis_trans_partner(mol, a) else {
             continue;
         };
         if b <= a || !is_cis_trans_tag(chiral_classes[b]) {

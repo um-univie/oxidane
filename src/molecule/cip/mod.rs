@@ -67,7 +67,6 @@ use std::rc::Rc;
 
 use crate::molecule::{
     base::MoleculeCore,
-    bond::BondOrder,
     chirality::{
         ChiralClass, index_sorted_allene_carriers, index_sorted_neighbors,
         tetrahedral_tag_for_order,
@@ -407,8 +406,8 @@ fn find_configurations(mol: &MolecularGraph) -> Vec<Configuration> {
 /// Finds the double bonds whose geometry is defined, reporting each as
 /// `(atom, partner, [carrier on atom, carrier on partner], are they cis)`.
 ///
-/// Two ends carrying the *same* chirality class have their first single-bonded
-/// neighbours on opposite sides; different classes put them on the same side.
+/// Two ends carrying the *same* chirality class have their reference
+/// substituents ([`crate::molecule::chirality::cis_trans_reference`]) on opposite sides; different classes put them on the same side.
 /// That is the convention the parser and canonisation both maintain, so
 /// deriving the carriers from it keeps this consistent with the rest of the
 /// crate under renumbering.
@@ -428,26 +427,18 @@ fn stereogenic_double_bonds(
         if !is_cis_trans(classes[atom]) {
             continue;
         }
-        let Some(other) = mol.atom_bonds()[atom]
-            .iter()
-            .find(|bond| bond.bond_order() == BondOrder::Double)
-            .map(|bond| bond.target())
-        else {
+        let Some(other) = crate::molecule::chirality::cis_trans_partner(mol, atom) else {
             continue;
         };
         if other <= atom || !is_cis_trans(classes[other]) {
             continue;
         }
 
-        let first_single = |centre: usize, exclude: Option<usize>| {
-            mol.atom_bonds()[centre]
-                .iter()
-                .filter(|bond| bond.bond_order() != BondOrder::Double)
-                .map(|bond| bond.target())
-                .find(|&target| Some(target) != exclude)
+        let first_single = |centre: usize, partner: usize| {
+            crate::molecule::chirality::cis_trans_reference(&mol.atom_bonds()[centre], partner)
         };
         let (Some(carrier_a), Some(carrier_b)) =
-            (first_single(atom, None), first_single(other, Some(atom)))
+            (first_single(atom, other), first_single(other, atom))
         else {
             continue;
         };

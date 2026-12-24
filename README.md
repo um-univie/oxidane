@@ -47,6 +47,11 @@ surge's ring, bond and substructure restrictions, on one or many threads. It
 also builds a `surge` executable with surge's command line
 (`cargo install oxidane --features surge`).
 
+The optional `network` feature adds `oxidane::network`: reaction networks
+grown from rules, saved in a compact binary format, as JSON or as SBML, and
+analysed without simulating them, for integer hyperflows to a target and
+every autocatalytic core, and drawn as SVG (cookbook recipe 15).
+
 ### Python
 
 ```sh
@@ -147,6 +152,8 @@ assert_eq!(
 - **Maximum common substructure** via clique search or McSplit.
 - **Reactions** defined as reaction SMARTS or MØD GML rules, applicable to
   single molecules or to molecule sets.
+- **Reaction networks** (`network` feature): expansion by rules, binary, JSON
+  and SBML files, hyperflows, autocatalytic cores and network drawings.
 - **Fingerprints:** Morgan/ECFP, atom pairs, topological torsions, MACCS keys,
   MHFP and MAP4.
 - **Descriptors:** Crippen logP and molar refractivity, TPSA, hydrogen-bond
@@ -174,7 +181,7 @@ Molecules can be rendered as SVG:
 ## Molecular representations
 
 oxidane has two molecule types. `MolecularGraph` holds connectivity only and
-is what SMILES parsing produces. `Molecule3D` adds atomic coordinates, as read
+is what SMILES parsing produces. `MolecularGeometry` adds atomic coordinates, as read
 from XYZ or 3D SDF files or produced by the embedder. Most functionality is
 defined on shared traits and behaves identically for both.
 
@@ -196,11 +203,11 @@ use oxidane::prelude::*;
 use oxidane::io::SdfParseOptions;
 
 // Hydrogens, stereochemistry and aromaticity are all perceived by default.
-let molecules = Molecule3D::from_sdf("tests/pentene.sdf").unwrap();
+let molecules = MolecularGeometry::from_sdf("tests/pentene.sdf").unwrap();
 assert_eq!(molecules.len(), 1);
 
 // Or ask for exactly the atoms the file listed, and nothing else.
-let literal = Molecule3D::from_sdf_with(
+let literal = MolecularGeometry::from_sdf_with(
     "tests/pentene.sdf",
     SdfParseOptions { hydrogens: false, stereochemistry: false, aromaticity: None },
 ).unwrap();
@@ -283,6 +290,12 @@ assert_eq!(molecules.len(), 16);
 assert!(molecules.contains(&canonical("NCC(=O)NCC(=O)NCC(=O)NCC(=O)O")));
 assert!(molecules.contains(&canonical("CCOC(=O)C")));
 ```
+
+`oxidane::molecule::rule::ReactionRule` does this bookkeeping for one rule:
+its applications give canonical products, how many matching sites give each
+product set, and the heavy-atom map of every site. With the `network` feature,
+`oxidane::network::expansion::expand` grows the whole network from such rules,
+in parallel, with the same result on any number of threads.
 
 ## 3D structures
 

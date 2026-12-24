@@ -1,8 +1,8 @@
 use oxidane::prelude::*;
 use oxidane::vector::Vector3D;
 
-fn disconnected(smiles: &str) -> Molecule3D {
-    let mut result = Molecule3D {
+fn disconnected(smiles: &str) -> MolecularGeometry {
+    let mut result = MolecularGeometry {
         isotopes: Some(vec![]),
         chiral_classes: Some(vec![]),
         atom_classes: Some(vec![]),
@@ -98,7 +98,7 @@ fn splitting_preserves_every_atom_and_its_identity() {
 
 #[test]
 fn empty_and_single_component_splits_are_lossless() {
-    assert!(Molecule3D::default().split_components().is_empty());
+    assert!(MolecularGeometry::default().split_components().is_empty());
     let molecule = disconnected("[13CH4]");
     let fragments = molecule.split_components();
     assert_eq!(fragments.len(), 1);

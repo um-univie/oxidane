@@ -27,7 +27,7 @@ fn main() {
         .unwrap_or(1.0);
     let name = args.next().unwrap_or_else(|| "aimnet2-nse".to_string());
 
-    let molecules = Molecule3D::from_xyz(&path).unwrap_or_else(|e| {
+    let molecules = MolecularGeometry::from_xyz(&path).unwrap_or_else(|e| {
         eprintln!("{path}: {e:?}");
         std::process::exit(1);
     });

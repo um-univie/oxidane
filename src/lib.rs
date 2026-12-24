@@ -14,6 +14,8 @@ pub mod linalg;
 pub mod ml;
 pub mod molecular_formula;
 pub mod molecule;
+#[cfg(feature = "network")]
+pub mod network;
 pub mod portable_math;
 pub mod prelude;
 pub mod random;

@@ -341,7 +341,7 @@ Oxidane indices**, including hydrogens added during parsing and every
 disconnected component. `num_atoms()` includes those hydrogens;
 `num_heavy_atoms()` counts atomic numbers greater than one. The indices are
 not RDKit indices and may change after `canonize()`; obtain new mappings
-after canonization. A `Molecule3D` can use these methods through `to_graph()`.
+after canonization. A `MolecularGeometry` can use these methods through `to_graph()`.
 
 `molecular_formula()` uses Hill notation, preserves explicit isotope labels
 (for example `C[13C]H6O`), and omits charge; use `formal_charge()` separately.
@@ -530,7 +530,7 @@ fixtures) and are now built against the Rust library in this repository. The
 original imports remain supported:
 
 ```python
-from molecules import PyMolecule, PyMolecule3D, MolParser
+from molecules import PyMolecule, PyMolecularGeometry, MolParser
 
 mol = PyMolecule("CCO")
 canonical_copy = mol.canonize_mol()
@@ -538,9 +538,9 @@ mol.canonize()
 print(mol.to_canonical_smiles())
 ```
 
-`Molecule` and `Molecule3D` are aliases for `PyMolecule` and `PyMolecule3D`.
+`Molecule` and `MolecularGeometry` are aliases for `PyMolecule` and `PyMolecularGeometry`.
 `MolParser().parse_file(path)` reads SDF and XYZ files and returns a list of
-`Molecule3D` objects; paths may be strings or `pathlib.Path` objects. I/O
+`MolecularGeometry` objects; paths may be strings or `pathlib.Path` objects. I/O
 errors raise `OSError`, and malformed XYZ frames raise `ValueError` instead of
 being skipped silently. Multiple XYZ frames are returned separately, including
 the blank-line-separated atom blocks accepted by the original bindings.
@@ -603,12 +603,12 @@ Bemis-Murcko scaffold (`murcko_scaffold`, `murcko_framework`,
 ```python
 import oxidane as ox
 
-conformer = ox.Molecule("CC(=O)Nc1ccc(O)cc1").embed(seed=1)  # Molecule3D
-ensemble = ox.Molecule("CC(=O)Nc1ccc(O)cc1").conformers(50, seed=1)  # [Molecule3D]
+conformer = ox.Molecule("CC(=O)Nc1ccc(O)cc1").embed(seed=1)  # MolecularGeometry
+ensemble = ox.Molecule("CC(=O)Nc1ccc(O)cc1").conformers(50, seed=1)  # [MolecularGeometry]
 conformer.force_field()          # 'MMFF94' (UFF where MMFF94 cannot type an atom)
 energy = conformer.minimize()    # kcal/mol, coordinates updated in place
 sdf = conformer.to_sdf("paracetamol", {"energy": energy})
-frames = ox.Molecule3D.read_xyz("trajectory.xyz")  # [(comment, Molecule3D), ...]
+frames = ox.MolecularGeometry.read_xyz("trajectory.xyz")  # [(comment, MolecularGeometry), ...]
 ```
 
 `embed` runs distance geometry and minimizes the result; `seed` makes it
@@ -617,7 +617,7 @@ independent ones, embedded in parallel, for covering the conformational
 space. `read_xyz` assigns bond orders, formal charges and unpaired
 electrons to every frame by an exact search over Lewis structures (leaving
 out a long contact across a strained ring when no structure fits otherwise), and
-`perceive_bond_orders` does the same for a `Molecule3D` read otherwise.
+`perceive_bond_orders` does the same for a `MolecularGeometry` read otherwise.
 `to_xyz`, `to_molblock` and `to_sdf` write conformers; `usr`, `usrcat` and
 `shape_descriptors` describe their shape.
 

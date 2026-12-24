@@ -11,7 +11,7 @@ use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::PyMolecule3D;
+use crate::PyMolecularGeometry;
 
 fn to_py(error: Aimnet2Error) -> PyErr {
     match error {
@@ -214,7 +214,7 @@ impl PyAimnet2 {
         result(py, out)
     }
 
-    /// :meth:`evaluate` for the atoms and coordinates of a ``Molecule3D``.
+    /// :meth:`evaluate` for the atoms and coordinates of a ``MolecularGeometry``.
     ///
     /// >>> import oxidane as ox
     /// >>> conformer = ox.Molecule("CCO").embed(seed=1)
@@ -224,7 +224,7 @@ impl PyAimnet2 {
     fn evaluate_molecule(
         &self,
         py: Python<'_>,
-        molecule: PyRef<'_, PyMolecule3D>,
+        molecule: PyRef<'_, PyMolecularGeometry>,
         charge: f64,
         multiplicity: f64,
     ) -> PyResult<Py<PyDict>> {

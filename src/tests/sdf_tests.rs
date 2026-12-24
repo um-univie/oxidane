@@ -2,7 +2,7 @@
 
 use crate::io::{SdfParseOptions, ToSMILES, parse_sdf_file};
 use crate::molecule::base::MoleculeCore;
-use crate::prelude::Molecule3D;
+use crate::prelude::MolecularGeometry;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -21,8 +21,8 @@ fn per_atom_vectors_are_sized() {
         "tests/cis_2_butene.sdf",
         "tests/ordered_molecules.sdf",
     ] {
-        let molecules =
-            Molecule3D::from_sdf(Path::new(file)).unwrap_or_else(|e| panic!("{file}: {e:?}"));
+        let molecules = MolecularGeometry::from_sdf(Path::new(file))
+            .unwrap_or_else(|e| panic!("{file}: {e:?}"));
         assert!(!molecules.is_empty(), "{file}: no molecules");
         for (index, molecule) in molecules.iter().enumerate() {
             let atoms = molecule.atomic_numbers().len();
@@ -44,7 +44,7 @@ fn per_atom_vectors_are_sized() {
 /// The paths that index those vectors have to survive an SDF-derived molecule.
 #[test]
 fn sdf_molecules_can_be_written_and_measured() {
-    let molecules = Molecule3D::from_sdf(Path::new("tests/pentene.sdf")).unwrap();
+    let molecules = MolecularGeometry::from_sdf(Path::new("tests/pentene.sdf")).unwrap();
     let molecule = &molecules[0];
     assert_eq!(molecule.to_smiles(), "C(C=CC)C");
     assert_eq!(molecule.degrees().len(), molecule.atomic_numbers().len());
@@ -107,7 +107,7 @@ mod property_block {
     /// vectors are compared whole; hydrogens worked out from the valence model
     /// would append entries none of them is asking about, and aromatisation
     /// would rewrite bond orders they do not set.
-    fn parse(content: &str) -> Molecule3D {
+    fn parse(content: &str) -> MolecularGeometry {
         let entries = parse_sdf_file(Cursor::new(content)).expect("parse failed");
         let options = SdfParseOptions {
             hydrogens: false,
@@ -115,7 +115,7 @@ mod property_block {
             aromaticity: None,
         };
         let mut molecules =
-            Molecule3D::from_sdf_entries_with(entries, options).expect("conversion failed");
+            MolecularGeometry::from_sdf_entries_with(entries, options).expect("conversion failed");
         assert_eq!(molecules.len(), 1);
         molecules.remove(0)
     }
@@ -340,9 +340,9 @@ mod perception {
         out
     }
 
-    fn read(content: &str) -> Molecule3D {
+    fn read(content: &str) -> MolecularGeometry {
         let entries = parse_sdf_file(Cursor::new(content)).expect("parse failed");
-        Molecule3D::from_sdf_entries(entries)
+        MolecularGeometry::from_sdf_entries(entries)
             .expect("conversion failed")
             .remove(0)
     }
@@ -608,7 +608,9 @@ fn a_flat_azo_bond_keeps_its_geometry() {
         ),
     ] {
         let entries = parse_sdf_file(Cursor::new(block(coordinates))).unwrap();
-        let read = Molecule3D::from_sdf_entries(entries).unwrap().remove(0);
+        let read = MolecularGeometry::from_sdf_entries(entries)
+            .unwrap()
+            .remove(0);
         let expected =
             canonize_mol(&MolecularGraph::from_smiles_single(smiles).unwrap()).to_smiles();
         assert_eq!(canonize_mol(&read).to_smiles(), expected, "{smiles}");
@@ -629,7 +631,7 @@ fn query_and_r_group_atoms_read_as_wildcards() {
             "\n\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.0000    0.0000    0.0000 {symbol} 0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  1  0  0  0  0\nM  END\n"
         );
         let entries = crate::io::parse_sdf_file(std::io::Cursor::new(block.as_bytes())).unwrap();
-        let molecules = crate::molecule::Molecule3D::from_sdf_entries(entries).unwrap();
+        let molecules = crate::molecule::MolecularGeometry::from_sdf_entries(entries).unwrap();
         // Element symbols that start with R stay elements.
         assert_eq!(
             molecules[0].to_graph().atomic_numbers()[1],
@@ -658,7 +660,7 @@ fn read_block(
     }
     block += "M  END\n";
     let entries = parse_sdf_file(Cursor::new(block.as_bytes())).unwrap();
-    Molecule3D::from_sdf_entries(entries).unwrap()[0].to_graph()
+    MolecularGeometry::from_sdf_entries(entries).unwrap()[0].to_graph()
 }
 
 fn canonical(smiles: &str) -> String {
@@ -784,7 +786,7 @@ fn written_mol_blocks_read_back() {
             entries[0].data_fields.get("origin").map(String::as_str),
             Some("test")
         );
-        let read = Molecule3D::from_sdf_entries(entries)
+        let read = MolecularGeometry::from_sdf_entries(entries)
             .expect("should build")
             .remove(0);
         assert_eq!(
@@ -837,7 +839,7 @@ fn xyz_frames_round_trip_and_large_mol_blocks_are_refused() {
     );
     let path = std::env::temp_dir().join(format!("oxidane-xyz-frames-{}.xyz", std::process::id()));
     std::fs::write(&path, text).expect("should write");
-    let frames = Molecule3D::from_xyz_frames(&path).expect("should read");
+    let frames = MolecularGeometry::from_xyz_frames(&path).expect("should read");
     std::fs::remove_file(&path).ok();
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0].0, "first");
@@ -847,7 +849,7 @@ fn xyz_frames_round_trip_and_large_mol_blocks_are_refused() {
     assert_eq!(frames[1].1.to_smiles(), "O");
 
     let atoms = 1000;
-    let big = Molecule3D {
+    let big = MolecularGeometry {
         atomic_numbers: vec![6; atoms],
         charges: vec![0; atoms],
         positions: vec![crate::vector::Vector3D::default(); atoms],
@@ -894,7 +896,9 @@ fn bond_orders_are_perceived_from_geometry() {
             smiles.len()
         ));
         std::fs::write(&path, text).expect("should write");
-        let mut read = Molecule3D::from_xyz(&path).expect("should read").remove(0);
+        let mut read = MolecularGeometry::from_xyz(&path)
+            .expect("should read")
+            .remove(0);
         std::fs::remove_file(&path).ok();
         read.identify_bond_types();
         let _ = read.aromatize(default_aromaticity_model(), None, false);

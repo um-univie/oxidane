@@ -7,7 +7,7 @@ fn extracted_components_keep_their_own_isotopes_and_atom_labels() {
     let originals =
         MolecularGraph::from_smiles("[Ne].[13CH3:7][18OH:8].N[C@@H:9](C)C(=O)[O-]").unwrap();
     let combined = MolecularGraph::combine(&originals.iter().collect::<Vec<_>>());
-    let molecule = to_molecule3d_topology(&combined);
+    let molecule = to_geometry_topology(&combined);
     let components = molecule.get_components();
     assert_eq!(components.len(), originals.len());
 
@@ -40,7 +40,7 @@ fn extracted_components_keep_their_own_isotopes_and_atom_labels() {
 fn extracted_components_leave_absent_metadata_absent() {
     let originals = MolecularGraph::from_smiles("CO.CC").unwrap();
     let combined = MolecularGraph::combine(&originals.iter().collect::<Vec<_>>());
-    let molecule = to_molecule3d_topology(&combined);
+    let molecule = to_geometry_topology(&combined);
     assert!(molecule.isotopes.is_none());
     assert!(molecule.atom_classes.is_none());
 

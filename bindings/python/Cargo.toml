@@ -10,7 +10,7 @@ name = "_oxidane"
 crate-type = ["cdylib"]
 
 [dependencies]
-oxidane = { path = "../.." }
+oxidane = { path = "../..", features = ["network"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39", "generate-import-lib"] }
 rayon = "1.12"
 

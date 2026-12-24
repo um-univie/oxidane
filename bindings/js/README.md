@@ -45,7 +45,7 @@ build; call `init()` before the first use.
 ## What is included
 
 - **Reading:** SMILES, InChI, MOL blocks (`Molecule.fromMolblock`), SDF and
-  multi-frame XYZ text (`Molecule3D.fromSdf`, `Molecule3D.fromXyz`, which
+  multi-frame XYZ text (`MolecularGeometry.fromSdf`, `MolecularGeometry.fromXyz`, which
   assigns bond orders and charges from the geometry, bonds to metals as
   dative).
 - **Identity:** canonical SMILES, tautomer keys, normalized tautomers, parent

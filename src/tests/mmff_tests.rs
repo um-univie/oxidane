@@ -352,7 +352,7 @@ mod tests {
     /// Distance geometry only, with the relaxation `embed_3d` normally
     /// finishes with switched off: what these tests want is a structure the
     /// force field has not already had its say in.
-    fn embedded(smiles: &str) -> crate::molecule::molecule3d::Molecule3D {
+    fn embedded(smiles: &str) -> crate::molecule::molecular_geometry::MolecularGeometry {
         let config = crate::molecule::embed::EmbedConfig {
             relax: false,
             ..Default::default()
@@ -386,7 +386,7 @@ $$$$
 #[test]
 fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
     use crate::io::SdfParseOptions;
-    use crate::molecule::Molecule3D;
+    use crate::molecule::MolecularGeometry;
     use crate::molecule::forcefield::mmff;
     let path = std::env::temp_dir().join(format!("napw_{}.sdf", std::process::id()));
     std::fs::write(&path, NAPW).unwrap();
@@ -394,7 +394,9 @@ fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
         hydrogens: false,
         ..SdfParseOptions::default()
     };
-    let molecule = Molecule3D::from_sdf_with(&path, options).unwrap().remove(0);
+    let molecule = MolecularGeometry::from_sdf_with(&path, options)
+        .unwrap()
+        .remove(0);
     std::fs::remove_file(&path).ok();
 
     let system = mmff::ForceField::with_interfragment(&molecule, true).unwrap();
@@ -403,7 +405,7 @@ fn interfragment_terms_reproduce_the_validation_suite_for_an_ion_and_water() {
     assert!((system.energy(&molecule.positions) - (-24.09511)).abs() < 1e-3);
     assert!(
         (molecule.energy().unwrap() - (-24.09511)).abs() < 1e-3,
-        "Molecule3D::energy scores the system"
+        "MolecularGeometry::energy scores the system"
     );
     let embedder = mmff::ForceField::new(&molecule).unwrap();
     assert!(

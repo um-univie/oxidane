@@ -23,7 +23,7 @@
 //! `AssignStereochemistryFrom3D` (`tests/embed_oracle.py`) and, in `TH`'s
 //! case, this caught a real sign inversion in
 //! [`crate::molecule::chirality::ChiralClassifier::determine_tetrahedral_chirality`]
-//! (the oracle used to *read back* chirality from a `Molecule3D`, e.g. when
+//! (the oracle used to *read back* chirality from a `MolecularGeometry`, e.g. when
 //! writing SMILES for a structure read from XYZ/SDF) - since fixed there
 //! too, see that function's doc comment.
 //! `AL`'s absolute handedness could *not* be cross-checked the same way -
@@ -60,7 +60,7 @@ use crate::random::Rng;
 use crate::{
     molecule::{
         base::MoleculeCore, chirality::MoleculeChirality, graph::MoleculeGraph,
-        molecule3d::Molecule3D,
+        molecular_geometry::MolecularGeometry,
     },
     vector::Vector3D,
 };
@@ -257,17 +257,17 @@ impl std::error::Error for EmbedError {}
 ///
 /// Implemented generically for any type that exposes the molecular graph
 /// (bonds, atomic numbers, chirality) needed to build a distance-bounds
-/// matrix. The result is always a fresh [`Molecule3D`] with explicit
+/// matrix. The result is always a fresh [`MolecularGeometry`] with explicit
 /// hydrogens added (via [`MoleculeCore::add_hydrogens`]) before embedding.
 pub trait Embed3D: MoleculeCore + MoleculeGraph + MoleculeChirality {
-    fn embed_3d(&self) -> Result<Molecule3D, EmbedError>
+    fn embed_3d(&self) -> Result<MolecularGeometry, EmbedError>
     where
         Self: Sized,
     {
         self.embed_3d_with_config(&EmbedConfig::default())
     }
 
-    fn embed_3d_with_config(&self, config: &EmbedConfig) -> Result<Molecule3D, EmbedError>
+    fn embed_3d_with_config(&self, config: &EmbedConfig) -> Result<MolecularGeometry, EmbedError>
     where
         Self: Sized,
     {
@@ -300,12 +300,12 @@ pub trait Embed3D: MoleculeCore + MoleculeGraph + MoleculeChirality {
         &self,
         count: usize,
         config: &EmbedConfig,
-    ) -> Result<Vec<Molecule3D>, EmbedError>
+    ) -> Result<Vec<MolecularGeometry>, EmbedError>
     where
         Self: Sized + Sync,
     {
         use rayon::prelude::*;
-        let results: Vec<Result<Molecule3D, EmbedError>> = (0..count)
+        let results: Vec<Result<MolecularGeometry, EmbedError>> = (0..count)
             .into_par_iter()
             .map(|index| {
                 let conformer_config = EmbedConfig {
@@ -341,13 +341,13 @@ fn conformer_seed(seed: u64, index: usize) -> u64 {
     seed.wrapping_add(SEED_STRIDE.wrapping_mul(index as u64))
 }
 
-/// Copies the atoms/bonds/charges/etc. of `mol` into a fresh [`Molecule3D`]
+/// Copies the atoms/bonds/charges/etc. of `mol` into a fresh [`MolecularGeometry`]
 /// with zeroed positions, preserving bond topology exactly (unlike
-/// `Molecule3D::from_atoms`, which would try to re-derive bonds from
+/// `MolecularGeometry::from_atoms`, which would try to re-derive bonds from
 /// positions via `identify_bonds`).
-fn to_molecule3d_topology<T: MoleculeCore>(mol: &T) -> Molecule3D {
+fn to_geometry_topology<T: MoleculeCore>(mol: &T) -> MolecularGeometry {
     let n = mol.len();
-    Molecule3D {
+    MolecularGeometry {
         atomic_numbers: mol.atomic_numbers().to_vec(),
         atom_classes: mol.atom_classes().clone(),
         charges: mol.charges().to_vec(),
@@ -386,7 +386,7 @@ pub type BoundsListing = Vec<(usize, usize, f64, f64)>;
 pub fn bounds_for_dump<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
     molecule: &T,
 ) -> Result<(usize, BoundsListing), EmbedError> {
-    let mut working = to_molecule3d_topology(molecule);
+    let mut working = to_geometry_topology(molecule);
     working.add_hydrogens();
     let rings = bounds::ring_set(&working);
     let geometry = bounds::Geometry::for_molecule(&working, &rings);
@@ -410,8 +410,8 @@ pub fn bounds_for_dump<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
 fn run<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
     mol: &T,
     config: &EmbedConfig,
-) -> Result<Molecule3D, EmbedError> {
-    let mut working = to_molecule3d_topology(mol);
+) -> Result<MolecularGeometry, EmbedError> {
+    let mut working = to_geometry_topology(mol);
     working.add_hydrogens();
 
     // A lone atom has no distance to satisfy: it is already embedded, and
@@ -437,7 +437,7 @@ fn run<T: MoleculeCore + MoleculeGraph + MoleculeChirality>(
     // Disconnected input (e.g. a salt: "CC(=O)[O-].[Na+]" parsed - unusually
     // for this crate, whose SMILES reader normally splits fragments into
     // separate MolecularGraphs - into one multi-fragment MolecularGraph/
-    // Molecule3D by hand). Each component has no distance-bounds relationship
+    // MolecularGeometry by hand). Each component has no distance-bounds relationship
     // to any other (nothing in `bounds::build_bounds` constrains cross-
     // component pairs), so embed every component independently and then pack
     // them side by side along the x axis, spaced by their bounding-sphere
@@ -674,7 +674,7 @@ impl crate::molecule::minimize::Energy for StereoRestrained<'_> {
 /// with the same field, including candidates restored after a stereo failure.
 /// The UFF fallback is constructed only if needed and reused across trials.
 fn relax_positions(
-    molecule: &Molecule3D,
+    molecule: &MolecularGeometry,
     positions: &mut Vec<Vector3D>,
     field: &crate::molecule::forcefield::Field,
     stereo: &chirality::StereoConstraints,
@@ -734,10 +734,10 @@ fn positions_are_finite(positions: &[Vector3D]) -> bool {
 }
 
 /// Extracts the induced subgraph on `atoms` (a connected component of
-/// `mol`) as a fresh, locally-0-indexed [`Molecule3D`] - mirrors
-/// [`to_molecule3d_topology`] but subsets and remaps bond targets instead of
+/// `mol`) as a fresh, locally-0-indexed [`MolecularGeometry`] - mirrors
+/// [`to_geometry_topology`] but subsets and remaps bond targets instead of
 /// copying everything 1:1.
-fn extract_component(mol: &Molecule3D, atoms: &[usize]) -> Molecule3D {
+fn extract_component(mol: &MolecularGeometry, atoms: &[usize]) -> MolecularGeometry {
     let index_map: std::collections::HashMap<usize, usize> = atoms
         .iter()
         .enumerate()
@@ -756,7 +756,7 @@ fn extract_component(mol: &Molecule3D, atoms: &[usize]) -> Molecule3D {
         })
         .collect();
 
-    Molecule3D {
+    MolecularGeometry {
         atomic_numbers: atoms.iter().map(|&a| mol.atomic_numbers()[a]).collect(),
         atom_classes: mol
             .atom_classes()
@@ -775,13 +775,13 @@ fn extract_component(mol: &Molecule3D, atoms: &[usize]) -> Molecule3D {
     }
 }
 
-/// Embeds a single connected, already-hydrogenated [`Molecule3D`], returning
+/// Embeds a single connected, already-hydrogenated [`MolecularGeometry`], returning
 /// its positions (indexed the same as `working`). This is the Stage 1 + 2
 /// core pipeline: bounds -> smoothing -> multi-attempt MDS+refine (ranked by
 /// stereo correctness, then energy) -> stereo repair fallback -> planarity
 /// touch-up -> optional force-field relaxation and ranking.
 fn embed_connected(
-    working: &Molecule3D,
+    working: &MolecularGeometry,
     config: &EmbedConfig,
 ) -> Result<Vec<Vector3D>, EmbedError> {
     // One MMFF typing pass for the whole embedding. The field is what the

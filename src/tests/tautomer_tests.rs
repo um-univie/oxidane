@@ -1188,30 +1188,86 @@ fn geometry_the_shift_can_move_is_erased_with_the_bond() {
     assert_ne!(key("F/C=C/F"), key("F/C=C\\F"));
 }
 
-/// A geometry is only as good as the neighbourhood its class is read against.
-///
-/// The class on each end of a double bond says which side its substituents sit,
-/// and which substituent it is talking about is read off the *first single
-/// bond* at that atom. Erasing a neighbouring double bond puts a new bond at
-/// the head of that list, so a kept class goes on being believed while meaning
-/// the opposite -- and which neighbour comes first is a property of the order
-/// the input was written in, not of the compound. PubChem's phosphorus ylides
-/// are where it shows: the `P=N` is erased out from under the mark on the
-/// `P=C`, and one molecule written two ways came back with one `/` and one
-/// `\\`.
+/// Whether the amino nitrogen on the phosphorus of a `P=C` stands
+/// trans to the lowest-degree heavy substituent of the carbon, read from the
+/// stored classes and their reference substituents.
+fn nitrogen_trans_across_p_c(smiles: &str) -> Option<bool> {
+    use crate::molecule::chirality::{cis_trans_reference, cis_trans_substituents};
+    let molecule = MolecularGraph::from_smiles_single(smiles).ok()?;
+    let classes = molecule.chiral_classes()?;
+    let phosphorus = (0..molecule.len()).find(|&atom| molecule.atomic_numbers()[atom] == 15)?;
+    let bonds = &molecule.atom_bonds()[phosphorus];
+    let carbon = bonds
+        .iter()
+        .find(|bond| {
+            bond.bond_order() == BondOrder::Double && molecule.atomic_numbers()[bond.target()] == 6
+        })?
+        .target();
+    let nitrogen = bonds
+        .iter()
+        .map(|bond| bond.target())
+        .filter(|&atom| molecule.atomic_numbers()[atom] == 7)
+        .max_by_key(|&atom| molecule.atom_bonds()[atom].len())?;
+    let substituent = cis_trans_substituents(&molecule.atom_bonds()[carbon], phosphorus)
+        .filter(|&atom| molecule.atomic_numbers()[atom] != 1)
+        .min_by_key(|&atom| molecule.atom_bonds()[atom].len())?;
+    if classes[phosphorus] == ChiralClass::None || classes[carbon] == ChiralClass::None {
+        return None;
+    }
+    let references_trans = classes[phosphorus] != classes[carbon];
+    Some(
+        references_trans
+            ^ (cis_trans_reference(bonds, carbon)? != nitrogen)
+            ^ (cis_trans_reference(&molecule.atom_bonds()[carbon], phosphorus)? != substituent),
+    )
+}
+
+/// A cis/trans class is read against its end's reference substituent, the
+/// first neighbour other than the partner. A phosphorus with a second double
+/// bond (`P=N`, `P=S`) is an end by its three neighbours, and writing that
+/// bond charge-separated must not change what the class says. Each isomer
+/// keeps one geometry in both spellings and through a canonical round trip,
+/// and the two isomers stay apart.
 #[test]
-fn a_geometry_whose_neighbours_are_erased_is_not_kept() {
-    for (first, second) in [
+fn a_geometry_follows_its_atoms_when_a_neighbouring_bond_is_respelled() {
+    for (trans, cis) in [
         (
-            "CC(C)(C)/C=P(=NC(C)(C)C)/N(C(C)(C)C)C(C)(C)C",
-            "CC(C)(C)/C=P(=NC(C)(C)C)\\N(C(C)(C)C)C(C)(C)C",
+            [
+                "CC(C)(C)/C=P(=NC(C)(C)C)/N(C(C)(C)C)C(C)(C)C",
+                "CC(C)(C)/C=[P+]([N-]C(C)(C)C)/N(C(C)(C)C)C(C)(C)C",
+            ],
+            [
+                "CC(C)(C)/C=P(=NC(C)(C)C)\\N(C(C)(C)C)C(C)(C)C",
+                "CC(C)(C)/C=[P+]([N-]C(C)(C)C)\\N(C(C)(C)C)C(C)(C)C",
+            ],
         ),
         (
-            "C/C(=P(=S)/N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
-            "C/C(=P(=S)\\N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            [
+                "C/C(=P(=S)/N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+                "C/C(=[P+]([S-])/N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            ],
+            [
+                "C/C(=P(=S)\\N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+                "C/C(=[P+]([S-])\\N([Si](C)(C)C)[Si](C)(C)C)/C(C)(C)C",
+            ],
         ),
     ] {
-        assert_eq!(key(first), key(second), "{first} and {second}");
+        for (spellings, expected) in [(trans, true), (cis, false)] {
+            for smiles in spellings {
+                let canonical = canonicalize_and_sort_smiles(smiles, false).unwrap();
+                assert_eq!(
+                    nitrogen_trans_across_p_c(smiles),
+                    Some(expected),
+                    "{smiles}"
+                );
+                assert_eq!(
+                    nitrogen_trans_across_p_c(&canonical),
+                    Some(expected),
+                    "{smiles} -> {canonical}"
+                );
+            }
+        }
+        assert_ne!(normalized(trans[1]), normalized(cis[1]));
     }
 }
 
@@ -1530,15 +1586,16 @@ fn a_charge_separated_oxide_is_one_compound_with_its_double_bonded_form() {
     assert_eq!(key("C[P+](C)([17O-])[18O-]"), key("C[P+](C)([18O-])[17O-]"));
 }
 
-/// A phosphorus that already has a double bond keeps its oxide charge-separated.
-/// Written double, it has two, and an atom with two double bonds is no end of
-/// a cis/trans bond: the geometry of `C/C=[P+](/C)\[O-]` came back dropped or
-/// turned over depending on atom order, and a phosphinine oxide came back as
-/// `p1(=O)`, which the SMILES reader cannot kekulize.
+/// A phosphaalkene oxide keeps its geometry in every spelling: the
+/// phosphorus is a cis/trans end by its three neighbours, whether its oxide is
+/// written `P=O` or `[P+][O-]`. A phosphinine oxide must also come back in a
+/// form the SMILES reader can kekulize.
 #[test]
-fn a_phosphorus_with_a_double_bond_keeps_its_oxide_separated() {
-    let (z, e) = ("C/C=[P+](/C)\\[O-]", "C/C=[P+](\\C)\\[O-]");
+fn a_phosphaalkene_oxide_keeps_its_geometry_in_every_spelling() {
+    let (z, e) = ("C/C=[P+](/C)\\[O-]", "C/C=[P+](\\C)/[O-]");
     assert_ne!(normalized(z), normalized(e));
+    assert_eq!(normalized(z), normalized("C/C=P(/C)=O"));
+    assert_eq!(normalized(e), normalized("C/C=P(\\C)=O"));
     for smiles in [z, e] {
         let once = normalized(smiles);
         assert_eq!(normalized(&once), once, "{smiles}");

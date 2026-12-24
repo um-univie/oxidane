@@ -247,3 +247,71 @@ fn visual_previews_render() {
         deprot.apply_to_svg(&[&acetic], &d_i),
     );
 }
+
+/// The scheme of `molecule >> water`.
+fn scheme(molecule: &MolecularGraph) -> String {
+    reaction_to_svg(&[molecule], &[&mol("O")], &ReactionDrawOptions::scheme())
+}
+
+#[test]
+fn schemes_tell_stereoisomers_apart() {
+    for (one, other) in [
+        ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),
+        ("C/C=C/C", "C/C=C\\C"),
+    ] {
+        assert_ne!(scheme(&mol(one)), scheme(&mol(other)), "{one} and {other}");
+        assert_eq!(scheme(&mol(one)), scheme(&mol(one)));
+    }
+}
+
+#[test]
+fn applied_schemes_keep_the_stereochemistry_of_spectators() {
+    let oxidation = ReactionSmarts::parse("[CH2:1][OH:2]>>[C:1]=[O:2]").unwrap();
+    let draw = |smiles| oxidation.apply_to_svg(&[&mol(smiles)], &ReactionDrawOptions::scheme());
+    assert_ne!(draw("C[C@H](N)CO"), draw("C[C@@H](N)CO"));
+}
+
+/// Broken, formed and otherwise changed bonds of a mapped reaction.
+fn changes(reactant: &str, product: &str) -> (usize, usize, usize) {
+    let its = ItsGraph::from_mapped_molecules(&[&mol(reactant)], &[&mol(product)]);
+    let count =
+        |test: fn(&ItsBondChange) -> bool| its.bonds().iter().filter(|b| test(&b.change)).count();
+    (
+        count(|c| matches!(c, ItsBondChange::Broken(_))),
+        count(|c| matches!(c, ItsBondChange::Formed(_))),
+        count(|c| matches!(c, ItsBondChange::Changed { .. })),
+    )
+}
+
+#[test]
+fn hydrogens_of_mapped_atoms_change_only_by_their_number() {
+    assert_eq!(changes("[CH3:1][CH3:2]", "[CH3:1][CH3:2]"), (0, 0, 0));
+    assert_eq!(
+        changes("[CH3:1][CH2:2][Br:3]", "[CH3:1][CH2:2][Cl:4]"),
+        (1, 1, 0)
+    );
+    // Methanol to formaldehyde loses one hydrogen on each atom.
+    assert_eq!(changes("[CH3:1][OH:2]", "[CH2:1]=[O:2]"), (2, 0, 1));
+    // A deuterium is not a hydrogen.
+    assert_eq!(changes("[CH3:1][OH:2]", "[CH2:1]([2H])[OH:2]"), (1, 1, 0));
+}
+
+#[test]
+fn atoms_with_more_bonds_than_a_molecule_allows_are_drawn() {
+    // Six broken and six formed bonds at one sulfur.
+    let sulfur = mol("F[S:1](F)(F)(F)(F)F");
+    let its = ItsGraph::from_mapped_molecules(&[&sulfur], &[&sulfur]);
+    assert_eq!(its.bonds().len(), 12);
+    let svg = its.to_svg();
+    assert_eq!(svg.matches("data-its-change=\"broken\"").count(), 6);
+    assert_eq!(svg.matches("data-its-change=\"formed\"").count(), 6);
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+
+    let crowded = format!(
+        "[U:1]{}[F:12]",
+        (2..12).map(|i| format!("([F:{i}])")).collect::<String>()
+    );
+    let rule = ReactionSmarts::parse(&format!("{crowded}>>{crowded}")).unwrap();
+    assert!(rule.to_its_svg().starts_with("<svg"));
+    assert!(rule.to_svg().contains("more than 10 neighbours"));
+}

@@ -15,7 +15,7 @@ use super::{
     DrawOptions, Highlights, Rgb, color, escape, highlight_layer, label_markup, layout, line,
     note_layer, positive, stereo, visibility,
 };
-use crate::atom::Atom;
+use crate::atom::{Atom, BOND_CAPACITY};
 use crate::io::{AtomExpression, BondExpression, CxSMARTSPattern, LogicalOperator};
 use crate::molecule::base::{Molecule, MoleculeCore};
 use crate::molecule::bond::BondOrder;
@@ -176,7 +176,7 @@ impl ItsBondChange {
 }
 
 /// Atom state on one side (reactant or product) of an ITS vertex.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ItsAtomState {
     /// Atomic number, or `0` for a wildcard / unspecified query atom.
     pub atomic_number: u8,
@@ -375,7 +375,9 @@ impl ItsGraph {
 
     /// Builds an ITS graph from concrete reactant and product molecules paired
     /// by their stored `atom_classes()` map indices (nonzero values pair atoms
-    /// across the two sides; zero / unmapped atoms stay unpaired).
+    /// across the two sides; zero / unmapped atoms stay unpaired). Unmapped
+    /// hydrogens follow the mapped atom they are on: as many as it has on both
+    /// sides are paired, and only the difference counts as broken or formed.
     pub fn from_mapped_molecules<M: Molecule>(reactants: &[&M], products: &[&M]) -> Self {
         Self::from_mapped_molecules_inner(reactants, products, false)
     }
@@ -493,6 +495,21 @@ impl ItsGraph {
             r_vertex.push(verts);
         }
 
+        // Hydrogens rarely carry a map index. Those of one mapped atom are
+        // interchangeable, so as many as it has on both sides are the same;
+        // only the difference was lost or gained.
+        let mut hydrogens: HashMap<(usize, ItsAtomState), Vec<usize>> = HashMap::new();
+        for (r, verts) in reactants.iter().zip(&r_vertex) {
+            for (i, &v) in verts.iter().enumerate() {
+                if let Some(parent) = parent_of_unmapped_hydrogen(*r, i) {
+                    hydrogens
+                        .entry((parent, atom_state_from_mol(*r, i)))
+                        .or_default()
+                        .push(v);
+                }
+            }
+        }
+
         for p in products {
             let n = p.len();
             let classes = p.atom_classes().as_deref();
@@ -500,7 +517,13 @@ impl ItsGraph {
             for i in 0..n {
                 let map = classes.and_then(|c| c.get(i).copied()).filter(|&v| v > 0);
                 let state = atom_state_from_mol(*p, i);
-                let v = if let Some(m) = map {
+                let kept = parent_of_unmapped_hydrogen(*p, i)
+                    .and_then(|parent| hydrogens.get_mut(&(parent, state.clone()))?.pop());
+                let v = if let Some(existing) = kept {
+                    atoms[existing].after = Some(state);
+                    atoms[existing].role = ItsAtomRole::Context;
+                    existing
+                } else if let Some(m) = map {
                     if let Some(&existing) = map_to_vertex.get(&m) {
                         atoms[existing].after = Some(state);
                         atoms[existing].role = classify_atom_role(
@@ -768,7 +791,7 @@ pub(crate) fn applied_to_svg(
                 return empty_outcomes_svg(w, h, options.title.as_deref(), "scheme");
             }
             if outcomes.len() == 1 {
-                let prods = split_graph_components(&outcomes[0]);
+                let prods = components(&outcomes[0]);
                 let p_refs: Vec<&MolecularGraph> = prods.iter().collect();
                 let mut opts = options.clone();
                 if opts.show_atom_maps.is_none() {
@@ -790,7 +813,7 @@ pub(crate) fn applied_to_svg(
             )
             .unwrap();
             for (idx, product) in outcomes.iter().enumerate() {
-                let prods = split_graph_components(product);
+                let prods = components(product);
                 let p_refs: Vec<&MolecularGraph> = prods.iter().collect();
                 let mut row_opts = options.clone();
                 if row_opts.show_atom_maps.is_none() {
@@ -818,12 +841,28 @@ fn empty_outcomes_svg(w: u32, h: u32, title: Option<&str>, mode: &str) -> String
         Some(t) => format!("{t}: no matching reaction outcomes"),
         None => "No matching reaction outcomes".to_string(),
     };
+    message_svg(w, h, label, &msg, mode)
+}
+
+/// A drawing that only says `message`.
+fn message_svg(w: u32, h: u32, label: &str, message: &str, mode: &str) -> String {
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-label="{}" data-reaction-mode="{mode}"><title>{}</title><text x="16" y="28" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#5b6474">{}</text></svg>"##,
         escape(label),
         escape(label),
-        escape(&msg)
+        escape(message)
     )
+}
+
+/// Whether an atom of `pattern` has more neighbours than an atom of a
+/// molecule can have. Such a pattern matches nothing.
+fn exceeds_bond_capacity(pattern: &CxSMARTSPattern) -> bool {
+    let mut degree = vec![0; pattern.atoms.len()];
+    for &(a, b, _) in &pattern.bonds {
+        degree[a] += 1;
+        degree[b] += 1;
+    }
+    degree.into_iter().any(|d| d > BOND_CAPACITY)
 }
 
 fn strip_svg_wrapper(svg: &str) -> &str {
@@ -957,6 +996,17 @@ fn atom_state_from_mol<M: Molecule>(m: &M, i: usize) -> ItsAtomState {
     }
 }
 
+/// The map index of the atom that the unmapped hydrogen `i` is bonded to, if
+/// `i` is one with a single, mapped neighbour.
+fn parent_of_unmapped_hydrogen<M: Molecule>(m: &M, i: usize) -> Option<usize> {
+    let classes = m.atom_classes().as_deref()?;
+    let [bond] = m.atom_bonds()[i][..] else {
+        return None;
+    };
+    let parent = *classes.get(bond.target())?;
+    (m.atomic_numbers()[i] == 1 && classes.get(i) == Some(&0) && parent > 0).then_some(parent)
+}
+
 fn display_bond_order(expr: &BondExpression, both_aromatic: bool) -> BondOrder {
     if let Some(o) = simple_order(expr) {
         return o;
@@ -1065,8 +1115,18 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         a.radical_state = st.radical;
         layout_mol.add_atom(a);
     }
+    // An atom of the transition state has its bonds of both sides, which can be
+    // more than a molecule's atom holds. The rest are placed after the layout.
+    let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut unplaced: Vec<(usize, usize)> = Vec::new();
     for b in &its.bonds {
-        layout_mol.add_bond(b.u, b.v, b.change.layout_order());
+        neighbours[b.u].push(b.v);
+        neighbours[b.v].push(b.u);
+        if layout_mol.has_room_for_bond(b.u) && layout_mol.has_room_for_bond(b.v) {
+            layout_mol.add_bond(b.u, b.v, b.change.layout_order());
+        } else {
+            unplaced.push((b.u, b.v));
+        }
     }
 
     // Visibility: keep all heavy atoms, all rule atoms, and any hydrogen with
@@ -1078,7 +1138,26 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         }
     }
 
-    let (p, rings) = layout::depiction_with_visibility(&layout_mol, o.cleanup, &visible);
+    let (mut p, rings) = layout::depiction_with_visibility(&layout_mol, o.cleanup, &visible);
+    let bonded: Vec<bool> = layout_mol
+        .atom_bonds()
+        .iter()
+        .map(|b| !b.is_empty())
+        .collect();
+    let mut positioned = bonded.clone();
+    for (u, v) in unplaced {
+        let (hub, leaf) = if bonded[u] { (u, v) } else { (v, u) };
+        // The other bonds of `leaf` already fix where it is.
+        if positioned[leaf] {
+            continue;
+        }
+        let taken = neighbours[hub]
+            .iter()
+            .filter(|&&other| positioned[other] && visible[other])
+            .map(|&other| p[other]);
+        p[leaf] = beside(p[hub], taken);
+        positioned[leaf] = true;
+    }
 
     // Build labels for visible atoms.
     let mut labels = vec![String::new(); n];
@@ -1093,14 +1172,8 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         let after = atom.after.as_ref();
         let st = atom.primary_state();
 
-        let folded_h = layout_mol.atom_bonds()[i]
-            .iter()
-            .filter(|b| !visible[b.target()])
-            .count();
-        let vis_deg = layout_mol.atom_bonds()[i]
-            .iter()
-            .filter(|b| visible[b.target()])
-            .count();
+        let folded_h = neighbours[i].iter().filter(|&&j| !visible[j]).count();
+        let vis_deg = neighbours[i].len() - folded_h;
 
         let elem_changed =
             matches!((before, after), (Some(b), Some(a)) if b.atomic_number != a.atomic_number);
@@ -1220,9 +1293,9 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
         if !visible[i] || label_widths[i] <= 2.0 * 0.62 + 1e-9 {
             continue;
         }
-        let ns: Vec<usize> = layout_mol.atom_bonds()[i]
+        let ns: Vec<usize> = neighbours[i]
             .iter()
-            .map(|b| b.target())
+            .copied()
             .filter(|&j| visible[j])
             .collect();
         if ns.len() != 1 {
@@ -1740,6 +1813,27 @@ fn render_its(its: &ItsGraph, options: &ReactionDrawOptions) -> String {
     svg
 }
 
+/// The point one bond length from `centre` in the middle of the widest gap
+/// between the directions to `others`.
+fn beside(centre: (f64, f64), others: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+    let mut angles: Vec<f64> = others
+        .map(|(x, y)| (y - centre.1).atan2_portable(x - centre.0))
+        .collect();
+    angles.sort_by(f64::total_cmp);
+    let after = |i: usize| match angles.get(i + 1) {
+        Some(&next) => next,
+        None => angles[0] + std::f64::consts::TAU,
+    };
+    let direction = (0..angles.len())
+        .map(|i| (after(i) - angles[i], (after(i) + angles[i]) / 2.0))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(0.0, |(_, middle)| middle);
+    (
+        centre.0 + direction.cos_portable(),
+        centre.1 + direction.sin_portable(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_plain_bond(
     svg: &mut String,
@@ -1808,6 +1902,18 @@ struct SchemeItem {
 }
 
 fn render_rule_scheme(rxn: &ReactionSmarts, options: &ReactionDrawOptions) -> String {
+    if [rxn.reactant_pattern(), rxn.product_pattern()]
+        .into_iter()
+        .any(exceeds_bond_capacity)
+    {
+        return message_svg(
+            options.draw.width.max(1),
+            options.draw.height.max(1),
+            options.title.as_deref().unwrap_or("Reaction rule"),
+            &format!("Not drawn: an atom has more than {BOND_CAPACITY} neighbours"),
+            "scheme",
+        );
+    }
     let its = ItsGraph::from_reaction_smarts(rxn);
     let show_maps = options.show_atom_maps.unwrap_or(true);
 
@@ -1906,86 +2012,26 @@ fn render_concrete_scheme<M: Molecule>(
     render_scheme_items(&r_items, &p_items, options)
 }
 
+/// `m` as a [`MolecularGraph`]. Bond lists are copied in order, because
+/// chirality classes are relative to it.
 fn clone_to_molecular_graph<M: Molecule>(m: &M) -> MolecularGraph {
-    let mut g = MolecularGraph::default();
-    let classes = m.atom_classes().as_deref();
-    let chiral = m.chiral_classes();
-    for i in 0..m.len() {
-        let mut a = Atom::new(m.atomic_numbers()[i]);
-        a.charge = m.charges()[i];
-        a.isotope = m.get_isotope(i);
-        a.radical_state = m.radical_states()[i];
-        a.atom_class = classes.and_then(|c| c.get(i).copied()).filter(|&v| v > 0);
-        if let Some(cc) = chiral.and_then(|c| c.get(i).copied()) {
-            a.chiral_class = cc;
-        }
-        g.add_atom(a);
-    }
-    for i in 0..m.len() {
-        for b in &m.atom_bonds()[i] {
-            let j = b.target();
-            if j > i {
-                g.add_bond(i, j, b.bond_order());
-            }
-        }
-    }
-    g
+    MolecularGraph::from_parts(
+        m.atomic_numbers().to_vec(),
+        m.atom_classes().clone(),
+        m.charges().to_vec(),
+        m.chiral_classes().map(<[_]>::to_vec),
+        m.isotopes().cloned(),
+        None,
+        m.radical_states().to_vec(),
+        m.atom_bonds().clone(),
+    )
 }
 
-fn split_graph_components(m: &MolecularGraph) -> Vec<MolecularGraph> {
-    let n = m.atomic_numbers().len();
-    if n == 0 {
+fn components(m: &MolecularGraph) -> Vec<MolecularGraph> {
+    if m.is_empty() {
         return Vec::new();
     }
-    let mut visited = vec![false; n];
-    let mut components = Vec::new();
-    for start in 0..n {
-        if visited[start] {
-            continue;
-        }
-        let mut stack = vec![start];
-        visited[start] = true;
-        let mut comp = Vec::new();
-        while let Some(u) = stack.pop() {
-            comp.push(u);
-            for b in &m.atom_bonds()[u] {
-                let v = b.target();
-                if !visited[v] {
-                    visited[v] = true;
-                    stack.push(v);
-                }
-            }
-        }
-        comp.sort_unstable();
-        let mut remap = vec![usize::MAX; n];
-        let mut sub = MolecularGraph::default();
-        for (new_i, &old_i) in comp.iter().enumerate() {
-            remap[old_i] = new_i;
-            let mut a = Atom::new(m.atomic_numbers()[old_i]);
-            a.charge = m.charges()[old_i];
-            a.isotope = m.get_isotope(old_i);
-            a.radical_state = m.radical_states()[old_i];
-            a.atom_class = m
-                .atom_classes()
-                .as_deref()
-                .and_then(|c| c.get(old_i).copied())
-                .filter(|&v| v > 0);
-            if let Some(cc) = m.chiral_classes().and_then(|c| c.get(old_i).copied()) {
-                a.chiral_class = cc;
-            }
-            sub.add_atom(a);
-        }
-        for &old_i in &comp {
-            for b in &m.atom_bonds()[old_i] {
-                let old_j = b.target();
-                if old_j > old_i && remap[old_j] != usize::MAX {
-                    sub.add_bond(remap[old_i], remap[old_j], b.bond_order());
-                }
-            }
-        }
-        components.push(sub);
-    }
-    components
+    m.split_components().unwrap_or_else(|_| vec![m.clone()])
 }
 
 fn concrete_highlights(

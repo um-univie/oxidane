@@ -13,6 +13,13 @@ wasm-bindgen --target nodejs --out-dir pkg/node --out-name oxidane "$WASM"
 wasm-bindgen --target web --out-dir pkg/web --out-name oxidane "$WASM"
 # The web build is ES modules; tell Node so when it loads them directly.
 echo '{ "type": "module" }' > pkg/web/package.json
+# The former name of MolecularGeometry, deprecated, is the same class.
+echo 'exports.Molecule3D = exports.MolecularGeometry;' >> pkg/node/oxidane.js
+echo 'export { MolecularGeometry as Molecule3D };' >> pkg/web/oxidane.js
+for types in pkg/node/oxidane.d.ts pkg/web/oxidane.d.ts; do
+  printf '%s\n' '/** @deprecated Renamed to MolecularGeometry. */' \
+    'export { MolecularGeometry as Molecule3D };' >> "$types"
+done
 cp package.json README.md pkg/
 cp ../../LICENSE ../../THIRD_PARTY.md pkg/
 du -sh pkg/node/oxidane_bg.wasm

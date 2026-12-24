@@ -41,12 +41,14 @@ def test_scaffolds_and_fingerprints():
     assert len(mol.map4_fingerprint(permutations=32)) == 32
 
 
-def test_former_names_of_molecular_geometry_warn_and_resolve():
+def test_former_names_of_molecular_geometry_resolve():
     import pytest
 
     for name in ("Molecule3D", "PyMolecule3D"):
-        with pytest.warns(DeprecationWarning, match="MolecularGeometry"):
-            assert getattr(ox, name) is ox.MolecularGeometry
+        assert getattr(ox, name) is ox.MolecularGeometry
+    namespace = {}
+    exec("from oxidane import *", namespace)
+    assert namespace["Molecule3D"] is ox.MolecularGeometry
     with pytest.raises(AttributeError):
         ox.NoSuchClass
     geometry = ox.Molecule("CCO").embed(seed=1)

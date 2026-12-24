@@ -301,8 +301,19 @@ products = amide_coupling.apply_to([ox.Molecule("c1ccccc1C(=O)O"), ox.Molecule("
 assert [p.to_canonical_smiles() for p in products] == ["O.O=C(NC)c1ccccc1"]
 ```
 
-In a notebook, `amide_coupling.plot(reactants=[...])` draws the template with
-the reactants.
+`to_svg` draws the template as a scheme, or with `style="its"` as one graph, the
+imaginary transition state, with the formed, broken and changed bonds marked.
+Given `reactants`, it draws every outcome. In a notebook, `plot` takes the same
+arguments.
+
+```python
+import oxidane as ox
+
+ester_cleavage = ox.ReactionSmarts("[C:1](=[O:2])[O:3][C:4]>>[C:1](=[O:2])[O:3].[C:4]")
+assert ester_cleavage.to_svg().startswith("<svg")
+assert ester_cleavage.to_svg(style="its").startswith("<svg")
+assert ester_cleavage.to_svg(reactants=[ox.Molecule("CC(=O)OC")]).startswith("<svg")
+```
 
 ---
 

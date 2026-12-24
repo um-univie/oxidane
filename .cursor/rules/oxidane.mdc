@@ -86,6 +86,7 @@ assert [p.to_canonical_smiles() for p in rxn.apply("CC(=O)O")] == ["O=C([O-])C"]
 
 # 12. Drawing: SVG text, highlights from find_matches; mol.plot() in Jupyter.
 svg = mol.to_svg(highlight_atoms=[1, 2, 3])
+scheme = rxn.to_svg()  # style="its" draws one graph with the changed bonds marked
 
 # 13. Isomers of a formula (surge 2.0 port): count first, then generate.
 assert ox.count_isomers("C6H6") == 217

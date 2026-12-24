@@ -526,6 +526,37 @@ fn main() {
 }
 ```
 
+`to_svg` draws the template as a scheme of reactant and product patterns, with
+the changed atoms and bonds coloured. `to_its_svg` draws both sides as one graph,
+the imaginary transition state, in which formed, broken and changed bonds are
+marked. `apply_to_svg` draws every outcome for given reactants. Bonds whose order
+the template leaves open are dotted.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::draw::ReactionDrawOptions;
+use oxidane::molecule::reaction::ReactionSmarts;
+
+fn main() {
+    let diels_alder = ReactionSmarts::parse(
+        "[C:1]=[C:2]-[C:3]=[C:4].[C:5]=[C:6]>>[C:1]1-[C:2]=[C:3]-[C:4]-[C:5]-[C:6]1",
+    )
+    .unwrap();
+    assert!(diels_alder.to_svg().starts_with("<svg"));
+    assert!(diels_alder.to_its_svg().starts_with("<svg"));
+
+    // The same graph as data.
+    let graph = diels_alder.to_its_graph();
+    assert_eq!(graph.atoms().len(), 6);
+
+    let butadiene = MolecularGraph::from_smiles_single("C=CC=C").unwrap();
+    let ethene = MolecularGraph::from_smiles_single("C=C").unwrap();
+    let options = ReactionDrawOptions::scheme();
+    let outcomes = diels_alder.apply_to_svg(&[&butadiene, &ethene], &options);
+    assert!(outcomes.starts_with("<svg"));
+}
+```
+
 ---
 
 ## 12. Depictions and highlights

@@ -634,7 +634,8 @@ reaction = Reaction(["CCO"], ["CC=O"], name="Oxidation")
 reaction.plot(width=800, height=260)
 
 rule = ReactionSmarts("[C:1]-[O:2]>>[C:1]=[O:2]")
-rule.plot()                            # Exact SMARTS query text
+rule.plot()                            # Reactant and product patterns of the rule
+rule.plot(style="its")                 # One graph with the changed bonds marked
 rule.plot(reactants=[Molecule("CCO")])  # Draw every concrete outcome
 products = rule.apply(Molecule("CCO"))
 ```

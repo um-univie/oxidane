@@ -151,7 +151,8 @@ assert_eq!(
   chirality.
 - **Maximum common substructure** via clique search or McSplit.
 - **Reactions** defined as reaction SMARTS or MØD GML rules, applicable to
-  single molecules or to molecule sets.
+  single molecules or to molecule sets, and drawn as schemes or as one graph
+  with the changed bonds marked.
 - **Reaction networks** (`network` feature): expansion by rules, binary, JSON
   and SBML files, hyperflows, autocatalytic cores and network drawings.
 - **Fingerprints:** Morgan/ECFP, atom pairs, topological torsions, MACCS keys,

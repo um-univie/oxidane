@@ -2,12 +2,12 @@
 //!
 //! ```text
 //! magic          8 bytes of the format ("OXIDANET" for oxidane's own)
-//! version u32, flags u32 (bit 0: truncated)
+//! version u32, flags u32 (bit 0: truncated, the others 0)
 //! counts u32: species, start, reactions, rules, reactant ids, product ids,
 //!             species bytes, start bytes, rule bytes, provenance bytes,
-//!             version bytes
-//! version_ends   u32 × programs      versions of the format's programs
-//! version_blob   UTF-8               that canonicalised the SMILES
+//!             version bytes, programs
+//! version_ends   u32 × 2 programs    each program that canonicalised the
+//! version_blob   UTF-8               SMILES, followed by its version
 //! species_ends   u32 × species      end offset of each SMILES in the blob
 //! species_blob   UTF-8
 //! start_ends     u32 × start         start species, which need not be listed
@@ -26,6 +26,10 @@
 //! crc32          u32 of everything before it
 //! ```
 //!
+//! Version 1, which kinetane wrote before oxidane had networks, has no count
+//! of programs and holds the versions alone, in the order of the format's
+//! programs. It is still read.
+//!
 //! Each species is stored once and reactions refer to it by index, so a
 //! file is a fraction of the JSON size. Reading is bounds-checked
 //! slicing: fixed-width columns are decoded from `as_chunks` arrays, a
@@ -41,8 +45,10 @@ use std::collections::HashMap;
 
 const MAGIC_LEN: usize = 8;
 /// The binary format version written; files up to it are read.
-pub const BINARY_FORMAT_VERSION: u32 = 1;
-const COUNTS: usize = 11;
+pub const BINARY_FORMAT_VERSION: u32 = 2;
+/// The last version that does not name the programs.
+const UNNAMED_PROGRAMS: u32 = 1;
+const COUNTS: usize = 12;
 const HEADER: usize = MAGIC_LEN + 4 + 4 + 4 * COUNTS;
 const NO_RULE: u32 = u32::MAX;
 const TRUNCATED: u32 = 1;
@@ -115,7 +121,7 @@ pub(super) fn encode(
     let product_ids: usize = net.reactions.iter().map(|r| r.products.len()).sum();
     let species_bytes: usize = net.species.iter().map(String::len).sum();
     let start_bytes: usize = net.start.iter().map(String::len).sum();
-    let version_bytes: usize = format.versions.iter().map(|(_, v)| v.len()).sum();
+    let version_bytes: usize = format.versions.iter().map(|(p, v)| p.len() + v.len()).sum();
     let rule_bytes: usize = rules.iter().map(|s| s.len()).sum();
 
     let mut out = Vec::with_capacity(
@@ -126,7 +132,7 @@ pub(super) fn encode(
                 + 3 * n
                 + reactant_ids
                 + product_ids)
-            + 4 * format.versions.len()
+            + 8 * format.versions.len()
             + version_bytes
             + species_bytes
             + start_bytes
@@ -151,12 +157,13 @@ pub(super) fn encode(
         (rule_bytes, "rule bytes"),
         (provenance.len(), "provenance bytes"),
         (version_bytes, "version bytes"),
+        (format.versions.len(), "programs"),
     ] {
         put_u32(&mut out, count(v, what)?);
     }
     put_strings(
         &mut out,
-        format.versions.iter().map(|&(_, v)| v),
+        format.versions.iter().flat_map(|&(p, v)| [p, v]),
         "version bytes",
     )?;
     put_strings(
@@ -331,14 +338,24 @@ pub(super) fn decode(
     let mut r = Reader { bytes: body };
     r.take(MAGIC_LEN)?;
     let version = r.u32()?;
-    if version > BINARY_FORMAT_VERSION {
+    if version == 0 || version > BINARY_FORMAT_VERSION {
         return Err(NetworkError::Format(format!(
-            "binary network version {version}; this {} reads up to {BINARY_FORMAT_VERSION}",
+            "binary network version {version}; this {} reads 1 to {BINARY_FORMAT_VERSION}",
             format.program
         )));
     }
     let flags = r.u32()?;
-    let c = r.u32s(COUNTS)?;
+    if flags & !TRUNCATED != 0 {
+        return Err(NetworkError::Format(format!(
+            "binary network has unknown flags {flags:#x}"
+        )));
+    }
+    let mut c = r.u32s(if version == UNNAMED_PROGRAMS {
+        COUNTS - 1
+    } else {
+        COUNTS
+    })?;
+    c.resize(COUNTS, 0);
     let [
         n_species,
         n_start,
@@ -351,19 +368,30 @@ pub(super) fn decode(
         rule_bytes,
         provenance_bytes,
         version_bytes,
+        n_programs,
     ] = c.iter().map(|&v| v as usize).collect::<Vec<_>>()[..]
     else {
         unreachable!("COUNTS entries were read")
     };
-    let versions = r.strings(format.versions.len(), version_bytes, "versions")?;
-    let versions = CanonicalVersions(
-        format
-            .versions
-            .iter()
+    let versions = if version == UNNAMED_PROGRAMS {
+        let versions = r.strings(format.versions.len(), version_bytes, "versions")?;
+        let programs = format.versions.iter().map(|&(program, _)| program);
+        programs
             .zip(versions)
-            .map(|(&(p, _), v)| (p.to_string(), v.to_string()))
-            .collect(),
-    );
+            .map(|(p, v)| (p.to_string(), v.to_string()))
+            .collect()
+    } else {
+        let strings = n_programs
+            .checked_mul(2)
+            .ok_or_else(|| too_large("programs"))?;
+        r.strings(strings, version_bytes, "versions")?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[p, v]| (p.to_string(), v.to_string()))
+            .collect()
+    };
+    let versions = CanonicalVersions(versions);
     let species = r.strings(n_species, species_bytes, "species")?;
     let start = r.strings(n_start, start_bytes, "start species")?;
     let rules = r.strings(n_rules, rule_bytes, "rule names")?;

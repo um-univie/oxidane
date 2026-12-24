@@ -18,7 +18,9 @@ use oxidane::io::{
 };
 use oxidane::io::{ReactionRecord, ReactionRecordError};
 use oxidane::molecule::base::MoleculeCore;
-use oxidane::molecule::draw::{Draw, DrawOptions, Highlights, Rgb};
+use oxidane::molecule::draw::{
+    Draw, DrawOptions, Highlights, ReactionDrawMode, ReactionDrawOptions, Rgb, reaction_to_svg,
+};
 use oxidane::molecule::mass_spec::{
     ParentOptions, largest_component, parent_components, parent_smiles,
 };
@@ -2600,43 +2602,201 @@ impl PyReactionSmarts {
             })
             .collect())
     }
-    /// The template as SVG text, or every concrete outcome when ``reactants`` are
-    /// given.
+    /// The reaction template (or every concrete outcome when ``reactants`` are
+    /// given) as SVG text.
+    ///
+    /// ``style`` selects the depiction:
+    /// - ``"scheme"`` (default): structural ``L → R`` reaction scheme with
+    ///   reaction-center highlights;
+    /// - ``"its"``: unified Imaginary Transition State (condensed reaction)
+    ///   graph showing formed, broken, and order-changed bonds;
+    /// - ``"smarts"``: raw reactant/product SMARTS text.
     ///
     /// >>> import oxidane as ox
     /// >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").to_svg().startswith("<svg")
     /// True
-    #[pyo3(signature = (*, reactants=None, width=800, height=260))]
+    /// >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").to_svg(style="its").startswith("<svg")
+    /// True
+    #[pyo3(signature = (*, reactants=None, style="scheme", width=None, height=None, atom_maps=None, highlight=true, bond_labels=false, legend=None, cleanup=false, title=None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_svg(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
         reactants: Option<Vec<PyRef<'_, PyMolecule>>>,
-        width: u32,
-        height: u32,
+        style: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        atom_maps: Option<bool>,
+        highlight: bool,
+        bond_labels: bool,
+        legend: Option<bool>,
+        cleanup: bool,
+        title: Option<String>,
     ) -> PyResult<String> {
-        py.import("oxidane._display")?
-            .getattr("rule_svg")?
-            .call1((slf, reactants, width, height))?
-            .extract()
+        if style == "smarts" {
+            let w = width.unwrap_or(800);
+            let h = height.unwrap_or(260);
+            return py
+                .import("oxidane._display")?
+                .getattr("rule_svg")?
+                .call1((slf, reactants, w, h))?
+                .extract();
+        }
+        let opts = build_reaction_draw_options(
+            style,
+            width,
+            height,
+            atom_maps,
+            highlight,
+            bond_labels,
+            legend,
+            cleanup,
+            title,
+        )?;
+        let raw = if let Some(reactants) = reactants {
+            let refs: Vec<&MolecularGraph> = reactants.iter().map(|m| &m.inner).collect();
+            slf.inner.apply_to_svg(&refs, &opts)
+        } else {
+            slf.inner.to_svg_with_options(&opts)
+        };
+        Ok(add_white_background(raw))
     }
-    /// Show the template in a Jupyter notebook, or the outcomes when
-    /// ``reactants`` are given. Returns ``None``.
+    /// Show the template (or concrete outcomes when ``reactants`` are given) in
+    /// a Jupyter notebook. Returns ``None``.
     ///
     /// >>> import oxidane as ox
     /// >>> ox.ReactionSmarts("[C:1][OH:2]>>[C:1][O-:2]").plot()  # doctest: +SKIP
-    #[pyo3(signature = (*, reactants=None, width=800, height=260))]
+    #[pyo3(signature = (*, reactants=None, style="scheme", width=None, height=None, atom_maps=None, highlight=true, bond_labels=false, legend=None, cleanup=false, title=None))]
+    #[allow(clippy::too_many_arguments)]
     fn plot(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
         reactants: Option<Vec<PyRef<'_, PyMolecule>>>,
-        width: u32,
-        height: u32,
+        style: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        atom_maps: Option<bool>,
+        highlight: bool,
+        bond_labels: bool,
+        legend: Option<bool>,
+        cleanup: bool,
+        title: Option<String>,
     ) -> PyResult<()> {
-        plot(py, Self::to_svg(slf, py, reactants, width, height)?)
+        plot(
+            py,
+            Self::to_svg(
+                slf,
+                py,
+                reactants,
+                style,
+                width,
+                height,
+                atom_maps,
+                highlight,
+                bond_labels,
+                legend,
+                cleanup,
+                title,
+            )?,
+        )
     }
     fn _repr_svg_(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<String> {
-        Self::to_svg(slf, py, None, 800, 260)
+        Self::to_svg(slf, py, None, "scheme", None, None, None, true, false, None, false, None)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_reaction_draw_options(
+    style: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+    atom_maps: Option<bool>,
+    highlight: bool,
+    bond_labels: bool,
+    legend: Option<bool>,
+    cleanup: bool,
+    title: Option<String>,
+) -> PyResult<ReactionDrawOptions> {
+    let mut opts = match style {
+        "scheme" => ReactionDrawOptions::scheme(),
+        "its" => ReactionDrawOptions::its(),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown reaction drawing style {other:?}; expected 'scheme', 'its', or 'smarts'"
+            )));
+        }
+    };
+    if let Some(w) = width {
+        if w == 0 {
+            return Err(PyValueError::new_err("width and height must be positive"));
+        }
+        opts.draw.width = w;
+    }
+    if let Some(h) = height {
+        if h == 0 {
+            return Err(PyValueError::new_err("width and height must be positive"));
+        }
+        opts.draw.height = h;
+    }
+    opts.draw.cleanup = cleanup;
+    opts.show_atom_maps = atom_maps;
+    opts.highlight_reaction_center = highlight;
+    opts.show_bond_labels = bond_labels;
+    opts.show_legend = legend;
+    opts.title = title;
+    opts.mode = if style == "its" {
+        ReactionDrawMode::Its
+    } else {
+        ReactionDrawMode::Scheme
+    };
+    Ok(opts)
+}
+
+fn add_white_background(raw: String) -> String {
+    raw.replacen(
+        "</title>",
+        "</title><rect width=\"100%\" height=\"100%\" fill=\"white\"/>",
+        1,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (reactants, products, *, style="scheme", width=None, height=None, title=None, atom_maps=None, highlight=true, bond_labels=false, legend=None, cleanup=false))]
+#[allow(clippy::too_many_arguments)]
+fn _reaction_to_svg(
+    reactants: Vec<PyRef<'_, PyMolecule>>,
+    products: Vec<PyRef<'_, PyMolecule>>,
+    style: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+    title: Option<String>,
+    atom_maps: Option<bool>,
+    highlight: bool,
+    bond_labels: bool,
+    legend: Option<bool>,
+    cleanup: bool,
+) -> PyResult<String> {
+    if style != "scheme" && style != "its" {
+        return Err(PyValueError::new_err(format!(
+            "unknown reaction drawing style {style:?}; expected 'scheme' or 'its'"
+        )));
+    }
+    let opts = build_reaction_draw_options(
+        style,
+        width,
+        height,
+        atom_maps,
+        highlight,
+        bond_labels,
+        legend,
+        cleanup,
+        title,
+    )?;
+    let r_refs: Vec<&MolecularGraph> = reactants.iter().map(|m| &m.inner).collect();
+    let p_refs: Vec<&MolecularGraph> = products.iter().map(|m| &m.inner).collect();
+    Ok(add_white_background(reaction_to_svg(
+        &r_refs, &p_refs, &opts,
+    )))
 }
 
 /// The rules a key is made under. The default pools the whole record and
@@ -3332,6 +3492,7 @@ fn _oxidane(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyReactionRecord>()?;
     module.add_class::<Smarts>()?;
     module.add_class::<PyReactionSmarts>()?;
+    module.add_function(wrap_pyfunction!(_reaction_to_svg, module)?)?;
     module.add_class::<aimnet2::PyAimnet2>()?;
     Ok(())
 }

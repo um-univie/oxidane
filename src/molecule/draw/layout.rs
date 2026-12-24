@@ -61,10 +61,18 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
     m: &M,
     cleanup: bool,
 ) -> (Vec<Point>, Vec<Vec<usize>>) {
+    let visible = visibility(m);
+    depiction_with_visibility(m, cleanup, &visible)
+}
+
+pub(super) fn depiction_with_visibility<M: Molecule>(
+    m: &M,
+    cleanup: bool,
+    visible: &[bool],
+) -> (Vec<Point>, Vec<Vec<usize>>) {
     let n = m.len();
     let mut p = vec![(0.0, 0.0); n];
     let mut placed = vec![false; n];
-    let visible = visibility(m);
     // A linear leaf peel avoids ring searches altogether for acyclic graphs.
     let mut degree: Vec<_> = m.atom_bonds().iter().map(|b| b.len()).collect();
     let mut leaves: Vec<_> = (0..n).filter(|&i| degree[i] < 2).collect();
@@ -306,11 +314,11 @@ pub(super) fn depiction_with_cleanup<M: Molecule>(
         }
         offset += max - min + 2.5;
     }
-    stereo::enforce_double_bonds(m, &mut p, &visible);
+    stereo::enforce_double_bonds(m, &mut p, visible);
     if cleanup {
-        super::cleanup::refine(m, &mut p, &visible, &rings);
+        super::cleanup::refine(m, &mut p, visible, &rings);
     }
-    orient_components(m, &mut p, &visible);
+    orient_components(m, &mut p, visible);
     // Hidden ordinary hydrogens retain finite coordinates in atom-index order.
     for i in 0..n {
         if !visible[i]

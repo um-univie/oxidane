@@ -13,7 +13,13 @@ use crate::portable_math::PortableMath;
 use std::fmt::Write;
 mod cleanup;
 mod layout;
+pub(crate) mod reaction;
 mod stereo;
+
+pub use reaction::{
+    ItsAtom, ItsAtomRole, ItsAtomState, ItsBond, ItsBondChange, ItsGraph, ReactionDrawMode,
+    ReactionDrawOptions, reaction_to_svg,
+};
 
 /// SVG layout and presentation settings. Invalid numeric values fall back to defaults.
 #[derive(Debug, Clone)]
@@ -67,7 +73,7 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 impl Rgb {
     /// Light red, the colour used when a highlight names no colour.
     pub const DEFAULT_HIGHLIGHT: Rgb = Rgb(255, 128, 128);
-    fn hex(self) -> String {
+    pub(super) fn hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
 }
@@ -349,7 +355,7 @@ pub trait Draw<M: Molecule> {
 }
 impl<M: Molecule> Draw<M> for M {}
 
-fn visibility<M: Molecule>(m: &M) -> Vec<bool> {
+pub(super) fn visibility<M: Molecule>(m: &M) -> Vec<bool> {
     (0..m.len())
         .map(|i| {
             !(m.atomic_numbers()[i] == 1
@@ -365,14 +371,14 @@ fn visibility<M: Molecule>(m: &M) -> Vec<bool> {
         })
         .collect()
 }
-fn positive(value: f64, default: f64) -> f64 {
+pub(super) fn positive(value: f64, default: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value
     } else {
         default
     }
 }
-fn color(z: u8) -> &'static str {
+pub(super) fn color(z: u8) -> &'static str {
     match z {
         7 => "#2563eb",
         8 => "#dc2626",
@@ -829,7 +835,7 @@ fn render_highlighted<M: Molecule>(
     svg.push_str("</svg>");
     (svg, points)
 }
-fn highlight_layer<M: Molecule>(
+pub(super) fn highlight_layer<M: Molecule>(
     svg: &mut String,
     m: &M,
     h: &Highlights,
@@ -900,7 +906,7 @@ fn highlight_layer<M: Molecule>(
     svg.push_str("</g>");
 }
 /// Escape a custom atom label, keeping `<sub>`/`<sup>` as sub- and superscripts.
-fn label_markup(text: &str) -> String {
+pub(super) fn label_markup(text: &str) -> String {
     escape(text)
         .replace(
             "&lt;sub&gt;",
@@ -914,7 +920,7 @@ fn label_markup(text: &str) -> String {
         .replace("&lt;/sup&gt;", "</tspan>")
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -928,7 +934,7 @@ fn escape(text: &str) -> String {
     out
 }
 #[allow(clippy::too_many_arguments)]
-fn note_layer<M: Molecule>(
+pub(super) fn note_layer<M: Molecule>(
     svg: &mut String,
     m: &M,
     h: &Highlights,
@@ -1001,7 +1007,7 @@ fn note_layer<M: Molecule>(
     }
     svg.push_str("</g>");
 }
-fn line(svg: &mut String, a: (f64, f64), b: (f64, f64), extra: &str) {
+pub(super) fn line(svg: &mut String, a: (f64, f64), b: (f64, f64), extra: &str) {
     write!(
         svg,
         r#"<path d="M {:.2} {:.2} L {:.2} {:.2}"{extra}/>"#,

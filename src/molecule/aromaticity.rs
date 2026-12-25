@@ -622,15 +622,19 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
         }
 
         // Reading an aromatic atom back gives it the π bonds of its default
-        // valence inside the ring. An atom that may hold more there keeps its
-        // place in the ring only if, read back with fewer, it still has a lone
-        // pair to give, as the sulfur of a benzothiadiazole `N=S=N` does. The
-        // tin of a distannene whose Sn=Sn bond lies in a ring has none and
-        // would be read back with unpaired electrons, so it is not aromatic.
-        // An exocyclic S=O, as in a thiophene oxide, is kept by the reader and
-        // does not count. The π bonds an atom may hold in rings are all of its
-        // π bonds less those on exocyclic bonds of one order in every Kekulé
-        // structure, the same for every writing.
+        // valence inside the ring, and never more than one. An atom that holds
+        // more there keeps its place in the ring only if it can do without
+        // them: each π bond it loses hands it back one electron, so the number
+        // lost has to be even, and the pairs are lone pairs of its element, as
+        // the sulfur of a benzothiadiazole `N=S=N` has one. The tin of a
+        // distannene whose Sn=Sn bond lies in a ring and the phosphorus of
+        // `C1=P(=O)...` lose one π bond and would be read back with an unpaired
+        // electron, and each phosphorus of `C1=[P+]=[P+]=CO1` needs two π bonds
+        // in the ring, so none of them is aromatic. An exocyclic S=O, as in a
+        // thiophene oxide, is kept by the reader and does not count. The π
+        // bonds an atom may hold in rings are all of its π bonds less those on
+        // exocyclic bonds of one order in every Kekulé structure, the same for
+        // every writing.
         let units = crate::molecule::pi_system::pi_units(self);
         for (atom, flag) in aromaticity_flags.iter_mut().enumerate() {
             if *flag == AromaticityFlag::NotAromatic {
@@ -651,8 +655,12 @@ pub trait MoleculeAromaticity: MoleculeCore + MoleculeGraph {
                     _ => 0,
                 })
                 .sum();
-            if units[atom].saturating_sub(fixed_outside) > demand
-                && !crate::molecule::pi_system::is_pi_capable(self, atom, 0)
+            let inside = units[atom].saturating_sub(fixed_outside);
+            let cumulated = inside > 1 && demand > 1;
+            let lost = inside.saturating_sub(demand);
+            if cumulated
+                || lost % 2 == 1
+                || lost > 0 && !crate::molecule::pi_system::is_pi_capable(self, atom, 0)
             {
                 *flag = AromaticityFlag::NotAromatic;
             }

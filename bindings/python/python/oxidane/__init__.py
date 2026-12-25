@@ -37,7 +37,10 @@ Molecule = PyMolecule
 MolecularGeometry = PyMolecularGeometry
 __version__ = "0.6.1"
 
-_RENAMED = {"Molecule3D": "MolecularGeometry", "PyMolecule3D": "PyMolecularGeometry"}
+# Former names of the geometry class, deprecated. They are plain aliases, since
+# `from oxidane import *` would raise a warning on names nobody asked for.
+Molecule3D = MolecularGeometry
+PyMolecule3D = PyMolecularGeometry
 
 __all__ = [
     "Molecule", "MolecularGeometry", "PyMolecule", "PyMolecularGeometry", "MolParser",
@@ -48,28 +51,16 @@ __all__ = [
     "CommonSubgraph", "CommonSubgraphMatch", "find_common_edge_subgraph_multi",
     "find_maximum_common_edge_subgraph", "find_maximum_common_induced_subgraph",
     "morgan_fingerprint", "maccs_keys", "tanimoto", "bulk_tanimoto", "descriptors",
-    "Aimnet2", "render_network_svg",
+    "Aimnet2", "render_network_svg", "Molecule3D", "PyMolecule3D",
 ]
 if "generate_isomers" in globals():
     __all__ += ["generate_isomers", "count_isomers"]
 
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    Molecule3D = PyMolecularGeometry
-    PyMolecule3D = PyMolecularGeometry
-else:  # type checkers should still flag unknown names
+if not TYPE_CHECKING:  # type checkers should still flag unknown names
 
     def __getattr__(name):
-        if name in _RENAMED:
-            import warnings
-
-            warnings.warn(
-                f"oxidane.{name} is renamed to oxidane.{_RENAMED[name]}",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            return globals()[_RENAMED[name]]
         from ._hints import message
 
         raise AttributeError(message("module 'oxidane'", name, __all__))

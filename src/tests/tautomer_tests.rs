@@ -2156,3 +2156,72 @@ fn stereo_tests_leave_the_key_with_the_molecule_own_symmetry() {
          [C@@H]4CC=CC[C@H]4[C]3[O])Cc5ccccc5/0,2/1,6/3,3,5/1:0"
     );
 }
+
+/// An atom that would need two π bonds inside a ring, or would lose an odd
+/// number of them there, is not aromatic: written lower case it reads back as
+/// another atom.
+#[test]
+fn cumulated_ring_atoms_keep_a_stable_canonical_smiles() {
+    for smiles in [
+        "C1=[P+]=[P+]=CO1",
+        "[SnH]([N+]1=[C-][P+]#[P+]O1)=C",
+        "C1=2[S+](P(=[P+]=C1)=[OH+])[P+]=2[CH2-]",
+    ] {
+        let canonical = |text: &str| {
+            let molecule = MolecularGraph::from_smiles_single(text).unwrap();
+            crate::graph_algorithms::mol_canonization::canonize_mol(&molecule).to_smiles()
+        };
+        let once = canonical(smiles);
+        assert_eq!(canonical(&once), once, "{smiles}");
+    }
+}
+
+#[test]
+fn every_writing_of_a_nitroxide_has_one_key() {
+    let rules = TautomerRules::new();
+    let key = |smiles: &str| tautomer_key_from_smiles(smiles, &rules).unwrap();
+    let radical = key("CC1(C)CCCC(C)(C)N1[O]");
+    assert_eq!(key("CC1(C)CCCC(C)(C)[N+]1[O-]"), radical);
+    assert_eq!(key("CC1(C)CCCC(C)(C)N1=O"), radical);
+}
+
+/// The charge of a cation two different centres could cancel is left where it
+/// is, whichever centre the atom order puts first.
+#[test]
+fn a_shared_cation_does_not_depend_on_the_atom_order() {
+    let rules = TautomerRules::new();
+    let key = |smiles: &str| tautomer_key_from_smiles(smiles, &rules).unwrap();
+    assert_eq!(key("[2As-]=[N+]=[I-]"), key("[I-]=[N+]=[2As-]"));
+}
+
+/// The nitrogen beside the phosphonium takes the negative charge in every
+/// spelling, and the sulfur keeps its octet.
+#[test]
+fn spellings_of_a_phosphonio_sulfur_diimide_share_one_tautomer() {
+    let rules = TautomerRules::new();
+    let expected = "[S+](=NC)[N-][P+](C)(C)C";
+    for smiles in [
+        "CN=S=N[P+](C)(C)C",
+        "CN=[S+][N-][P+](C)(C)C",
+        "C[N-][S+]=N[P+](C)(C)C",
+        "CN=[S+]N=P(C)(C)C",
+    ] {
+        let normalized = crate::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+        assert_eq!(normalized, expected, "{smiles}");
+    }
+}
+
+/// Unfolding both double bonds of the sulfur would leave `[S+2]` with six
+/// electrons, which reads back with two of them unpaired.
+#[test]
+fn a_normalized_tautomer_keeps_its_key_beside_a_sulfur_diimide_ring() {
+    let rules = TautomerRules::new();
+    for smiles in ["C=1[SH+]N=S=1", "P=1[S+](O)N=S=1"] {
+        let normalized = crate::molecule::tautomer::normalized_smiles(smiles, &rules).unwrap();
+        assert_eq!(
+            tautomer_key_from_smiles(&normalized, &rules).unwrap(),
+            tautomer_key_from_smiles(smiles, &rules).unwrap(),
+            "{smiles}"
+        );
+    }
+}

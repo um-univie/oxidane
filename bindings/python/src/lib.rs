@@ -3469,7 +3469,7 @@ mod isomers {
 fn render_network_svg(py: Python<'_>, spec: &str) -> PyResult<String> {
     use oxidane::network::plot::{NetworkSpec, render_network};
     py.detach(|| NetworkSpec::from_json(spec).and_then(|s| render_network(&s)))
-        .map_err(PyValueError::new_err)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 #[pymodule]

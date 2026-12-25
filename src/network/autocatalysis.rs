@@ -48,9 +48,11 @@
 //! (Sect. 2 of the 2025 paper). Cores are reported in terms of the original
 //! reactions, without intermediates.
 
+use crate::network::NetworkError;
 use crate::network::hyperflow::FlowNetwork;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Limits for [`autocatalytic_cores`].
 #[derive(Clone, Debug, Default)]
@@ -63,12 +65,16 @@ pub struct CoreOptions {
     /// bound, the result is exactly the cores up to that size; without, all
     /// cores.
     pub max_reactions: Option<usize>,
-    /// The most fluffles to assemble before giving up with an error.
+    /// The most fluffles to find before giving up with an error, elementary
+    /// circuits included. This bounds memory. The time is bounded only
+    /// through `max_reactions`: a search may follow many paths that close no
+    /// circuit.
     pub max_fluffles: Option<usize>,
 }
 
 /// One autocatalytic core.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct AutocatalyticCore {
     /// Its species, as network indices, ascending.
     pub species: Vec<usize>,
@@ -111,13 +117,11 @@ fn tally(species: &[usize], excluded: &[bool]) -> Vec<(usize, u32)> {
 }
 
 impl Konig {
-    fn new(net: &FlowNetwork, exclude: &[usize]) -> Result<Self, String> {
+    fn new(net: &FlowNetwork, exclude: &[usize]) -> Result<Self, NetworkError> {
         let n = net.species.len();
         let mut excluded = vec![false; n];
         for &s in exclude {
-            *excluded
-                .get_mut(s)
-                .ok_or_else(|| format!("no species {s} to exclude"))? = true;
+            *excluded.get_mut(s).ok_or(NetworkError::SpeciesIndex(s))? = true;
         }
         let mut graph = Konig {
             reactants: Vec::new(),
@@ -135,7 +139,9 @@ impl Konig {
                 .chain(&reaction.products)
                 .find(|&&s| s >= n)
             {
-                return Err(format!("reaction {r} names species {s}, but there are {n}"));
+                return Err(NetworkError::Invalid(format!(
+                    "reaction {r} names species {s}, but there are {n}"
+                )));
             }
             let reactants = tally(&reaction.reactants, &excluded);
             let products = tally(&reaction.products, &excluded);
@@ -256,7 +262,7 @@ impl Konig {
     }
 
     /// Whether an induced fluffle is autocatalytic.
-    fn autocatalytic(&self, selection: &[(usize, usize)]) -> Result<bool, String> {
+    fn autocatalytic(&self, selection: &[(usize, usize)]) -> Result<bool, NetworkError> {
         hurwitz_unstable(&self.matrix(selection))
     }
 }
@@ -281,13 +287,13 @@ impl Konig {
 /// (Bareiss 1968, Math. Comp. 22, 565), stopped at the first nonpositive
 /// one; every division is exact. `O(n³)`. Errors if an intermediate value
 /// overflows `i128`, far beyond any core of stoichiometric integers.
-fn hurwitz_unstable(a: &[Vec<i128>]) -> Result<bool, String> {
+fn hurwitz_unstable(a: &[Vec<i128>]) -> Result<bool, NetworkError> {
     let n = a.len();
     let mut m: Vec<Vec<i128>> = a
         .iter()
         .map(|row| row.iter().map(|&x| -x).collect())
         .collect();
-    let overflow = || "autocatalysis test: integer overflow".to_string();
+    let overflow = || NetworkError::Limit("integer overflow in the autocatalysis test".into());
     let mut previous: i128 = 1;
     for k in 0..n {
         let d = m[k][k];
@@ -332,6 +338,9 @@ struct Search<'a> {
     feeds: Vec<u32>,
     path: Vec<usize>,
     max_reactions: usize,
+    /// The circuits found by all searches so far, and the most allowed.
+    found: &'a AtomicUsize,
+    max_found: usize,
 }
 
 impl Search<'_> {
@@ -386,7 +395,7 @@ impl Search<'_> {
     /// is found once: its own edges always pass both tests (Thm. 5 of the
     /// 2026 paper). Reaction → species chords are allowed, so the path goes
     /// on past a closing reaction unless the circuit is autocatalytic.
-    fn run(&mut self, start: usize, out: &mut Circuits) -> Result<(), String> {
+    fn run(&mut self, start: usize, out: &mut Circuits) -> Result<(), NetworkError> {
         let graph = self.graph;
         for &(x, _) in &graph.reactants[start] {
             if !self.species[x] {
@@ -410,7 +419,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    fn extend(&mut self, x: usize, out: &mut Circuits) -> Result<(), String> {
+    fn extend(&mut self, x: usize, out: &mut Circuits) -> Result<(), NetworkError> {
         let graph = self.graph;
         let last = *self.path.last().expect("the stem is on the path");
         let reactions_on_path = self.path.len() / 2;
@@ -423,6 +432,9 @@ impl Search<'_> {
                     continue;
                 }
                 if graph.produces(q, x) {
+                    if self.found.fetch_add(1, Ordering::Relaxed) >= self.max_found {
+                        return Err(too_many(self.max_found));
+                    }
                     let selection = self.selection(q);
                     if graph.autocatalytic(&selection)? {
                         out.autocatalytic.push(selection);
@@ -451,8 +463,19 @@ impl Search<'_> {
     }
 }
 
-fn circuits(graph: &Konig, max_reactions: usize) -> Result<Circuits, String> {
-    let found: Vec<Result<Circuits, String>> = (0..graph.reaction_count())
+fn too_many(limit: usize) -> NetworkError {
+    NetworkError::Limit(format!(
+        "more than {limit} fluffles; exclude more species or lower max_reactions"
+    ))
+}
+
+fn circuits(
+    graph: &Konig,
+    max_reactions: usize,
+    max_found: usize,
+) -> Result<Circuits, NetworkError> {
+    let count = AtomicUsize::new(0);
+    let found: Vec<Result<Circuits, NetworkError>> = (0..graph.reaction_count())
         .into_par_iter()
         .map(|start| {
             let (species, reactions) = graph.component(start);
@@ -465,6 +488,8 @@ fn circuits(graph: &Konig, max_reactions: usize) -> Result<Circuits, String> {
                 feeds: vec![0; graph.species_count()],
                 path: Vec::new(),
                 max_reactions,
+                found: &count,
+                max_found,
             };
             search.run(start, &mut out)?;
             Ok(out)
@@ -531,9 +556,10 @@ struct Fluffle {
 fn assemble(
     graph: &Konig,
     circuits: &[Vec<(usize, usize)>],
+    autocatalytic_circuits: usize,
     options: &CoreOptions,
     max_reactions: usize,
-) -> Result<Vec<Vec<(usize, usize)>>, String> {
+) -> Result<Vec<Vec<(usize, usize)>>, NetworkError> {
     let mut edge_index: HashMap<(usize, usize), usize> = HashMap::new();
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for c in circuits {
@@ -625,11 +651,9 @@ fn assemble(
                 }
                 seen.insert(union_edges.clone());
                 if let Some(limit) = options.max_fluffles
-                    && seen.len() > limit
+                    && autocatalytic_circuits + seen.len() > limit
                 {
-                    return Err(format!(
-                        "more than {limit} fluffles; exclude more species or lower max_reactions"
-                    ));
+                    return Err(too_many(limit));
                 }
                 let mut selection: Vec<(usize, usize)> =
                     members(&union_edges).map(|e| edges[e]).collect();
@@ -692,18 +716,26 @@ fn minimal(graph: &Konig, mut candidates: Vec<Vec<(usize, usize)>>) -> Vec<Vec<(
 /// it with `options.max_reactions` on large networks.
 ///
 /// # Errors
-/// If an excluded or reaction species is not in the network, if more than
-/// `options.max_fluffles` fluffles are assembled, or on integer overflow in
+/// If an excluded or reaction species is not in the network, if there are
+/// more than `options.max_fluffles` fluffles, or on integer overflow in
 /// the autocatalysis test.
 pub fn autocatalytic_cores(
     net: &FlowNetwork,
     options: &CoreOptions,
-) -> Result<Vec<AutocatalyticCore>, String> {
+) -> Result<Vec<AutocatalyticCore>, NetworkError> {
     let graph = Konig::new(net, &options.exclude)?;
     let max_reactions = options.max_reactions.unwrap_or(usize::MAX);
-    let circuits = circuits(&graph, max_reactions)?;
+    let max_found = options.max_fluffles.unwrap_or(usize::MAX);
+    let circuits = circuits(&graph, max_reactions, max_found)?;
+    let autocatalytic_circuits = circuits.autocatalytic.len();
     let mut candidates = circuits.autocatalytic;
-    candidates.extend(assemble(&graph, &circuits.other, options, max_reactions)?);
+    candidates.extend(assemble(
+        &graph,
+        &circuits.other,
+        autocatalytic_circuits,
+        options,
+        max_reactions,
+    )?);
     let kept = minimal(&graph, candidates);
 
     let mut cores: Vec<AutocatalyticCore> = kept

@@ -9,7 +9,7 @@ use oxidane::network::autocatalysis::{CoreOptions, autocatalytic_cores};
 use oxidane::network::binary::BINARY_FORMAT_VERSION;
 use oxidane::network::expansion::{ExpansionLimits, expand};
 use oxidane::network::{
-    Canonicalize, NETWORK_FORMAT_VERSION, NetworkError, NetworkFormat, NetworkReaction,
+    Canonicalize, NETWORK_FORMAT_VERSION, NetworkError, NetworkFormat, NetworkReaction, Provenance,
     ReactionNetwork,
 };
 
@@ -23,7 +23,27 @@ fn formose() -> ReactionNetwork {
     };
     let expansion = expand(&formose_rules(Some(MAX_CARBONS)), &start, limits);
     let provenance = serde_json::json!({"method": "expand", "max_carbons": MAX_CARBONS});
+    let provenance = Provenance::new(&provenance).unwrap();
     ReactionNetwork::from_expansion(&expansion, &start, provenance)
+}
+
+/// The formose network with glycolaldehyde written the way an older
+/// canonicaliser might have; its canonical SMILES, and the one written.
+fn stale_formose() -> (ReactionNetwork, String, String) {
+    let mut net = formose();
+    let canonical = net.species[1].clone();
+    let stale = "O=CCO".to_string();
+    assert_ne!(stale, canonical);
+    let sides = net
+        .reactions
+        .iter_mut()
+        .flat_map(|r| r.reactants.iter_mut().chain(&mut r.products));
+    for name in net.species.iter_mut().chain(&mut net.start).chain(sides) {
+        if *name == canonical {
+            name.clone_from(&stale);
+        }
+    }
+    (net, canonical, stale)
 }
 
 #[test]
@@ -77,7 +97,7 @@ fn rates_and_odd_numbers_round_trip_exactly() {
             multiplicity: 3.0,
         }],
         truncated: true,
-        provenance: serde_json::Value::Null,
+        provenance: Provenance::default(),
     };
     let back =
         ReactionNetwork::from_json(&net.to_json(false).unwrap(), Canonicalize::Never).unwrap();
@@ -181,24 +201,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 #[test]
 fn stale_smiles_are_canonicalised_when_asked() {
-    let mut net = formose();
-    let canonical = net.species[1].clone();
-    // Write glycolaldehyde the way an older canonicaliser might have.
-    let stale = "O=CCO".to_string();
-    assert_ne!(stale, canonical);
-    let rename = |s: &mut String| {
-        if *s == canonical {
-            *s = stale.clone();
-        }
-    };
-    net.species.iter_mut().for_each(rename);
-    net.start.iter_mut().for_each(rename);
-    for r in &mut net.reactions {
-        r.reactants
-            .iter_mut()
-            .chain(r.products.iter_mut())
-            .for_each(rename);
-    }
+    let (net, _, stale) = stale_formose();
     let bytes = net.to_bytes().unwrap();
     let kept = ReactionNetwork::from_bytes(&bytes, Canonicalize::Never).unwrap();
     assert!(kept.species.contains(&stale));
@@ -296,4 +299,180 @@ fn sbml_model_ids_are_checked() {
     );
     assert!(net.to_sbml_with_model_id("1bad").is_err());
     assert!(net.to_sbml_with_model_id("a\"b").is_err());
+    // Ids of the compartment, a species and a reaction of this model.
+    for taken in ["c", "M_s0_c", "R_r0"] {
+        assert!(net.to_sbml_with_model_id(taken).is_err(), "{taken}");
+    }
+    assert!(net.to_sbml_with_model_id("M_s999999_c").is_ok());
+}
+
+#[test]
+fn sbml_has_no_empty_lists_and_no_characters_xml_cannot_hold() {
+    let empty = ReactionNetwork::default().to_sbml().unwrap();
+    assert!(!empty.contains("listOfSpecies") && !empty.contains("listOfReactions"));
+    let mut net = ReactionNetwork {
+        species: vec!["CO".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["CO".into()],
+            rule: Some("bell\u{7} and \u{1}".into()),
+            rate: Some(f64::MAX),
+            multiplicity: 1.0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let sbml = net.to_sbml().unwrap();
+    assert!(!sbml.chars().any(|c| c.is_control() && c != '\n'));
+    net.reactions[0].multiplicity = 2.0;
+    assert!(net.to_sbml().is_err(), "the rate constant overflows");
+}
+
+/// Replaces the bytes at `at` and fixes the checksum.
+fn patched(bytes: &[u8], at: usize, new: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    bytes[at..at + new.len()].copy_from_slice(new);
+    let body = bytes.len() - 4;
+    let crc = crc32(&bytes[..body]);
+    bytes[body..].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn binary_files_hold_only_what_can_be_saved_again() {
+    const RATE: f64 = 0.123;
+    let net = ReactionNetwork {
+        species: vec!["CO".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["CO".into()],
+            rate: Some(RATE),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = net.to_bytes().unwrap();
+    let at = bytes
+        .windows(8)
+        .position(|w| w == RATE.to_le_bytes())
+        .unwrap();
+    let broken = patched(&bytes, at, &f64::NAN.to_le_bytes());
+    match ReactionNetwork::from_bytes(&broken, Canonicalize::Never) {
+        Err(NetworkError::Format(m)) => assert!(m.contains("not finite"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A species list with one very long name, referred to over and over: a
+/// megabyte that would become gigabytes in memory.
+#[test]
+fn small_files_do_not_grow_without_limit() {
+    const NAME: usize = 1 << 20;
+    const REFERENCES: usize = (1 << 13) + 1;
+    let net = ReactionNetwork {
+        species: vec!["C".repeat(NAME), "O".into()],
+        reactions: vec![NetworkReaction {
+            products: vec!["O".into(); REFERENCES],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = net.to_bytes().unwrap();
+    let ones: Vec<u8> = std::iter::repeat_n(1u32.to_le_bytes(), REFERENCES)
+        .flatten()
+        .collect();
+    let at = bytes.windows(ones.len()).position(|w| w == ones).unwrap();
+    let hostile = patched(&bytes, at, &vec![0; ones.len()]);
+    match ReactionNetwork::from_bytes(&hostile, Canonicalize::Never) {
+        Err(NetworkError::Limit(_)) => {}
+        other => panic!("{:?}", other.map(|_| "loaded")),
+    }
+}
+
+/// A binary file names the programs whose versions it holds, so a format that
+/// gains or renames a program still reads its older files, as not current.
+#[test]
+fn binary_files_name_their_programs() {
+    const ONE: NetworkFormat = NetworkFormat {
+        json_tag: "other-network",
+        magic: *b"OTHERNET",
+        program: "other",
+        versions: &[("oxidane", "1.0.0")],
+    };
+    const TWO: NetworkFormat = NetworkFormat {
+        versions: &[("oxidane", "1.0.0"), ("other", "2.0.0")],
+        ..ONE
+    };
+    const RENAMED: NetworkFormat = NetworkFormat {
+        versions: &[("renamed", "1.0.0")],
+        ..ONE
+    };
+    let (stale, canonical, written) = stale_formose();
+    let bytes = stale.to_bytes_as(&ONE).unwrap();
+    let load = |format| ReactionNetwork::from_bytes_as(format, &bytes, Canonicalize::IfChanged);
+    assert!(load(&ONE).unwrap().species.contains(&written));
+    for format in [&TWO, &RENAMED] {
+        let read = load(format).unwrap();
+        assert!(read.species.contains(&canonical) && !read.species.contains(&written));
+    }
+}
+
+#[test]
+fn binary_headers_are_checked() {
+    let good = formose().to_bytes().unwrap();
+    let with = |at: usize, value: u32| {
+        let mut bytes = good.clone();
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let body = bytes.len() - 4;
+        let crc = crc32(&bytes[..body]);
+        bytes[body..].copy_from_slice(&crc.to_le_bytes());
+        ReactionNetwork::from_bytes(&bytes, Canonicalize::Never)
+    };
+    const VERSION: usize = 8;
+    const FLAGS: usize = 12;
+    assert!(with(FLAGS, 1).unwrap().truncated);
+    for (at, value, message) in [(VERSION, 0, "version 0"), (FLAGS, 2, "unknown flags")] {
+        match with(at, value) {
+            Err(NetworkError::Format(m)) => assert!(m.contains(message), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Version 1 holds the versions without the programs. It is what kinetane
+/// wrote, and is read with the programs the format lists.
+#[test]
+fn binary_version_1_is_read() {
+    const FORMAT: NetworkFormat = NetworkFormat {
+        json_tag: "other-network",
+        magic: *b"OTHERNET",
+        program: "other",
+        versions: &[("oxidane", "1.0.0"), ("other", "2.0.0")],
+    };
+    const COUNTS_AT: usize = 16;
+    const VERSION_BYTES: usize = 10;
+    const PROGRAMS: usize = 11;
+    let (net, canonical, stale) = stale_formose();
+    let current = net.to_bytes_as(&FORMAT).unwrap();
+    let count = |i: usize| {
+        let at = COUNTS_AT + 4 * i;
+        u32::from_le_bytes(current[at..at + 4].try_into().unwrap()) as usize
+    };
+    let counts_end = COUNTS_AT + 4 * (PROGRAMS + 1);
+    let versions_end = counts_end + 8 * count(PROGRAMS) + count(VERSION_BYTES);
+    let version_1 = |versions: [&str; 2]| {
+        let mut old = current[..COUNTS_AT + 4 * VERSION_BYTES].to_vec();
+        old[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let first = versions[0].len() as u32;
+        let both = first + versions[1].len() as u32;
+        for number in [both, first, both] {
+            old.extend_from_slice(&number.to_le_bytes());
+        }
+        old.extend_from_slice(versions.concat().as_bytes());
+        old.extend_from_slice(&current[versions_end..current.len() - 4]);
+        let crc = crc32(&old);
+        old.extend_from_slice(&crc.to_le_bytes());
+        ReactionNetwork::from_bytes_as(&FORMAT, &old, Canonicalize::IfChanged).unwrap()
+    };
+    assert_eq!(version_1(["1.0.0", "2.0.0"]), net);
+    let older = version_1(["0.9.0", "2.0.0"]);
+    assert!(older.species.contains(&canonical) && !older.species.contains(&stale));
 }

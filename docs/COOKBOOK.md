@@ -526,6 +526,37 @@ fn main() {
 }
 ```
 
+`to_svg` draws the template as a scheme of reactant and product patterns, with
+the changed atoms and bonds coloured. `to_its_svg` draws both sides as one graph,
+the imaginary transition state, in which formed, broken and changed bonds are
+marked. `apply_to_svg` draws every outcome for given reactants. Bonds whose order
+the template leaves open are dotted.
+
+```rust
+use oxidane::prelude::*;
+use oxidane::molecule::draw::ReactionDrawOptions;
+use oxidane::molecule::reaction::ReactionSmarts;
+
+fn main() {
+    let diels_alder = ReactionSmarts::parse(
+        "[C:1]=[C:2]-[C:3]=[C:4].[C:5]=[C:6]>>[C:1]1-[C:2]=[C:3]-[C:4]-[C:5]-[C:6]1",
+    )
+    .unwrap();
+    assert!(diels_alder.to_svg().starts_with("<svg"));
+    assert!(diels_alder.to_its_svg().starts_with("<svg"));
+
+    // The same graph as data.
+    let graph = diels_alder.to_its_graph();
+    assert_eq!(graph.atoms().len(), 6);
+
+    let butadiene = MolecularGraph::from_smiles_single("C=CC=C").unwrap();
+    let ethene = MolecularGraph::from_smiles_single("C=C").unwrap();
+    let options = ReactionDrawOptions::scheme();
+    let outcomes = diels_alder.apply_to_svg(&[&butadiene, &ethene], &options);
+    assert!(outcomes.starts_with("<svg"));
+}
+```
+
 ---
 
 ## 12. Depictions and highlights
@@ -722,7 +753,7 @@ fn networks() {
     use oxidane::network::expansion::{ExpansionLimits, expand};
     use oxidane::network::hyperflow::{FlowQuery, hyperflows};
     use oxidane::network::plot::{NetworkSpec, ReactionNode, SpeciesNode, render_network};
-    use oxidane::network::{Canonicalize, ReactionNetwork};
+    use oxidane::network::{Canonicalize, Provenance, ReactionNetwork};
 
     // Formose chemistry: aldol addition, retro-aldol cleavage and keto-enol
     // isomerization, products capped at five carbons.
@@ -750,7 +781,7 @@ fn networks() {
     let start = ["C=O", "OCC=O"].map(|s| CanonicalMolecule::from_smiles(s).unwrap());
     let limits = ExpansionLimits { max_carbons: Some(MAX_CARBONS), ..Default::default() };
     let expansion = expand(&rules, &start, limits);
-    let net = ReactionNetwork::from_expansion(&expansion, &start, serde_json::Value::Null);
+    let net = ReactionNetwork::from_expansion(&expansion, &start, Provenance::default());
     assert!(net.species.len() > 10 && !net.truncated);
 
     // Save and load again; `load` tells binary from JSON by the first bytes.

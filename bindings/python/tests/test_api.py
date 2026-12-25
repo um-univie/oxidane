@@ -24,6 +24,16 @@ def test_original_api_and_import_names():
     assert mol.to_smiles() == canonical.to_smiles()
 
 
+def test_the_molecules_package_keeps_the_old_names():
+    for old, new in [("Molecule3D", ox.MolecularGeometry), ("PyMolecule3D", ox.PyMolecularGeometry)]:
+        assert getattr(molecules, old) is new
+    from molecules import Molecule3D
+
+    assert Molecule3D is ox.MolecularGeometry
+    with pytest.raises(AttributeError, match="no attribute 'Nonsense'"):
+        molecules.Nonsense
+
+
 @pytest.mark.parametrize("filename", ["pentene.sdf", "cyclohexane.xyz"])
 def test_legacy_file_parsers_and_3d_methods(filename):
     mols = ox.MolParser().parse_file(FIXTURES / filename)

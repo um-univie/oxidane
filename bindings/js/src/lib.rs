@@ -362,26 +362,6 @@ impl MolecularGeometry {
     }
 }
 
-/// Former name of `MolecularGeometry`, deprecated. Only the constructors
-/// remain; they return `MolecularGeometry` objects.
-#[wasm_bindgen(js_name = Molecule3D)]
-pub struct Molecule3D;
-
-#[wasm_bindgen(js_class = Molecule3D)]
-impl Molecule3D {
-    /// Same as `MolecularGeometry.fromXyz`.
-    #[wasm_bindgen(js_name = fromXyz)]
-    pub fn from_xyz(text: &str, charge: Option<i32>) -> Result<Vec<MolecularGeometry>, JsError> {
-        MolecularGeometry::from_xyz(text, charge)
-    }
-
-    /// Same as `MolecularGeometry.fromSdf`.
-    #[wasm_bindgen(js_name = fromSdf)]
-    pub fn from_sdf(text: &str) -> Result<Vec<MolecularGeometry>, JsError> {
-        MolecularGeometry::from_sdf(text)
-    }
-}
-
 /// Tanimoto similarity of two packed fingerprints of the same length:
 /// shared bits over bits set in either (two empty fingerprints: 1).
 #[wasm_bindgen]

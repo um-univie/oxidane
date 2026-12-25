@@ -571,7 +571,7 @@ impl<'a> Trainer<'a> {
                 counted += 1;
             }
         }
-        Ok((counted > 0).then(|| (total / counted as f64) as f32))
+        Ok((counted > 0).then_some((total / counted as f64) as f32))
     }
 
     /// Moves the averaged weights towards the current ones, after a step.

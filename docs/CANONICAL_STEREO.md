@@ -2,9 +2,7 @@
 
 This note describes how `Canonizer::canonize_perceived`
 (`src/graph_algorithms/mol_canonization.rs`) treats stereo descriptors, what
-each step guarantees and what it costs. §7 records the defects of the
-previous design (inversion tests per element, release 0.6.0 to commit e78c16a)
-and the measurements that led to this one.
+each step guarantees and what it costs.
 
 ## 1. Goal
 
@@ -189,76 +187,22 @@ spellings already preserves their descriptors.
   1,3,5-cyclohexanetriol, 1,2,3-trimethylcyclopropane), the pseudo-asymmetric
   centre of 2,3,4-trihydroxyglutaric acid, square-planar platinum, and a
   chain whose 2^11 branch swaps force the gadget path.
-- 3,261 stereo records of the frozen ChEMBL and PubChem sets, 4 random
-  writings each: the writings fall into the same groups as before the
-  change; only the trimethylcyclohexane record changed its descriptors.
-- 10,912 random tetrahedral configurations of the same records against
-  RDKit's standard InChI: no two InChIs share a canonical SMILES. One
-  record (CHEMBL bridgehead nitrogen, `[N@]` against `[N@@]`) gives two
-  strings for one InChI, because InChI ignores nitrogen stereo; the previous
-  design gives the same.
+- 10,912 random tetrahedral configurations of 3,261 ChEMBL and PubChem
+  records against RDKit's standard InChI: no two InChIs share a canonical
+  SMILES. One record (a bridgehead nitrogen, `[N@]` against `[N@@]`) gives two
+  strings for one InChI, because InChI ignores nitrogen stereo.
 - The gadget path on 120 configurations of the 2^11 chain with a
   3,5-dimethylcyclohexyl end: 93 InChIs, 93 canonical SMILES, the same
   grouping.
-- Every changed canonical SMILES of the 10,000 frozen records has the same
-  InChI as before; canonical SMILES of canonical SMILES is unchanged.
 
-Timing (Rust `canon_stdin`, one core of the i7-13700, best of three, parse
-included):
+## 7. Why removals are tested jointly
 
-| | e78c16a | this design |
-|---|---|---|
-| 5,000 ChEMBL records | 1.30 s | 0.44 s |
-| 5,000 PubChem records | 0.47 s | 0.38 s |
-| the 8 slowest ChEMBL/PubChem records of §7.3 | 0.71 s | < 0.01 s |
-
-## 7. The previous design
-
-The previous design tested each tetrahedral centre and double bond by
-labelling the molecule with that descriptor inverted, removed every
-descriptor whose inversion gave the same canonical form, all of one round
-at once, and repeated. Each labelling ran canonaut twice when Aut(*G*) was
-non-trivial, the second time on the gadget graph of all descriptors.
-
-### 7.1 Joint removal loses stereo (faithfulness)
-
-Removing all individually non-stereogenic descriptors of a round at once is
-wrong when two of them are each removable alone but not together. In the
-cis,cis,trans isomer of 1,3,5-trimethylcyclohexane (InChI `/t7-,8-,9-`), the
-two centres of the cis pair are each non-stereogenic: inverting one of them
-gives the same isomer, undone by the rotation that swaps the other two
-centres. Inverting both gives the all-cis isomer. Round 1 removes both; in
-round 2 the third centre is non-stereogenic relative to two unspecified
-centres and goes too. Six of the eight spellings of this isomer canonicalize
-to `CC1CC(C)CC(C)C1`, the unspecified compound. 1,3,5-Cyclohexanetriol and
-1,2,3-trimethylcyclopropane fail the same way. Release 0.6.0 has the same
-defect. The invariance sweep cannot detect it, because every spelling of the
-isomer gives the same (wrong) string.
-
-### 7.2 Higher-order descriptors are never cleaned
-
-A square-planar, trigonal-bipyramidal or octahedral descriptor that no
-arrangement can change, such as `[Pt@SP1](Cl)(Cl)(Cl)Cl`, is kept and comes
-out as one of the equivalent values (`@SP2`).
-
-### 7.3 Cost
-
-Measured on the Python wheel of e78c16a against release 0.6.0 (i7-13700, one
-core, 5,000 ChEMBL and 5,000 PubChem records of the frozen evaluation sets):
-
-| | 0.6.0 | e78c16a |
-|---|---|---|
-| ChEMBL, all records | 8,061/s | 3,855/s |
-| ChEMBL, median record | 76 µs | 84 µs |
-| share of time in the slowest 10 records | 23 % | 55 % |
-| PubChem, all records | 12,245/s | 10,392/s |
-
-Over 3,249 ChEMBL records with stereo, the gadget runs of §5 take 73 % of
-the time, and 76 % of these records trigger them (a phenyl or isopropyl group
-suffices). In CHEMBL6102466 (three-fold symmetric, 39 centres tested, 300 ms)
-the gadget graph has 1,353 vertices against 234, and a gadget run costs 33
-plain runs. The trial in §3, step 3 doubles the cost of every record with a
-cis/trans descriptor. Skipping gadgets for elements fixed with their ligands
-by every generator brought CHEMBL1162367 from 17 to 1.8 ms with no change in
-output over 6 renumberings of 3,261 records.
-
+Testing each element alone and removing all that are not stereogenic at once
+would lose stereo, because two descriptors can each be removable alone but not
+together. In the cis,cis,trans isomer of 1,3,5-trimethylcyclohexane (InChI
+`/t7-,8-,9-`), inverting either centre of the cis pair gives the same isomer,
+undone by the rotation that swaps the other two centres. Inverting both gives
+the all-cis isomer. Removing both would leave the third centre between two
+unspecified ones, where it is not stereogenic either, and the isomer would end
+as `CC1CC(C)CC(C)C1`, the compound without stereo. The witness of §4.2, which
+has to fix every other candidate, rules this out.

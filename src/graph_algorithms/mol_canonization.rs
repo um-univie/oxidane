@@ -1083,7 +1083,7 @@ enum CanonizationError {
 /// elements; above this the configuration is labelled with gadgets
 /// ([`stereo_gadgets`]), whose cost does not grow with the group order. A
 /// gadget labelling of a drug-sized molecule costs about as much as listing a
-/// thousand group elements (ChEMBL timings, `docs/CANONICAL_STEREO.md` §6.3).
+/// thousand group elements (measured on ChEMBL).
 const LARGEST_ENUMERATED_STEREO_GROUP: u128 = 1 << 10;
 
 /// A stereo element: a centre (tetrahedral, allene, square-planar,
@@ -1456,7 +1456,7 @@ enum StereoChoice {
 /// An element is a candidate when every other configuration of it is reached
 /// with the rest unchanged; a candidate goes when each such configuration is
 /// reached by a group element that maps every other candidate to itself
-/// (`docs/CANONICAL_STEREO.md` §7.2).
+/// (`docs/CANONICAL_STEREO.md` §4.2).
 fn removable(
     counts: &[u8],
     current: &[u8],
@@ -1482,7 +1482,7 @@ fn removable(
 
 /// Settles the stereo configuration of a molecule in plain canonical order
 /// whose graph has the symmetries `symmetries`; see
-/// `docs/CANONICAL_STEREO.md` §7.
+/// `docs/CANONICAL_STEREO.md` §4.
 ///
 /// The canonical configuration is the lexicographically smallest image of
 /// the current one under the group, elements in canonical order. When
@@ -1896,7 +1896,7 @@ fn choose_configuration_with_gadgets<T: Molecule + ToSMILES + Clone>(
 
 /// One labelling of a molecule: the plain canonical numbering of its graph,
 /// then its stereo configuration settled on that numbering
-/// (`docs/CANONICAL_STEREO.md` §7). With `settle`, descriptors whose removal
+/// (`docs/CANONICAL_STEREO.md` §4). With `settle`, descriptors whose removal
 /// loses no information are taken off first; each removal is followed by a
 /// new plain labelling, since descriptor types colour the graph. Descriptors
 /// only go, so this ends.

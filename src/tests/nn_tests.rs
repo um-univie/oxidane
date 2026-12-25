@@ -2645,7 +2645,7 @@ fn a_sharded_step_is_the_step_one_thread_takes() {
             .collect();
         let targets = [
             Some(index as f64),
-            (index % 2 == 0).then(|| -(index as f64)),
+            (index % 2 == 0).then_some(-(index as f64)),
         ];
         dataset.push_features(features, &targets, &atom_targets, &[]);
     }

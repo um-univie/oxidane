@@ -76,7 +76,8 @@ test('XYZ and SDF read, with bond orders from the geometry', () => {
   assert.strictEqual(ox.MolecularGeometry.fromSdf(c.toMolblock('ethanol'))[0].toCanonicalSmiles(), 'OCC');
 });
 
-test('the former name Molecule3D still reads XYZ and SDF', () => {
+test('the former name Molecule3D is the same class', () => {
+  assert.strictEqual(ox.Molecule3D, ox.MolecularGeometry);
   const xyz = '3\ncarbon dioxide\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n';
   assert.ok(ox.Molecule3D.fromXyz(xyz)[0] instanceof ox.MolecularGeometry);
   const c = new ox.Molecule('CCO').embed(3);

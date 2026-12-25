@@ -2,7 +2,7 @@
 name = "oxidane-js"
 version = "0.6.1"
 edition = "2024"
-license = "MIT AND Apache-2.0"
+license = "MIT AND Apache-2.0 AND BSD-3-Clause"
 publish = false
 
 [lib]

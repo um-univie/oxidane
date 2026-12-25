@@ -125,6 +125,69 @@ pub fn maximum_matching_from(
     matched
 }
 
+/// Which edges are in some perfect matchings of a simple graph and not in
+/// others. `matched` is a perfect matching of the vertices that have an edge.
+///
+/// Two perfect matchings differ by cycles that alternate between them, so an
+/// edge is one of these exactly if it lies on a cycle that alternates with
+/// respect to `matched` (Berge, Proc. Natl. Acad. Sci. USA 43 (1957) 842). For
+/// an edge `a`--`b` outside the matching with `a` matched to `r`, such a cycle
+/// is that edge, the edge `a`--`r` and an even alternating path from `r` to `b`
+/// that avoids `a`. Edmonds' search from the only free vertex `r` of the graph
+/// without `a` finds every vertex at the end of such a path: these are its
+/// outer vertices. So one search per vertex settles all its edges.
+///
+/// Complexity: `O(V E α(V))`.
+pub(crate) fn alternating_edges(
+    vertex_count: usize,
+    edges: &[(usize, usize)],
+    matched: &[Option<usize>],
+) -> Vec<bool> {
+    let adjacency = Adjacency::from_edges(vertex_count, edges);
+    let mut alternates = vec![false; edges.len()];
+    let mut settled = vec![false; edges.len()];
+    let mut alive = vec![true; edges.len()];
+    let mut matched = matched.to_vec();
+    let mut workspace = SearchWorkspace::new(vertex_count, 0);
+    for vertex in 0..vertex_count {
+        let Some(root) = matched[vertex] else {
+            continue;
+        };
+        let is_open =
+            |&(other, edge): &(usize, usize)| other != root && !settled[edge] && !alternates[edge];
+        if !adjacency[vertex].iter().any(is_open) {
+            continue;
+        }
+        for &(_, edge) in &adjacency[vertex] {
+            alive[edge] = false;
+        }
+        matched[root] = None;
+        let mut search = Search::new(&adjacency, &alive, None, &mut workspace);
+        let path = search.find_augmenting_path(root, &matched);
+        debug_assert_eq!(path, None, "no other vertex is free");
+        for &(other, edge) in &adjacency[vertex] {
+            alive[edge] = true;
+            settled[edge] = true;
+            if other != root && workspace.in_queue[other] {
+                // The cycle also holds the matching edges of both ends.
+                let partner = matched[other];
+                for &(next, cycle_edge) in &adjacency[other] {
+                    if next == vertex || Some(next) == partner {
+                        alternates[cycle_edge] = true;
+                    }
+                }
+                for &(next, cycle_edge) in &adjacency[vertex] {
+                    if next == root {
+                        alternates[cycle_edge] = true;
+                    }
+                }
+            }
+        }
+        matched[root] = Some(vertex);
+    }
+    alternates
+}
+
 /// `(neighbour, edge)` per vertex, every vertex's list in one allocation.
 ///
 /// The f-factor gadget has some seven times the vertices of the problem it
@@ -1640,6 +1703,69 @@ mod workspace_tests {
                     assert_eq!(result[b], Some(a));
                     assert!(edges.contains(&(a.min(b), a.max(b))));
                 }
+            }
+        }
+    }
+
+    /// Every graph on six vertices with a perfect matching: the search gives
+    /// the edges that enumeration finds in some perfect matchings only, from
+    /// whichever matching it starts.
+    #[test]
+    fn alternating_edges_match_enumeration_on_six_vertices() {
+        const VERTICES: usize = 6;
+        const ALL: u32 = (1 << VERTICES) - 1;
+        let pairs: Vec<(usize, usize)> = (0..VERTICES)
+            .flat_map(|a| (a + 1..VERTICES).map(move |b| (a, b)))
+            .collect();
+        // Every perfect matching of the complete graph, as a set of pairs.
+        let covers = |set: u32| {
+            let mut seen = 0u32;
+            for (index, &(a, b)) in pairs.iter().enumerate() {
+                if set >> index & 1 == 1 {
+                    if seen & (1 << a | 1 << b) != 0 {
+                        return false;
+                    }
+                    seen |= 1 << a | 1 << b;
+                }
+            }
+            seen == ALL
+        };
+        let perfect: Vec<u32> = (0..1u32 << pairs.len())
+            .filter(|&set| covers(set))
+            .collect();
+        assert_eq!(perfect.len(), 15);
+        for graph in 0..1u32 << pairs.len() {
+            let inside: Vec<u32> = perfect
+                .iter()
+                .copied()
+                .filter(|&matching| matching & !graph == 0)
+                .collect();
+            let Some(&first) = inside.first() else {
+                continue;
+            };
+            let (any, all) = inside
+                .iter()
+                .fold((0, first), |(any, all), &m| (any | m, all & m));
+            let edges: Vec<usize> = (0..pairs.len())
+                .filter(|&index| graph >> index & 1 == 1)
+                .collect();
+            let list: Vec<(usize, usize)> = edges.iter().map(|&index| pairs[index]).collect();
+            for matching in inside {
+                let mut matched = vec![None; VERTICES];
+                for (index, &(a, b)) in pairs.iter().enumerate() {
+                    if matching >> index & 1 == 1 {
+                        matched[a] = Some(b);
+                        matched[b] = Some(a);
+                    }
+                }
+                let expected: Vec<bool> = edges
+                    .iter()
+                    .map(|&index| (any & !all) >> index & 1 == 1)
+                    .collect();
+                assert_eq!(
+                    super::alternating_edges(VERTICES, &list, &matched),
+                    expected
+                );
             }
         }
     }

@@ -25,6 +25,7 @@ pub mod surge;
 mod tests;
 pub mod vector;
 pub mod volume;
+mod xml;
 
 /// The version of this crate, as in its `Cargo.toml`.
 ///

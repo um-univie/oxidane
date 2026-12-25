@@ -45,11 +45,19 @@ pub use canonical::CanonicalMolecule;
 pub use molecular_geometry::MolecularGeometry;
 pub use molecular_graph::{MolecularGraph, SplitError};
 pub use molecular_system::MolecularSystem;
+pub use neighbor_grid::NeighborGrid;
 
 /// Former name of [`MolecularGeometry`], kept so existing code still builds.
 #[deprecated(since = "0.7.0", note = "renamed to `MolecularGeometry`")]
 pub type Molecule3D = MolecularGeometry;
-pub use neighbor_grid::NeighborGrid;
+
+/// Former path of [`molecular_geometry`], kept so existing code still builds.
+#[deprecated(since = "0.7.0", note = "renamed to `molecular_geometry`")]
+pub mod molecule3d {
+    #[allow(deprecated)]
+    pub use super::Molecule3D;
+    pub use super::molecular_geometry::*;
+}
 
 pub use crate::{
     atom::Atom,

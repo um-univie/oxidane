@@ -5,6 +5,7 @@ use crate::molecule::crippen::crippen_descriptors;
 use crate::molecule::descriptors::MolecularDescriptors;
 use crate::molecule::molecular_graph::MolecularGraph;
 use crate::prelude::*;
+use chemistry_consts::ELECTRON_MASS_AMU;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -204,17 +205,27 @@ impl CanonicalMolecule {
         self.inner.graph.charges().iter().map(|&c| c as i32).sum()
     }
 
-    /// Mass-to-charge ratio (m/z): monoisotopic mass of the charged ion divided by charge |z|.
-    /// In mass spectrometry, m/z represents mass per unit elementary charge (Th = u / e).
+    /// Mass-to-charge ratio (m/z) of the ion in Da per elementary charge: its
+    /// monoisotopic mass divided by |z|.
+    ///
+    /// The mass of an ion is that of its atoms without the electrons it has
+    /// lost, or with those it has gained. A neutral molecule is taken as the
+    /// cation left when it loses `default_charge` electrons (at least one),
+    /// the M⁺• of electron ionisation.
+    ///
+    /// ```
+    /// use oxidane::molecule::CanonicalMolecule;
+    ///
+    /// let ammonium = CanonicalMolecule::from_smiles("[NH4+]").unwrap();
+    /// assert!((ammonium.mz(1) - 18.03383).abs() < 1e-5);
+    /// ```
     #[inline]
     pub fn mz(&self, default_charge: usize) -> f64 {
-        let charge = self.formal_charge().unsigned_abs() as usize;
-        let z = if charge == 0 {
-            default_charge.max(1)
-        } else {
-            charge
+        let charge = match self.formal_charge() {
+            0 => default_charge.max(1) as f64,
+            charge => f64::from(charge),
         };
-        self.monoisotopic_mass() / (z as f64)
+        (self.monoisotopic_mass() - charge * ELECTRON_MASS_AMU) / charge.abs()
     }
 
     /// Nominal integer mass-to-charge ratio (m/z): rounded integer value of monoisotopic mass / |z|.
@@ -357,13 +368,16 @@ impl CanonicalMolecule {
     }
 
     /// Renders an arbitrary SMILES string to SVG using oxidane.
+    ///
+    /// # Errors
+    /// If the SMILES does not parse or has no atoms.
     pub fn render_smiles_to_svg(
         smiles: &str,
         options: Option<&DrawOptions>,
-    ) -> Result<String, String> {
-        let fragments = MolecularGraph::from_smiles(smiles).map_err(|e| format!("{e:?}"))?;
+    ) -> Result<String, SMILESParseError> {
+        let fragments = MolecularGraph::from_smiles(smiles)?;
         if fragments.is_empty() {
-            return Err("Empty SMILES fragments".to_string());
+            return Err(SMILESParseError::NoMolecules);
         }
         let molecule = if fragments.len() == 1 {
             fragments.into_iter().next().unwrap()

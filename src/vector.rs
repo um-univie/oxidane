@@ -939,6 +939,115 @@ impl Display for Vector3D {
     }
 }
 
+impl From<[f64; 3]> for Vector3D {
+    fn from(array: [f64; 3]) -> Self {
+        Vector3D::from_vec(&array)
+    }
+}
+
+impl From<(f64, f64, f64)> for Vector3D {
+    fn from(tuple: (f64, f64, f64)) -> Self {
+        Vector3D::new(tuple.0, tuple.1, tuple.2)
+    }
+}
+
+/// A point in four dimensions: three real ones and the temporary fourth the
+/// embedder uses to get chirality right.
+///
+/// Distance geometry in four dimensions is the classic trick, and it is the
+/// one thing `embed` has always documented as missing. A stereocentre that
+/// comes out of the initial embedding with the wrong handedness cannot be
+/// fixed in three dimensions without dragging a substituent straight through
+/// the other three -- the barrier is exactly the strain the refinement is
+/// trying to remove, so the centre stays wrong, or it goes right and the
+/// geometry around it stays bad. In four dimensions the same motion is a
+/// rotation through `w` with nothing in the way: the chirality term costs
+/// nothing to satisfy while `w` is free, and the structure is then squeezed
+/// back down to three dimensions with the handedness already correct.
+///
+/// Not a general-purpose vector type. It has what the
+/// minimiser needs and the projection back to three dimensions, and nothing
+/// else -- everything else in this crate is three-dimensional.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Vector4D {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub w: f64,
+}
+
+impl Vector4D {
+    pub fn new(x: f64, y: f64, z: f64, w: f64) -> Self {
+        Vector4D { x, y, z, w }
+    }
+
+    /// The three real dimensions, dropping `w`.
+    pub fn xyz(&self) -> Vector3D {
+        Vector3D::new(self.x, self.y, self.z)
+    }
+
+    /// `xyz` from a [`Vector3D`], with `w` alongside.
+    pub fn from_xyz(point: Vector3D, w: f64) -> Self {
+        Vector4D::new(point.x, point.y, point.z, w)
+    }
+
+    pub fn dot(&self, other: &Self) -> f64 {
+        self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+    }
+}
+
+impl Add for Vector4D {
+    type Output = Vector4D;
+    fn add(self, other: Vector4D) -> Vector4D {
+        Vector4D::new(
+            self.x + other.x,
+            self.y + other.y,
+            self.z + other.z,
+            self.w + other.w,
+        )
+    }
+}
+
+impl Sub for Vector4D {
+    type Output = Vector4D;
+    fn sub(self, other: Vector4D) -> Vector4D {
+        Vector4D::new(
+            self.x - other.x,
+            self.y - other.y,
+            self.z - other.z,
+            self.w - other.w,
+        )
+    }
+}
+
+impl Mul<f64> for Vector4D {
+    type Output = Vector4D;
+    fn mul(self, scalar: f64) -> Vector4D {
+        Vector4D::new(
+            self.x * scalar,
+            self.y * scalar,
+            self.z * scalar,
+            self.w * scalar,
+        )
+    }
+}
+
+impl Neg for Vector4D {
+    type Output = Vector4D;
+    fn neg(self) -> Vector4D {
+        Vector4D::new(-self.x, -self.y, -self.z, -self.w)
+    }
+}
+
+impl AddAssign for Vector4D {
+    fn add_assign(&mut self, other: Self) {
+        self.x += other.x;
+        self.y += other.y;
+        self.z += other.z;
+        self.w += other.w;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1166,114 +1275,5 @@ mod tests {
         assert!((v.length() - 1.0).abs() < EPSILON);
         let projected = Vector3D::new(1.0, 1.0, 0.0).project_onto(&v);
         assert_eq!(projected, Vector3D::new(1.0, 0.0, 0.0));
-    }
-}
-
-impl From<[f64; 3]> for Vector3D {
-    fn from(array: [f64; 3]) -> Self {
-        Vector3D::from_vec(&array)
-    }
-}
-
-impl From<(f64, f64, f64)> for Vector3D {
-    fn from(tuple: (f64, f64, f64)) -> Self {
-        Vector3D::new(tuple.0, tuple.1, tuple.2)
-    }
-}
-
-/// A point in four dimensions: three real ones and the temporary fourth the
-/// embedder uses to get chirality right.
-///
-/// Distance geometry in four dimensions is the classic trick, and it is the
-/// one thing `embed` has always documented as missing. A stereocentre that
-/// comes out of the initial embedding with the wrong handedness cannot be
-/// fixed in three dimensions without dragging a substituent straight through
-/// the other three -- the barrier is exactly the strain the refinement is
-/// trying to remove, so the centre stays wrong, or it goes right and the
-/// geometry around it stays bad. In four dimensions the same motion is a
-/// rotation through `w` with nothing in the way: the chirality term costs
-/// nothing to satisfy while `w` is free, and the structure is then squeezed
-/// back down to three dimensions with the handedness already correct.
-///
-/// Not a general-purpose vector type. It has what the
-/// minimiser needs and the projection back to three dimensions, and nothing
-/// else -- everything else in this crate is three-dimensional.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct Vector4D {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub w: f64,
-}
-
-impl Vector4D {
-    pub fn new(x: f64, y: f64, z: f64, w: f64) -> Self {
-        Vector4D { x, y, z, w }
-    }
-
-    /// The three real dimensions, dropping `w`.
-    pub fn xyz(&self) -> Vector3D {
-        Vector3D::new(self.x, self.y, self.z)
-    }
-
-    /// `xyz` from a [`Vector3D`], with `w` alongside.
-    pub fn from_xyz(point: Vector3D, w: f64) -> Self {
-        Vector4D::new(point.x, point.y, point.z, w)
-    }
-
-    pub fn dot(&self, other: &Self) -> f64 {
-        self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
-    }
-}
-
-impl Add for Vector4D {
-    type Output = Vector4D;
-    fn add(self, other: Vector4D) -> Vector4D {
-        Vector4D::new(
-            self.x + other.x,
-            self.y + other.y,
-            self.z + other.z,
-            self.w + other.w,
-        )
-    }
-}
-
-impl Sub for Vector4D {
-    type Output = Vector4D;
-    fn sub(self, other: Vector4D) -> Vector4D {
-        Vector4D::new(
-            self.x - other.x,
-            self.y - other.y,
-            self.z - other.z,
-            self.w - other.w,
-        )
-    }
-}
-
-impl Mul<f64> for Vector4D {
-    type Output = Vector4D;
-    fn mul(self, scalar: f64) -> Vector4D {
-        Vector4D::new(
-            self.x * scalar,
-            self.y * scalar,
-            self.z * scalar,
-            self.w * scalar,
-        )
-    }
-}
-
-impl Neg for Vector4D {
-    type Output = Vector4D;
-    fn neg(self) -> Vector4D {
-        Vector4D::new(-self.x, -self.y, -self.z, -self.w)
-    }
-}
-
-impl AddAssign for Vector4D {
-    fn add_assign(&mut self, other: Self) {
-        self.x += other.x;
-        self.y += other.y;
-        self.z += other.z;
-        self.w += other.w;
     }
 }

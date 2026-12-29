@@ -448,13 +448,18 @@ fn a_contested_anion_beside_a_rival_fold_settles() {
 /// Totals no structure can hold are refused at once, without overflowing.
 #[test]
 fn impossible_key_totals_are_refused() {
+    // The same fields with possible totals are read, so the keys below are
+    // refused for their totals and not for their format.
+    for key in ["p|[O]C|0|1", "[O]C|0|1:0"] {
+        assert!(structure_from_tautomer_key(key).is_ok(), "{key}");
+    }
     for key in [
-        "p/[O]C/0/9223372036854775807",
-        "p/[O]C/0/-9223372036854775808",
-        "[O]C/0/4294967295:0",
-        "[O]C/0/1:-2147483648",
-        "[O]C/0/1:0:4294967295",
-        "[O+127]C/0,1/0:1",
+        "p|[O]C|0|9223372036854775807",
+        "p|[O]C|0|-9223372036854775808",
+        "[O]C|0|4294967295:0",
+        "[O]C|0|1:-2147483648",
+        "[O]C|0|1:0:4294967295",
+        "[O+127]C|0,1|0:1",
     ] {
         assert!(structure_from_tautomer_key(key).is_err(), "{key}");
     }
@@ -464,7 +469,7 @@ fn impossible_key_totals_are_refused() {
 /// placement; the search must not walk through all of them to find that out.
 #[test]
 fn a_key_without_a_structure_uses_up_its_work_and_stops() {
-    let key = format!("{}/{}/0:0", ["[O]P([O])[O]"; 12].join("."), "0");
+    let key = format!("{}|{}|0:0", ["[O]P([O])[O]"; 12].join("."), "0");
     assert!(structure_from_tautomer_key_within(&key, 200_000).is_err());
 }
 
@@ -478,7 +483,7 @@ fn a_key_per_component_round_trips_through_smiles() {
         ..TautomerRules::default()
     };
     let key = tautomer_key_from_smiles("CC(=O)N.O=c1cccc[nH]1", &rules).unwrap();
-    assert!(key.starts_with("h/"), "{key}");
+    assert!(key.starts_with("h|"), "{key}");
     let read = structure_from_tautomer_key(&key).unwrap();
     assert_eq!(
         tautomer_key_from_smiles(&read.to_smiles(), &rules).unwrap(),

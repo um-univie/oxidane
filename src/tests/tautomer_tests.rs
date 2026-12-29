@@ -708,7 +708,7 @@ fn ionizable_endpoints_merge_a_zwitterion_with_its_neutral_form() {
     }
     // The marker says which relation was asked for, so the two cannot be
     // compared against each other by accident.
-    assert!(ionized("NCC(=O)O").starts_with("i/"));
+    assert!(ionized("NCC(=O)O").starts_with("i|"));
 }
 
 /// What the wider relation still refuses to merge: anything the formula tells
@@ -974,7 +974,7 @@ fn a_geometry_stands_beside_more_protons_than_the_sites_take() {
 fn the_key_writes_the_component_totals_once() {
     // Two carboxyl groups, one proton and one charge between them.
     let monoanion = key("OC(=O)CCC(=O)[O-]");
-    let fields: Vec<&str> = monoanion.split('/').collect();
+    let fields: Vec<&str> = monoanion.split('|').collect();
     // The SMILES, a field per group, and the totals.
     assert_eq!(fields.len(), 4, "{monoanion}");
     assert_eq!(fields[1], "0,0");
@@ -1336,11 +1336,11 @@ fn keys_say_which_rules_made_them() {
     };
     assert_eq!(key("c1ccccc1"), "c1ccccc1");
     for (rules, marker) in [
-        (TautomerRules::with_carbon_endpoints(), "c/"),
-        (TautomerRules::with_ionizable_endpoints(), "i/"),
-        (TautomerRules::with_charge_reduction(), "p/"),
-        (TautomerRules::heteroatom_only(), "h/"),
-        (both, "ci/"),
+        (TautomerRules::with_carbon_endpoints(), "c|"),
+        (TautomerRules::with_ionizable_endpoints(), "i|"),
+        (TautomerRules::with_charge_reduction(), "p|"),
+        (TautomerRules::heteroatom_only(), "h|"),
+        (both, "ci|"),
     ] {
         let marked = tautomer_key_from_smiles("CC(=O)N", &rules).expect("the SMILES parses");
         assert!(marked.starts_with(marker), "{marked}");
@@ -2153,7 +2153,7 @@ fn stereo_tests_leave_the_key_with_the_molecule_own_symmetry() {
     assert_eq!(
         key("C1C=CC[C@@H]2[C@@H]1C(=O)N(C2=O)[C@@H](CC3=CC=CC=C3)C(=O)OCC(=O)NC4=CC=CC5=CC=CC=C54"),
         "O(C[C]([O])[N][C]1[CH][CH][CH][C]2[CH][CH][CH][CH][C]12)[C]([O])[C@@H](N3[C]([O])\
-         [C@@H]4CC=CC[C@H]4[C]3[O])Cc5ccccc5/0,2/1,6/3,3,5/1:0"
+         [C@@H]4CC=CC[C@H]4[C]3[O])Cc5ccccc5|0,2|1,6|3,3,5|1:0"
     );
 }
 

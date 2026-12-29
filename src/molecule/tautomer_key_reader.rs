@@ -22,7 +22,9 @@ use crate::molecule::base::charge_valency_shift;
 use crate::molecule::bond::BondOrder;
 use crate::molecule::experimental::MoleculeExperimental;
 use crate::molecule::matching::degree_constrained_subgraph;
-use crate::molecule::tautomer::{TautomerRules, normalize, tautomer_key, tautomer_key_from_smiles};
+use crate::molecule::tautomer::{
+    KEY_FIELD_SEPARATOR, TautomerRules, normalize, tautomer_key, tautomer_key_from_smiles,
+};
 use crate::prelude::*;
 use chemistry_consts::ElementProperties;
 
@@ -118,7 +120,7 @@ pub fn structure_from_tautomer_key(key: &str) -> Result<MolecularGraph, KeyReadE
 ///     KeyReadError, structure_from_tautomer_key_within,
 /// };
 ///
-/// let key = "[O][C]1[CH][CH][CH][CH][N]1/0,6/1:0";
+/// let key = "[O][C]1[CH][CH][CH][CH][N]1|0,6|1:0";
 /// assert_eq!(
 ///     structure_from_tautomer_key_within(key, 10).unwrap_err(),
 ///     KeyReadError::WorkLimit,
@@ -172,13 +174,11 @@ fn read_key(key: &str, budget: &mut Budget) -> Option<MolecularGraph> {
     None
 }
 
-/// The rules a key can have been written under, with the rest of the key. A
-/// SMILES may itself begin like a prefix (`c/C=C`), so the unprefixed reading
-/// is always offered as well.
+/// The rules a key was written under, with the rest of the key. No SMILES
+/// contains [`KEY_FIELD_SEPARATOR`], and no prefix is a SMILES of its own, so
+/// a first field that spells a prefix is one.
 fn readings_of_prefix(key: &str) -> Vec<(TautomerRules, &str)> {
-    let mut readings = Vec::new();
-    if let Some(slash) = key.find('/') {
-        let prefix = &key[..slash];
+    if let Some((prefix, rest)) = key.split_once(KEY_FIELD_SEPARATOR) {
         let valid = !prefix.is_empty()
             && prefix.len() <= 2
             && prefix.chars().enumerate().all(|(index, c)| match c {
@@ -200,11 +200,10 @@ fn readings_of_prefix(key: &str) -> Vec<(TautomerRules, &str)> {
                 },
                 ..defaults
             };
-            readings.push((rules, &key[slash + 1..]));
+            return vec![(rules, rest)];
         }
     }
-    readings.push((TautomerRules::default(), key));
-    readings
+    vec![(TautomerRules::default(), key)]
 }
 
 /// Totals as written: mobile hydrogens, charge and unpaired electrons, or for
@@ -250,36 +249,31 @@ fn parse_group_field(field: &str) -> Option<Vec<usize>> {
     field.split(',').map(|name| name.parse().ok()).collect()
 }
 
-/// Every split of `body` into skeleton SMILES, group fields and totals that the
-/// field syntax allows, with no groups first.
-/// A reading of a key body: skeleton SMILES, group fields, totals.
+/// A key body split into skeleton SMILES, group fields and totals.
 type FieldReading<'a> = (&'a str, Vec<Vec<usize>>, Option<WrittenTotals>);
 
+/// The fields of `body`: the skeleton alone for a key with nothing mobile, and
+/// otherwise the skeleton, one field per group and the totals. Empty when the
+/// fields do not parse.
 fn readings_of_fields(body: &str, reduced: bool) -> Vec<FieldReading<'_>> {
-    let mut readings = vec![(body, Vec::new(), None)];
-    let segments: Vec<&str> = body.split('/').collect();
-    let Some(&last) = segments.last() else {
-        return readings;
+    let segments: Vec<&str> = body.split(KEY_FIELD_SEPARATOR).collect();
+    let [skeleton, groups @ .., totals] = segments.as_slice() else {
+        return vec![(body, Vec::new(), None)];
     };
-    let Some(totals) = parse_totals(last, reduced) else {
-        return readings;
+    let Some(totals) = parse_totals(totals, reduced) else {
+        return Vec::new();
     };
-    let mut fields = Vec::new();
-    for end in (1..segments.len()).rev() {
-        // `segments[end..]` without the totals are group fields.
-        if end < segments.len() - 1 {
-            match parse_group_field(segments[end]) {
-                Some(field) => fields.insert(0, field),
-                None => break,
-            }
-        }
-        if !fields.is_empty() {
-            let skeleton_end: usize =
-                segments[..end].iter().map(|s| s.len() + 1).sum::<usize>() - 1;
-            readings.push((&body[..skeleton_end], fields.clone(), Some(totals)));
-        }
+    let Some(fields) = groups
+        .iter()
+        .map(|field| parse_group_field(field))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    if fields.is_empty() {
+        return Vec::new();
     }
-    readings
+    vec![(*skeleton, fields, Some(totals))]
 }
 
 fn read_body(

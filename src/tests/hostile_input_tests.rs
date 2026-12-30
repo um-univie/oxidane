@@ -345,6 +345,18 @@ mod fuzzing_finds {
     }
 
     #[test]
+    fn a_remaining_charge_on_terminal_chalcogens_stays_on_the_most_electronegative() {
+        // One charge, an oxide and a sulfide on one sulfur: the semipolar form
+        // folds the sulfur, as the tautomer model would place the charge.
+        let separated = MolecularGraph::from_smiles_single("C[S+]([O-])[S-]").unwrap();
+        let expected = MolecularGraph::from_smiles_single("CS(=S)[O-]").unwrap();
+        assert_eq!(
+            crate::molecule::tautomer::semipolar_normal_form(&separated).to_canonical_smiles(),
+            expected.to_canonical_smiles()
+        );
+    }
+
+    #[test]
     fn a_polysulfide_chain_keeps_its_key_when_normalized() {
         // An anionic sulfur inside the chain is no end of a semipolar bond.
         use crate::molecule::tautomer::{normalized_smiles, tautomer_key_from_smiles};

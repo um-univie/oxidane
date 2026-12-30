@@ -246,10 +246,12 @@ number, and `carbon_endpoints`, `ionizable_endpoints`, `threads` and
 - `canonical_smiles` is invariant under atom order.
 - `tautomer_key` is identical for all tautomers of a compound. It consists of
   the canonical SMILES of the skeleton with mobile hydrogens and bond orders
-  removed, followed by `/`-separated fields describing where they may be
+  removed, followed by `|`-separated fields describing where they may be
   placed. A molecule without mobile hydrogens keys to its canonical SMILES.
   The key is an identifier and is not meant to be parsed back into a
-  structure.
+  structure. For densely charged structures with a double bond between two
+  positively charged atoms it can depend on the atom order; no record of
+  PubChem is known to be affected.
 - `canonical_tautomer` is a concrete structure: the tautomer to which every
   member of the class normalizes, written as canonical SMILES, with the same
   key as the input. Among the forms of a class it selects the one with the
@@ -278,7 +280,7 @@ this behaviour:
   exchange hydrogens, which merges compounds that are not tautomers and
   dearomatizes an aromatic ring in about a third of a PubChem sample.
 
-Keys computed with non-default options carry a prefix (`p/`, `h/`, `c/`, ...)
+Keys computed with non-default options carry a prefix (`p|`, `h|`, `c|`, ...)
 and therefore cannot be confused with default keys. `canonical_tautomer`
 normalizes heteroatom tautomers by default; with `ionizable_endpoints=True` it
 also neutralizes zwitterions by moving the proton. For an existing molecule,

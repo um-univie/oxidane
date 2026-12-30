@@ -1167,9 +1167,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
     ///
     /// Aromatic centres are left as they are; their bonds are decided by the
     /// ring. Which of several equivalent partners takes the bond does not
-    /// matter, the results being isomorphic; between different partners the
-    /// lighter element, then the lighter isotope, goes first, which depends
-    /// on the atoms alone.
+    /// matter, the results being isomorphic. Between different partners a
+    /// remaining charge goes where the usual ranking of resonance structures
+    /// puts it: a terminal chalcogen takes a double bond before a nitrogen,
+    /// and otherwise a negative charge stays on the more electronegative atom
+    /// (a positive centre folds sulfur before oxygen, a negative one gives
+    /// its charge to oxygen before sulfur), then on the heavier isotope. All
+    /// of this depends on the atoms alone.
     fn normalize_semipolar_bonds(&mut self) {
         // Two rules share the work: the period rule for terminal partners and
         // [`CoreInternals::fold_charge_separated_bonds`] for the rest (ylides,
@@ -1432,10 +1436,13 @@ pub(crate) trait CoreInternals: MoleculeCore {
                     // A chalcogen before a nitrogen, as at a nitrogen centre:
                     // a sulfonamide anion deposited `S(=O)(=O)[N-]` keeps its
                     // charge on the nitrogen when read charge-separated too.
+                    // Among the chalcogens the charge stays on the most
+                    // electronegative one, so the heaviest takes the bond:
+                    // `C[S+]([O-])[S-]` is `CS(=S)[O-]`.
                     .min_by_key(|&target| {
                         (
                             self.get_atomic_number(target) == 7,
-                            self.get_atomic_number(target),
+                            std::cmp::Reverse(self.get_atomic_number(target)),
                             isotope(self, target),
                         )
                     })
@@ -1526,9 +1533,10 @@ pub(crate) trait CoreInternals: MoleculeCore {
     /// 1. **Fewest formal charges.** A positive atom of P, S, Cl, As, Se, Br,
     ///    Sb, Te or I takes a double bond from as many singly bonded anionic
     ///    neighbours as its charge allows, provided both atoms end at a valence
-    ///    their element has. The most electronegative neighbours keep their
-    ///    charge: a carbanion is folded before an amide nitrogen, and that
-    ///    before an oxide.
+    ///    their element has. Terminal oxygen, sulfur and selenium partners
+    ///    have taken their double bonds in the period rule before this runs;
+    ///    of the neighbours left, the most electronegative keeps its charge,
+    ///    so a carbanion is folded before an amide nitrogen.
     /// 2. **At equal charge, the positive charge on the less electronegative
     ///    atom.** A cationic nitrogen or oxygen double bonded to a neutral atom
     ///    of that list gives the charge to it: `CP(C)(C)=[NH+]C` is the

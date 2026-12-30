@@ -35,7 +35,7 @@ from ._files import process_file
 
 Molecule = PyMolecule
 MolecularGeometry = PyMolecularGeometry
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 # Former names of the geometry class, deprecated. They are plain aliases, since
 # `from oxidane import *` would raise a warning on names nobody asked for.

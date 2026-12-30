@@ -167,7 +167,7 @@ pub struct TautomerRules {
     /// any group and stay in the skeleton. Protons are only gained or lost at
     /// the sites a hydrogen can move between, so `[CH3-]` is still not methane.
     /// Implies [`TautomerRules::ionizable_endpoints`]. Keys made this way start
-    /// with `p/`.
+    /// with `p|`.
     ///
     /// Only the key reads it. [`normalize`] still keeps the charges it was
     /// given.
@@ -193,6 +193,12 @@ impl Default for TautomerRules {
     }
 }
 
+/// Separates the fields of a tautomer key: the rule prefix, the skeleton SMILES,
+/// one field per tautomeric group and the totals. ASCII, and a character no
+/// SMILES contains, so a key splits into its fields without trying readings:
+/// `/` would not do, since SMILES uses it for bond directions.
+pub const KEY_FIELD_SEPARATOR: char = '|';
+
 impl TautomerRules {
     /// What a key made under these rules is prefixed with: nothing under the
     /// default rules, so a record with nothing mobile keys to its plain
@@ -217,7 +223,7 @@ impl TautomerRules {
         if carbon.is_empty() && charges.is_empty() {
             String::new()
         } else {
-            format!("{carbon}{charges}/")
+            format!("{carbon}{charges}{KEY_FIELD_SEPARATOR}")
         }
     }
 
@@ -230,7 +236,7 @@ impl TautomerRules {
     /// Heteroatom tautomers only, each component on its own: a zwitterion and
     /// its neutral form, or the two halves of a salt with the proton on either,
     /// key apart. What the default key was before it pooled the whole record.
-    /// Keys start with `h/`.
+    /// Keys start with `h|`.
     pub fn heteroatom_only() -> Self {
         Self {
             whole_record: false,
@@ -258,7 +264,7 @@ impl TautomerRules {
 
     /// Every heteroatom admitted as an endpoint, each component pooled on its
     /// own -- a zwitterion with its neutral form, but not one part of a salt
-    /// with another. Keys start with `i/`.
+    /// with another. Keys start with `i|`.
     pub fn with_ionizable_endpoints() -> Self {
         Self {
             ionizable_endpoints: true,
@@ -2187,8 +2193,8 @@ fn remap(mut groups: TautomericGroups, removed: &[usize]) -> TautomericGroups {
 
 /// A canonical string that every tautomer of `molecule` shares.
 ///
-/// The canonical SMILES of the erased skeleton; then one `/`-separated field
-/// per tautomeric group, naming that group's endpoints by canonical atom
+/// The canonical SMILES of the erased skeleton; then one field per tautomeric
+/// group, each after a [`KEY_FIELD_SEPARATOR`], naming that group's endpoints by canonical atom
 /// position; then one last field, `hydrogens:charge`, for the component as a
 /// whole, with `:electrons` after it where any are unpaired. A molecule with no
 /// tautomeric group gets its plain canonical SMILES and no suffix, so keys for
@@ -2197,6 +2203,14 @@ fn remap(mut groups: TautomericGroups, removed: &[usize]) -> TautomericGroups {
 /// The totals are the component's rather than each group's because a proton
 /// moves between two acidic sites as readily as within one; see
 /// [`TautomericGroups::totals`] for what that merges and what it does not.
+///
+/// # Limitations
+///
+/// Semipolar bonds are merged by local rules, not by an exact search. Where two
+/// positively charged atoms share a double bond and compete for the same
+/// anions, as in `[S-][P+]=1[SeH+][P+]=1[O-]`, the key can depend on the atom
+/// order. This affects about 3 in 100,000 randomly generated molecules that are
+/// densely charged, and no record of PubChem.
 ///
 /// ```
 /// use oxidane::prelude::*;
@@ -2214,7 +2228,7 @@ fn remap(mut groups: TautomericGroups, removed: &[usize]) -> TautomericGroups {
 /// // Rules other than the default say so, so that keys from different
 /// // relations are never compared by accident.
 /// let carbon = TautomerRules::with_carbon_endpoints();
-/// assert!(tautomer_key(&amide, &carbon).starts_with("c/"));
+/// assert!(tautomer_key(&amide, &carbon).starts_with("c|"));
 /// ```
 pub fn tautomer_key<M: Molecule + Clone + ToSMILES>(molecule: &M, rules: &TautomerRules) -> String {
     with_canonizer(|canonizer| tautomer_key_with(canonizer, molecule, rules))
@@ -2512,7 +2526,7 @@ fn totals_suffix(
     let mut key = String::new();
     for names in fields {
         let listed: Vec<String> = names.iter().map(|atom| atom.to_string()).collect();
-        key.push('/');
+        key.push(KEY_FIELD_SEPARATOR);
         key.push_str(&listed.join(","));
     }
     let (hydrogens, charge, radicals) = groups.totals();
@@ -2523,7 +2537,7 @@ fn totals_suffix(
     } else {
         format!(":{radicals}")
     };
-    key.push('/');
+    key.push(KEY_FIELD_SEPARATOR);
     if charge_reduced {
         // What every protonation state shares; see
         // [`TautomerRules::charge_reduced`].
@@ -2642,9 +2656,10 @@ pub fn tautomer_key_from_smiles(
 /// # Limitations
 ///
 /// Which end of a semipolar bond carries the charge is decided by local rules,
-/// not by an exact search. For about one in 50,000 randomly generated cages of
-/// charged, hypervalent P, S, Se, Si and Sn atoms the result has another key
-/// than its input or depends on the atom order.
+/// not by an exact search. For a few in 100,000 randomly generated cages of
+/// charged, hypervalent P, S, Se, Si and Sn atoms, and about one in 1,000 where
+/// doubly charged sulfur is common, the result has another key than its input
+/// or depends on the atom order.
 ///
 /// # Returns
 ///

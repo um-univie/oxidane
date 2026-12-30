@@ -3081,6 +3081,10 @@ fn canonical_smiles(
 /// versioned string for grouping and joining, not a SMILES. Compare keys only
 /// when both came from the same options and oxidane version.
 ///
+/// For densely charged structures with a double bond between two positively
+/// charged atoms, such as ``[S-][P+]=1[SeH+][P+]=1[O-]``, the key can depend on
+/// the atom order. No record of PubChem is known to be affected.
+///
 /// ``carbon_endpoints=True`` also moves protons on and off carbon (keto-enol).
 /// ``ionizable_endpoints`` (default ``True``) lets charged endpoints exchange
 /// protons; ``charge_reduced=True`` additionally merges forms that differ only

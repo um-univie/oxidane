@@ -111,10 +111,24 @@ the starting atom follow from canonical positions.
 * Random molecules, including charged and hypervalent ones that no database
   holds, are fuzzed for the same properties.
 
-## 5. Known limitation
+## 5. Known limitations
 
-The merge of semipolar spellings uses local rules, not an exact search. For a
-few in 100,000 random cages of charged, hypervalent P, S, Se, Si and Sn atoms,
-and about one in 1,000 where doubly charged sulfur is common, the normalized
-tautomer has another key than its input or depends on the atom order. No such
-record is known in PubChem.
+No record of PubChem is known to be affected by any of these. They were found by
+fuzzing with random molecules.
+
+* **Canonical SMILES.** Whether some rings with a hypervalent sulfur are read as
+  aromatic depends on the written Kekulé structure, as for
+  `C1=2C=3C(C1)=[SH]C=3[O+]=S=2` and `C1=2C3=C(C1)[SH]=C3[O+]=S=2`. This was
+  2 of 31,000 random molecules that were compared in two Kekulé structures.
+
+The merge of semipolar spellings uses local rules, not an exact search, which
+affects the other two:
+
+* **Tautomer key.** Where two positively charged atoms share a double bond and
+  compete for the same anions, as in `[S-][P+]=1[SeH+][P+]=1[O-]`, the key can
+  depend on the atom order: about 3 in 100,000 random molecules that are densely
+  charged.
+* **Normalized tautomer.** It can have another key than its input or depend on
+  the atom order: for a few in 100,000 random cages of charged, hypervalent P,
+  S, Se, Si and Sn atoms, and about one in 1,000 where doubly charged sulfur is
+  common.

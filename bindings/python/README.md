@@ -249,7 +249,9 @@ number, and `carbon_endpoints`, `ionizable_endpoints`, `threads` and
   removed, followed by `|`-separated fields describing where they may be
   placed. A molecule without mobile hydrogens keys to its canonical SMILES.
   The key is an identifier and is not meant to be parsed back into a
-  structure.
+  structure. For densely charged structures with a double bond between two
+  positively charged atoms it can depend on the atom order; no record of
+  PubChem is known to be affected.
 - `canonical_tautomer` is a concrete structure: the tautomer to which every
   member of the class normalizes, written as canonical SMILES, with the same
   key as the input. Among the forms of a class it selects the one with the

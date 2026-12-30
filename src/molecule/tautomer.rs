@@ -2204,6 +2204,14 @@ fn remap(mut groups: TautomericGroups, removed: &[usize]) -> TautomericGroups {
 /// moves between two acidic sites as readily as within one; see
 /// [`TautomericGroups::totals`] for what that merges and what it does not.
 ///
+/// # Limitations
+///
+/// Semipolar bonds are merged by local rules, not by an exact search. Where two
+/// positively charged atoms share a double bond and compete for the same
+/// anions, as in `[S-][P+]=1[SeH+][P+]=1[O-]`, the key can depend on the atom
+/// order. This affects about 3 in 100,000 randomly generated molecules that are
+/// densely charged, and no record of PubChem.
+///
 /// ```
 /// use oxidane::prelude::*;
 /// use oxidane::molecule::tautomer::{tautomer_key, TautomerRules};

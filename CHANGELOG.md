@@ -48,9 +48,19 @@ and 99 % of the tautomer keys differ from 0.6.1. `oxidane::VERSION` and
 - The licence field of every package names BSD-3-Clause, which covers the parts
   derived from RDKit, and the Python package includes its text.
 
-### Known limitation
+### Known limitations
 
-For a few in 100,000 random cages of charged, hypervalent P, S, Se, Si and Sn
-atoms, and about one in 1,000 where doubly charged sulfur is common, the
-normalized tautomer has another key than its input or depends on the atom
-order. No such record is known in PubChem.
+No record of PubChem is known to be affected by these. They were found with
+random molecules.
+
+- The canonical SMILES of some rings with a hypervalent sulfur depends on the
+  written Kekulé structure: 2 of 31,000 random molecules that were compared in
+  two of them.
+- Tautomer keys and normalized tautomers merge semipolar bonds by local rules,
+  not by an exact search. The key can depend on the atom order where two
+  positively charged atoms share a double bond, as in
+  `[S-][P+]=1[SeH+][P+]=1[O-]`. This affects about 3 in 100,000 random, densely
+  charged molecules.
+- The normalized tautomer can have another key than its input or depend on the
+  atom order. This affects a few in 100,000 of such molecules, and about one in
+  1,000 where doubly charged sulfur is common.

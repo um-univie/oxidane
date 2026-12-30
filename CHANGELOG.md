@@ -4,11 +4,15 @@
 
 ### Stored results change
 
-Canonical SMILES and tautomer keys differ from 0.6.1 for about 0.5 % of
-PubChem each (200,000 random records). Programs that store them should compute
-them again; `oxidane::VERSION` and `oxidane.__version__` tell which version
-wrote them.
+Programs that store canonical SMILES or tautomer keys should compute them
+again. On 200,000 random PubChem records, about 0.5 % of the canonical SMILES
+and 99 % of the tautomer keys differ from 0.6.1. `oxidane::VERSION` and
+`oxidane.__version__` tell which version wrote them.
 
+- **Tautomer keys have a new format.** Their fields are separated by `|`
+  instead of `/`, which SMILES uses for bond directions. A key now splits into
+  its fields in one way. Apart from the separator, about 0.5 % of the keys
+  differ. Keys of 0.6.1 and 0.7.0 cannot be compared with each other.
 - **Canonical SMILES** no longer depend on which Kekulé structure the input was
   written in. Most of the changed SMILES are another spelling of the same
   molecule, often with ring stereocentres written differently.
@@ -16,7 +20,7 @@ wrote them.
   different canonical SMILES, where 0.6.1 rewrote the second as the first. To
   find duplicates across such spellings, compare tautomer keys, which are the
   same for both.
-- **Tautomer keys** are the same for all three ways of writing a nitroxide.
+- **Nitroxides** have the same tautomer key in all three ways of writing them.
 
 ### New
 

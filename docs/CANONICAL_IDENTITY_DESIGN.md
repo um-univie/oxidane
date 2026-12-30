@@ -113,7 +113,8 @@ the starting atom follow from canonical positions.
 
 ## 5. Known limitation
 
-The merge of semipolar spellings uses local rules, not an exact search. For
-about one in 50,000 random cages of charged, hypervalent P, S, Se, Si and Sn
-atoms, the normalized tautomer has another key than its input or depends on the
-atom order. No such record is known in PubChem.
+The merge of semipolar spellings uses local rules, not an exact search. For a
+few in 100,000 random cages of charged, hypervalent P, S, Se, Si and Sn atoms,
+and about one in 1,000 where doubly charged sulfur is common, the normalized
+tautomer has another key than its input or depends on the atom order. No such
+record is known in PubChem.

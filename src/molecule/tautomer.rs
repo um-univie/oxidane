@@ -2648,9 +2648,10 @@ pub fn tautomer_key_from_smiles(
 /// # Limitations
 ///
 /// Which end of a semipolar bond carries the charge is decided by local rules,
-/// not by an exact search. For about one in 50,000 randomly generated cages of
-/// charged, hypervalent P, S, Se, Si and Sn atoms the result has another key
-/// than its input or depends on the atom order.
+/// not by an exact search. For a few in 100,000 randomly generated cages of
+/// charged, hypervalent P, S, Se, Si and Sn atoms, and about one in 1,000 where
+/// doubly charged sulfur is common, the result has another key than its input
+/// or depends on the atom order.
 ///
 /// # Returns
 ///

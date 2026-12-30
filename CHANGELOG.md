@@ -50,6 +50,7 @@ and 99 % of the tautomer keys differ from 0.6.1. `oxidane::VERSION` and
 
 ### Known limitation
 
-The normalized tautomer of about one in 50,000 random cages of charged,
-hypervalent P, S, Se, Si and Sn atoms has another key than its input or depends
-on the atom order.
+For a few in 100,000 random cages of charged, hypervalent P, S, Se, Si and Sn
+atoms, and about one in 1,000 where doubly charged sulfur is common, the
+normalized tautomer has another key than its input or depends on the atom
+order. No such record is known in PubChem.
